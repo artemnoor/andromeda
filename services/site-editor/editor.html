@@ -1,0 +1,65 @@
+{% extends "sqladmin/layout.html" %}
+{% block head %}
+<script src="/editor.js" defer></script>
+{% endblock %}
+{% block content %}
+<div class="col-12">
+  {% if error %}<p role="alert" class="alert alert-danger">{{ error }}</p>{% endif %}
+  {% set notices = {"draft":"Черновик сохранён.", "publish":"Изменения опубликованы.", "undo":"Предыдущая версия восстановлена."} %}
+  {% if message in notices %}<p role="status" class="alert alert-success">{{ notices[message] }}</p>{% endif %}
+  <p>{{ "Есть неопубликованные изменения." if dirty else "Черновик совпадает с опубликованной версией." }} <a href="https://andromedabmstu.ru/" target="_blank" rel="noopener">Открыть сайт ↗</a></p>
+  <form method="post" action="/content">
+    <input type="hidden" name="revision" value="{{ revision }}">
+    <div class="row g-3">
+      {% for group, title in [("home", "Главная"), ("footer", "Подвал")] %}
+      <div class="col-md-6"><fieldset class="card card-body mb-3"><legend class="h3">{{ title }}</legend>
+        {% for key, label in fields[group].items() %}
+        <label class="form-label mb-3">{{ label }}
+          {% if key == "customBody" %}<textarea class="form-control" name="{{ group }}.{{ key }}" rows="4" maxlength="1800">{{ content[group][key] }}</textarea>
+          {% else %}<input class="form-control" name="{{ group }}.{{ key }}" value="{{ content[group][key] }}" maxlength="240" {% if not key.startswith("custom") %}required{% endif %}>{% endif %}
+        </label>
+        {% endfor %}
+      </fieldset></div>
+      {% endfor %}
+    </div>
+    {% macro move_buttons(label) %}
+      <div class="btn-group ms-auto">
+        <button class="btn btn-outline-secondary" type="button" data-move="up" aria-label="Поднять: {{ label }}">↑</button>
+        <button class="btn btn-outline-secondary" type="button" data-move="down" aria-label="Опустить: {{ label }}">↓</button>
+      </div>
+    {% endmacro %}
+    <fieldset class="card card-body mb-3"><legend class="h3">Порядок блоков главной</legend>
+      <p>Первый экран всегда сверху. Отметь блоки, которые нужно показать, и задай их порядок.</p>
+      <div data-order>
+        {% for id in content.sections + (sections.keys() | reject("in", content.sections) | list) %}
+        <div class="d-flex flex-wrap gap-2 align-items-center py-2 border-bottom" data-row>
+          <input type="hidden" name="section" value="{{ id }}">
+          <label class="form-check mb-0"><input class="form-check-input" type="checkbox" name="section-on.{{ id }}" {% if id in content.sections %}checked{% endif %}>{{ sections[id] }}</label>
+          {{ move_buttons(sections[id]) }}
+        </div>
+        {% endfor %}
+      </div>
+    </fieldset>
+    {% for group, title in [("menu", "Меню"), ("footerLinks", "Ссылки подвала")] %}
+    {% set active = content[group] | link_labels %}
+    <fieldset class="card card-body mb-3"><legend class="h3">{{ title }}</legend>
+      <div data-order>
+        {% for path in (content[group] | map(attribute="to") | list) + (routes.keys() | reject("in", active) | list) %}
+        <div class="d-flex flex-wrap gap-2 align-items-center py-2 border-bottom" data-row>
+          <input type="hidden" name="{{ group }}.path" value="{{ path }}">
+          <label class="form-check mb-0"><input class="form-check-input" type="checkbox" name="{{ group }}.enabled.{{ path }}" {% if path in active %}checked{% endif %}>{{ routes[path] }}</label>
+          <input class="form-control w-auto" aria-label="Подпись ссылки: {{ routes[path] }}" name="{{ group }}.label.{{ path }}" value="{{ active.get(path, routes[path]) }}" maxlength="80">
+          {{ move_buttons(routes[path]) }}
+        </div>
+        {% endfor %}
+      </div>
+    </fieldset>
+    {% endfor %}
+    <div class="d-flex flex-wrap gap-2">
+      <button class="btn btn-outline-secondary" name="action" value="draft">Сохранить черновик</button>
+      <button class="btn btn-primary" name="action" value="publish">Опубликовать на сайте</button>
+      {% if undo %}<button class="btn btn-outline-secondary" name="action" value="undo" formnovalidate>Вернуть предыдущую версию</button>{% endif %}
+    </div>
+  </form>
+</div>
+{% endblock %}

@@ -1,0 +1,7 @@
+.stack { width:100%; height:100%; }
+.stack :global(.card-swap-stage) { top:45%; }
+.imageCard { --swap-tile:#111; --swap-tile-edge:#8dedf9; --swap-tile-highlight:rgb(141 237 249 / 24%); padding:0; overflow:hidden; user-select:none; }
+.imageCard :global(.card-swap-card-rim) { box-shadow:inset 0 0 0 1.5px #8dedf9,inset 0 1px 0 rgb(141 237 249 / 24%); }
+.imageCard picture, .imageCard img { display:block; width:100%; height:100%; pointer-events:none; user-select:none; }
+.imageCard img { object-fit:contain; }
+@media(max-width:600px) { .stack :global(.card-swap-stage) { top:50%; } }

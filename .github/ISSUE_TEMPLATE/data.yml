@@ -1,0 +1,21 @@
+name: Неточность в данных
+description: Предметы, места, баллы или условия приёма
+title: "[Данные] "
+labels: ["data"]
+body:
+  - type: input
+    id: program
+    attributes:
+      label: Код программы и год приёма
+    validations:
+      required: true
+  - type: textarea
+    id: difference
+    attributes:
+      label: Что указано сейчас и что следует исправить?
+    validations:
+      required: true
+  - type: input
+    id: evidence
+    attributes:
+      label: Ссылка на официальный источник
