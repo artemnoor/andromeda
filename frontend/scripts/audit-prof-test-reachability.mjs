@@ -5,7 +5,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
-// Run from any directory: node apps/web-react-poc/scripts/audit-prof-test-reachability.mjs
+// Run from any directory: node frontend/scripts/audit-prof-test-reachability.mjs
 // Exercise the actual TypeScript model in memory, without copying its scoring,
 // pair selection, stopping rules, or profile construction into this script.
 const appRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");

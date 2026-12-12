@@ -1837,7 +1837,7 @@ test("@paired @benchmark repeated vanilla-versus-React browser measurements", as
         cumulativeLayoutShift: "sum of layout-shift values without recent user input during the page visit",
         jsHeapUsedBytes: "Chromium performance.memory snapshot after screen readiness; non-standard and reported as null when unsupported",
         p95: "nearest-rank percentile over repeated samples",
-        note: "Vanilla is served from apps/web/dist and React from Vite production preview; browser and API are shared, and data requests use the isolated PostgreSQL 16 seed.",
+        note: "Vanilla is served from frontend/legacy/dist and React from Vite production preview; browser and API are shared, and data requests use the isolated PostgreSQL 16 seed.",
       },
     };
     const json = Buffer.from(JSON.stringify(report, null, 2));

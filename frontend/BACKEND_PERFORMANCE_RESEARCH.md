@@ -43,7 +43,7 @@ Search-index construction itself is a `useMemo` in the catalog client route and 
 
 ## 3. Comparison dependency graph and critical path
 
-The source implementation is in `apps/web-react-poc/src/features/comparison/api.ts`, `apps/web-react-poc/src/features/catalog/admission-api.ts`, and the shared adapter `apps/web-react-poc/src/shared/api/client.ts`.
+The source implementation is in `frontend/src/features/comparison/api.ts`, `frontend/src/features/catalog/admission-api.ts`, and the shared adapter `frontend/src/shared/api/client.ts`.
 
 ```text
 Direct comparison navigation / stored selection

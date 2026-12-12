@@ -124,7 +124,7 @@ Task 8 is complete for the migration scope: PR #4 merged as `dda98f6ba33d0657500
 
 ## Original frontend integration and QA follow-up (2026-10-09)
 
-The preceding frontend/migration readiness statements are historical checkpoints. The original nine-page vanilla frontend is now integrated under `apps/web/`, uses the same-origin Node proxy and read-only FastAPI `/api/v1`, keeps demo JSON behind explicit `?data=demo`, and keeps profile/favorites/comparison in browser storage. The full browser, data, security, accessibility and performance evidence is maintained in [the comprehensive QA report](../testing/COMPREHENSIVE_QA_REPORT.md).
+The preceding frontend/migration readiness statements are historical checkpoints. The original nine-page vanilla frontend is now integrated under `frontend/legacy/`, uses the same-origin Node proxy and read-only FastAPI `/api/v1`, keeps demo JSON behind explicit `?data=demo`, and keeps profile/favorites/comparison in browser storage. The full browser, data, security, accessibility and performance evidence is maintained in [the comprehensive QA report](../testing/COMPREHENSIVE_QA_REPORT.md).
 
 This follow-up adds Alembic revision `b62d4e91a8c3` as an additive child of `7c2a16df09b4`, bringing the history to fourteen revisions. It preserves nullable targeted-quota organization, tax identifier, region and campus fields from the checked-in source bundle through PostgreSQL export and typed API projection. Tax identifiers remain text. The prior thirteen revision files and existing immutable release rows remain unchanged. The new revision also updates the current migration-head expectation used by backup/restore checks.
 

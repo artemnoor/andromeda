@@ -37,17 +37,17 @@ validate:
 # The original applicant frontend is a dependency-free Node 22 static app.
 # Install from its lockfile separately from the Python workspace.
 web-setup:
-	npm ci --prefix apps/web
+	npm ci --prefix ../frontend/legacy
 
 web-dev:
-	npm --prefix apps/web run dev -- --port $(WEB_PORT)
+	npm --prefix ../frontend/legacy run dev -- --port $(WEB_PORT)
 
 web-build:
-	npm --prefix apps/web run build
+	npm --prefix ../frontend/legacy run build
 
 web-test:
-	npm --prefix apps/web test
+	npm --prefix ../frontend/legacy test
 
 web-check: web-setup
-	npm --prefix apps/web test
-	npm --prefix apps/web run build
+	npm --prefix ../frontend/legacy test
+	npm --prefix ../frontend/legacy run build

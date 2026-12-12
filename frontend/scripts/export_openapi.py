@@ -2,8 +2,8 @@
 
 Run from the repository root with the API workspace environment, for example:
 
-    uv run --package andromeda-api python apps/web-react-poc/scripts/export_openapi.py
-    uv run --package andromeda-api python apps/web-react-poc/scripts/export_openapi.py --check
+    uv run --project backend --package andromeda-api python frontend/scripts/export_openapi.py
+    uv run --project backend --package andromeda-api python frontend/scripts/export_openapi.py --check
 
 The document is generated from the app object and does not connect to PostgreSQL.
 """
@@ -15,8 +15,8 @@ import json
 import sys
 from pathlib import Path
 
-REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_OUTPUT = REPOSITORY_ROOT / "apps" / "web-react-poc" / "openapi.json"
+REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_OUTPUT = REPOSITORY_ROOT / "frontend" / "openapi.json"
 
 
 def canonical_openapi_bytes() -> bytes:
@@ -35,7 +35,7 @@ def main(argv: list[str] | None = None) -> int:
         "--output",
         type=Path,
         default=DEFAULT_OUTPUT,
-        help="OpenAPI output path (default: apps/web-react-poc/openapi.json)",
+        help="OpenAPI output path (default: frontend/openapi.json)",
     )
     parser.add_argument(
         "--check",
@@ -62,8 +62,8 @@ def main(argv: list[str] | None = None) -> int:
         if checked_in != generated:
             print(
                 "OpenAPI artifact is stale. Regenerate it with "
-                "`uv run --package andromeda-api python "
-                "apps/web-react-poc/scripts/export_openapi.py`.",
+                "`uv run --project backend --package andromeda-api python "
+                "frontend/scripts/export_openapi.py`.",
                 file=sys.stderr,
             )
             return 1

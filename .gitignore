@@ -18,7 +18,7 @@ tmp/
 postgres-data/
 raw/
 *.pdf
-!tests/fixtures/bmstu/ingestion/*.pdf
+!backend/tests/fixtures/bmstu/ingestion/*.pdf
 *.xls
 *.xlsx
 *.docx

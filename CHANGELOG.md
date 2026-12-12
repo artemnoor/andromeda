@@ -2,6 +2,12 @@
 
 [Все выпуски](https://github.com/artemnoor/andromeda/releases) · [Правила версий](docs/RELEASES.md)
 
+## [1.0.1](https://github.com/artemnoor/andromeda/releases/tag/v1.0.1) · 12 декабря 2026
+
+- Веб-приложение перенесено в `frontend/`, предыдущая версия сохранена в `frontend/legacy/`.
+- Сервер, данные, миграции, Docker Compose и инструменты разработки собраны в `backend/`.
+- Обновлены команды запуска, генерация контракта OpenAPI и рабочие каталоги GitHub Actions.
+
 ## [1.0.0](https://github.com/artemnoor/andromeda/releases/tag/v1.0.0) · 12 декабря 2026
 
 Первый выпуск объединённого публичного репозитория.

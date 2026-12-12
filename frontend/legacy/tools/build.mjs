@@ -78,7 +78,7 @@ async function exists(filePath) {
 
 await validateSource();
 if (path.dirname(outputRoot) !== appRoot || path.basename(outputRoot) !== "dist") {
-  throw new Error("Refusing to write outside apps/web/dist");
+  throw new Error("Refusing to write outside frontend/legacy/dist");
 }
 await rm(outputRoot, { recursive: true, force: true });
 await mkdir(outputRoot, { recursive: true });

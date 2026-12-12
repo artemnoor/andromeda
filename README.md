@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="apps/web-react-poc/public/assets/andromeda-symbol.png" width="72" alt="">
+<img src="frontend/public/assets/andromeda-symbol.png" width="72" alt="">
 
 # Андромеда
 
@@ -38,6 +38,8 @@
 
 ## Как устроен проект
 
+**[frontend/](frontend/)** содержит сайт и браузерные тесты. **[backend/](backend/)** содержит сервер, инструменты загрузки данных и окружение PostgreSQL. У каждой части свои зависимости и инструкция запуска.
+
 ```mermaid
 flowchart LR
   A[Источники МГТУ] --> B[Парсеры]
@@ -52,17 +54,17 @@ flowchart LR
 
 | Раздел | Что внутри |
 |---|---|
-| [Интерфейс](apps/web-react-poc/) | React, TypeScript, React Router, Vite, пререндеринг страниц |
-| [Сервер](services/api/) | FastAPI, публичный API чтения, сценарии публикации данных |
-| [Загрузка](services/ingestion/) · [CLI](services/ingestion-cli/) | Разбор источников и подготовка изменений |
-| [Модель](domain/) · [Пакеты](packages/) | Предметная область, контракты, миграции и проверка выпусков |
-| [Данные](data/bmstu-2026/) | Нормализованный набор и отчёт об источниках |
-| [Редактор](services/site-editor/) · [SQLAdmin](services/sqladmin/) | Отдельные служебные приложения |
-| [Первый интерфейс](apps/web/) | Предыдущая реализация без React |
+| [Интерфейс](frontend/) | React, TypeScript, React Router, Vite, пререндеринг страниц |
+| [Сервер](backend/services/api/) | FastAPI, публичный API чтения, сценарии публикации данных |
+| [Загрузка](backend/services/ingestion/) · [CLI](backend/services/ingestion-cli/) | Разбор источников и подготовка изменений |
+| [Модель](backend/domain/) · [Пакеты](backend/packages/) | Предметная область, контракты, миграции и проверка выпусков |
+| [Данные](backend/data/bmstu-2026/) | Нормализованный набор и отчёт об источниках |
+| [Редактор](backend/services/site-editor/) · [SQLAdmin](backend/services/sqladmin/) | Отдельные служебные приложения |
+| [Первый интерфейс](frontend/legacy/) | Предыдущая реализация без React |
 
 ## Документация
 
-[Локальный запуск](docs/START.md) · [Справочник сервера](BACKEND.md) · [API](docs/api/API.md) · [Архитектура](docs/architecture/ARCHITECTURE.md) · [Все документы](docs/README.md)
+[Локальный запуск](docs/START.md) · [Справочник сервера](backend/README.md) · [API](docs/api/API.md) · [Архитектура](docs/architecture/ARCHITECTURE.md) · [Все документы](docs/README.md)
 
 [История изменений](CHANGELOG.md) · [Версии](docs/RELEASES.md) · [Сообщить об ошибке](https://github.com/artemnoor/andromeda/issues/new/choose) · [Безопасность](SECURITY.md)
 

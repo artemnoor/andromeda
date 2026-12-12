@@ -1,7 +1,7 @@
 {
   "name": "andromeda-web",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "type": "module",
   "engines": {
     "node": ">=22.12.0"
@@ -21,8 +21,8 @@
     "test:profile": "node scripts/run-profile.mjs",
     "test:visual": "node scripts/run-paired-qa.mjs visual",
     "test:paired": "node scripts/run-paired-qa.mjs all",
-    "api:generate": "uv run --package andromeda-api python scripts/export_openapi.py && openapi-typescript openapi.json --output src/shared/api/schema.d.ts",
-    "api:check": "uv run --package andromeda-api python scripts/export_openapi.py --check && openapi-typescript openapi.json --output src/shared/api/schema.d.ts --check",
+    "api:generate": "uv run --project ../backend --package andromeda-api python scripts/export_openapi.py && openapi-typescript openapi.json --output src/shared/api/schema.d.ts",
+    "api:check": "uv run --project ../backend --package andromeda-api python scripts/export_openapi.py --check && openapi-typescript openapi.json --output src/shared/api/schema.d.ts --check",
     "home:preview-snapshot": "node scripts/generate-home-comparison-preview.mjs",
     "prof-test:snapshot": "node scripts/generate-prof-test-profile-snapshot.mjs",
     "test:benchmark": "node scripts/run-paired-qa.mjs benchmark"

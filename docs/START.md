@@ -1,6 +1,6 @@
 # Путеводитель по запуску
 
-[Обзор](../README.md) · [Интерфейс](../apps/web-react-poc/README.md) · [Настройка базы](operations/LOCAL_DEVELOPMENT.md)
+[Обзор](../README.md) · [Интерфейс](../frontend/README.md) · [Настройка базы](operations/LOCAL_DEVELOPMENT.md)
 
 Команды для сопровождающих и пользователей, у которых есть соответствующие права. Условия зависят от компонента, см. [LICENSE](../LICENSE). Примеры рассчитаны на PowerShell из корня проекта.
 
@@ -9,7 +9,7 @@
 Понадобятся Node.js 22.12+ и npm 10. Для знакомства с каталогом локальная база не требуется. Запросы к данным будут уходить в публичный API.
 
 ```powershell
-Set-Location apps/web-react-poc
+Set-Location frontend
 npm ci
 $env:API_PROXY_TARGET = "https://andromedabmstu.ru"
 npm run dev
@@ -22,6 +22,7 @@ npm run dev
 В новом терминале из корня, Python 3.11 и uv 0.11.28. Для тестов учебных планов установите Poppler и проверьте доступность `pdftotext -v`. В Ubuntu пакет называется `poppler-utils`.
 
 ```powershell
+Set-Location backend
 uv sync --locked --all-packages --group dev
 uv run --no-sync ruff check .
 uv run --no-sync pytest -q -m "not integration"

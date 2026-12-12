@@ -5,10 +5,10 @@
 Previous: [Directus viewer](DIRECTUS.md) · Next: [Known limitations](../KNOWN_ISSUES.md)
 
 This page describes the repository-backed Directus 12.4.1 metadata in
-[`platform/directus/metadata/collections.json`](../../../platform/directus/metadata/collections.json)
+[`platform/directus/metadata/collections.json`](../../../backend/platform/directus/metadata/collections.json)
 and
-[`relations.json`](../../../platform/directus/metadata/relations.json). Apply it with
-[`apply_metadata.py`](../../../platform/directus/metadata/apply_metadata.py) as
+[`relations.json`](../../../backend/platform/directus/metadata/relations.json). Apply it with
+[`apply_metadata.py`](../../../backend/platform/directus/metadata/apply_metadata.py) as
 described in [Directus setup](DIRECTUS.md). The manifest defines seven
 folders, 25 collections in the six everyday groups, and 32 technical
 collections. Core mode registers the 25 everyday collections and six visible

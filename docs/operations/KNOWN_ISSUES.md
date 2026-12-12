@@ -21,7 +21,7 @@
 
 ## Comprehensive QA update (2026-10-09)
 
-- The original nine-page frontend is integrated in `apps/web/` and consumes
+- The original nine-page frontend is integrated in `frontend/legacy/` and consumes
   the read-only `/api/v1` contracts through the Node same-origin proxy. The
   earlier “before frontend integration” section below is a historical
   snapshot and has been superseded.
@@ -245,7 +245,7 @@ Verified locally on Python 3.11 and the isolated localhost PostgreSQL 16
 
 ### Before frontend integration
 
-- Integrate the existing frontend in `apps/web/` as a separate task against
+- Integrate the existing frontend in `frontend/legacy/` as a separate task against
   the stable, read-only `/api/v1` contract. No frontend assets or application
   code were moved during this hardening pass.
 - The frontend should consume only published active-release data. Proposal

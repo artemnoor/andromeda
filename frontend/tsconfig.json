@@ -1,6 +1,6 @@
 {
   "include": ["**/*", ".react-router/types/**/*"],
-  "exclude": ["node_modules", "dist", "build", "playwright-report", "test-results"],
+  "exclude": ["legacy", "node_modules", "dist", "build", "playwright-report", "test-results"],
   "compilerOptions": {
     "target": "ES2022",
     "lib": ["DOM", "DOM.Iterable", "ES2022"],

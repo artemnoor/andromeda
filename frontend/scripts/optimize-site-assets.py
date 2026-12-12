@@ -4,7 +4,7 @@ from pathlib import Path
 from PIL import Image
 
 app = Path(__file__).resolve().parents[1]
-source = app.parent / "web" / "assets"
+source = app / "legacy" / "assets"
 target = app / "public" / "assets"
 target.mkdir(parents=True, exist_ok=True)
 for name in ("bmstu-glass-campus-clouds", "andromeda-symbol"):

@@ -25,7 +25,7 @@ changing any metadata.
 
 Start the isolated PostgreSQL 16 database, apply the normal migrations, import
 the reviewed fixture bundle, provision the runtime DB password, and start
-Directus as described in [`docs/operations/directus/DIRECTUS.md`](../../../docs/operations/directus/DIRECTUS.md). Set
+Directus as described in [`docs/operations/directus/DIRECTUS.md`](../../../../docs/operations/directus/DIRECTUS.md). Set
 the local Directus admin credentials and the operator connection to the same
 database Directus uses:
 
@@ -72,5 +72,5 @@ project settings and user profiles untouched.
 `readonly` field presentation and hidden collection metadata are UX settings,
 not authorization. PostgreSQL grants keep academic canonical and projection
 tables read-only, including for a Directus administrator. See the [viewer
-setup and permissions](../../../docs/operations/directus/DIRECTUS.md) and [navigation/relationship
-coverage](../../../docs/operations/directus/DIRECTUS_UX.md).
+setup and permissions](../../../../docs/operations/directus/DIRECTUS.md) and [navigation/relationship
+coverage](../../../../docs/operations/directus/DIRECTUS_UX.md).

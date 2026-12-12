@@ -2,6 +2,8 @@
 
 # Local development and database setup
 
+Run the commands below from `backend/`.
+
 This guide runs the repository against an isolated PostgreSQL 16 database.
 The commands use local-only credentials. Do not reuse them for a shared or
 production database.

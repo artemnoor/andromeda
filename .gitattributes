@@ -1,6 +1,6 @@
-tests/fixtures/bmstu/ingestion/*.html text eol=lf
-tests/fixtures/bmstu/ingestion/*.json text eol=lf
-tests/fixtures/bmstu/ingestion/*.pdf -text
+backend/tests/fixtures/bmstu/ingestion/*.html text eol=lf
+backend/tests/fixtures/bmstu/ingestion/*.json text eol=lf
+backend/tests/fixtures/bmstu/ingestion/*.pdf -text
 
 *.jsonl text eol=lf
 *.sh text eol=lf
@@ -8,7 +8,7 @@ tests/fixtures/bmstu/ingestion/*.pdf -text
 *.webp binary
 *.png binary
 *.ttf binary
-apps/web-react-poc/openapi.json linguist-generated=true
-apps/web-react-poc/src/shared/api/schema.d.ts linguist-generated=true
-apps/web-react-poc/openapi.json text eol=lf
-apps/web-react-poc/src/shared/api/schema.d.ts text eol=lf
+frontend/openapi.json linguist-generated=true
+frontend/src/shared/api/schema.d.ts linguist-generated=true
+frontend/openapi.json text eol=lf
+frontend/src/shared/api/schema.d.ts text eol=lf

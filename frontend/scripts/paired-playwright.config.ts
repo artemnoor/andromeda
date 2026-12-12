@@ -2,7 +2,7 @@ import { defineConfig, devices } from "@playwright/test";
 import { fileURLToPath } from "node:url";
 
 const reactRoot = fileURLToPath(new URL("..", import.meta.url));
-const vanillaRoot = fileURLToPath(new URL("../../web", import.meta.url));
+const vanillaRoot = fileURLToPath(new URL("../legacy", import.meta.url));
 const reactPort = process.env.REACT_WEB_PORT ?? "4181";
 const reactBaseURL = process.env.REACT_WEB_BASE_URL ?? `http://127.0.0.1:${reactPort}`;
 const localVanillaPort = process.env.CI ? "4173" : "43173";

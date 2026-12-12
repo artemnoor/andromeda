@@ -94,7 +94,7 @@ separate credentials: the Directus admin does not change the DB role.
 ## Apply the checked-in viewer metadata
 
 The reproducible presentation config is in
-[`platform/directus/metadata`](../../../platform/directus/metadata/README.md):
+[`platform/directus/metadata`](../../../backend/platform/directus/metadata/README.md):
 
 - `collections.json` defines navigation folders, collection labels,
   display templates, field visibility/order, and global default tabular lists.
@@ -180,8 +180,8 @@ tested curriculum-item path. The separate PostgreSQL integration test uses the
 actual Directus runtime role to verify academic DML/DDL denials; it passed in
 the PostgreSQL 16 pull request check. The HTTP smoke remains optional when no
 local Directus service and credentials are configured.
-See [`tests/integration/test_directus_runtime.py`](../../../tests/integration/test_directus_runtime.py) and
-[`tests/integration/test_directus_permissions.py`](../../../tests/integration/test_directus_permissions.py)
+See [`tests/integration/test_directus_runtime.py`](../../../backend/tests/integration/test_directus_runtime.py) and
+[`tests/integration/test_directus_permissions.py`](../../../backend/tests/integration/test_directus_permissions.py)
 for the automated checks; rerun them on the isolated PostgreSQL 16 test DB.
 
 ## See also

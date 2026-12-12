@@ -7,8 +7,8 @@ This app preserves the original vanilla, multi-page Andromeda interface. It has 
 Use Node.js 22 or later. Install the empty, locked app dependency set and start the static server:
 
 ```powershell
-npm ci --prefix apps/web
-npm run dev --prefix apps/web -- --port 4173
+npm ci --prefix frontend/legacy
+npm run dev --prefix frontend/legacy -- --port 4173
 ```
 
 The dev server serves the original static files and forwards same-origin `/api/*`, `/docs`, `/openapi.json`, and `/redoc` requests to FastAPI. The default API origin is `http://127.0.0.1:8000`; set `API_ORIGIN` if FastAPI runs elsewhere. The browser client itself defaults to same-origin `/api/v1` and does not connect to PostgreSQL.
@@ -16,12 +16,12 @@ The dev server serves the original static files and forwards same-origin `/api/*
 ## Build and checks
 
 ```powershell
-npm run build --prefix apps/web
-npm test --prefix apps/web
-npm run preview --prefix apps/web -- --port 4174
+npm run build --prefix frontend/legacy
+npm test --prefix frontend/legacy
+npm run preview --prefix frontend/legacy -- --port 4174
 ```
 
-The build validates page references, JavaScript syntax, data JSON, and the absence of the archived API gateway, then copies the static app into ignored `apps/web/dist/`.
+The build validates page references, JavaScript syntax, data JSON, and the absence of the archived API gateway, then copies the static app into ignored `frontend/legacy/dist/`.
 
 ## Academic data modes
 
