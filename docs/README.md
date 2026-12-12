@@ -35,3 +35,7 @@
 ## Historical documentation
 
 [Pre-v1.1 architecture](archive/ARCHITECTURE_pre_v1_1.md) and [pre-v1.1 migration report](archive/MIGRATION_REPORT_pre_v1_1.md) are retained as historical snapshots. Their old ownership claims do not describe the current migration tree.
+
+## Future work
+
+- [Graph Explorer](architecture/GRAPH_EXPLORER.md)
