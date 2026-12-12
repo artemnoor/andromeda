@@ -10,3 +10,5 @@ tests/fixtures/bmstu/ingestion/*.pdf -text
 *.ttf binary
 apps/web-react-poc/openapi.json linguist-generated=true
 apps/web-react-poc/src/shared/api/schema.d.ts linguist-generated=true
+apps/web-react-poc/openapi.json text eol=lf
+apps/web-react-poc/src/shared/api/schema.d.ts text eol=lf

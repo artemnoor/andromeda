@@ -19,7 +19,7 @@ npm run dev
 
 ## 2. Проверить данные и сервер
 
-В новом терминале из корня, Python 3.11 и uv 0.11.28.
+В новом терминале из корня, Python 3.11 и uv 0.11.28. Для тестов учебных планов установите Poppler и проверьте доступность `pdftotext -v`. В Ubuntu пакет называется `poppler-utils`.
 
 ```powershell
 uv sync --locked --all-packages --group dev
