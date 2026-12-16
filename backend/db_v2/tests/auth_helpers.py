@@ -26,7 +26,7 @@ def setup_org_roles(
     for role_key, permissions in (
         ("importer", ["ingest"] if ingest else []),
         ("reviewer", ["decide"] if decide else []),
-        ("editor", ["edit"] if edit else []),
+        ("editor", ["edit", "publish"] if edit else []),
         ("reader", ["read"] if read else []),
         ("service", ["administer"] if administer else []),
     ):

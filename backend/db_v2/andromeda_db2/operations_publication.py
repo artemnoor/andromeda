@@ -1,0 +1,209 @@
+"""Transactional application-level operations for publication and governance.
+
+Connections are expected to be psycopg3 connections with autocommit=True (the
+test harness and deployment wrapper use this convention). Every operation is
+executed through the SECURITY DEFINER database API and remains subject to DB
+permission checks.
+"""
+from __future__ import annotations
+
+import secrets
+from typing import Iterable
+
+
+def create_decision(
+    reviewer_conn,
+    reviewer_token: str,
+    org_id: str,
+    decision_kind: str,
+    rationale: str,
+    target_refs: Iterable[str],
+    *,
+    evidence_refs: Iterable[str] = (),
+    idempotency_key: str | None = None,
+) -> str:
+    return str(
+        reviewer_conn.execute(
+            """SELECT gov.create_decision(%s,%s::uuid,%s,%s::text[],%s,%s::text[],NULL,NULL,%s)""",
+            (
+                reviewer_token,
+                org_id,
+                decision_kind,
+                list(target_refs),
+                rationale,
+                list(evidence_refs),
+                idempotency_key,
+            ),
+        ).fetchone()[0]
+    )
+
+
+def create_release(
+    editor_conn,
+    editor_token: str,
+    org_id: str,
+    channel: str,
+    release_key: str,
+    *,
+    source_bundle_digest: str | None = None,
+    supersedes_release_id: str | None = None,
+    idempotency_key: str | None = None,
+) -> str:
+    return str(
+        editor_conn.execute(
+            """SELECT pub.create_release(p_token=>%s, p_organization_id=>%s::uuid,
+                p_channel=>%s, p_release_key=>%s, p_source_bundle_digest=>%s,
+                p_supersedes_release_id=>%s::uuid, p_idempotency_key=>%s)""",
+            (
+                editor_token,
+                org_id,
+                channel,
+                release_key,
+                source_bundle_digest,
+                supersedes_release_id,
+                idempotency_key,
+            ),
+        ).fetchone()[0]
+    )
+
+
+def add_manifest_entries(
+    editor_conn, editor_token: str, release_id: str, component_refs: Iterable[tuple[str, str]]
+) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for kind, ref in component_refs:
+        editor_conn.execute(
+            "SELECT pub.add_release_entry(%s,%s::uuid,%s,%s::uuid)",
+            (editor_token, release_id, kind, ref),
+        )
+        counts[kind] = counts.get(kind, 0) + 1
+    return counts
+
+
+def validate_release(
+    reviewer_conn,
+    reviewer_token: str,
+    release_id: str,
+    decision_id: str,
+    *,
+    policy_key: str = "academic-core-05.1",
+    policy_version: str = "1",
+    idempotency_key: str | None = None,
+) -> dict:
+    return reviewer_conn.execute(
+        "SELECT pub.validate_release(%s,%s::uuid,%s,%s,%s::uuid,%s)",
+        (reviewer_token, release_id, policy_key, policy_version, decision_id, idempotency_key),
+    ).fetchone()[0]
+
+
+def activate_release(
+    editor_conn, editor_token: str, release_id: str, reason: str, idempotency_key: str | None = None
+) -> dict:
+    return editor_conn.execute(
+        "SELECT pub.activate_release(%s,%s::uuid,%s,%s)",
+        (editor_token, release_id, reason, idempotency_key),
+    ).fetchone()[0]
+
+
+def retract_release(
+    editor_conn,
+    editor_token: str,
+    release_id: str,
+    reason: str,
+    decision_id: str,
+    idempotency_key: str | None = None,
+) -> dict:
+    return editor_conn.execute(
+        "SELECT pub.retract_release(%s,%s::uuid,%s,%s::uuid,%s)",
+        (editor_token, release_id, reason, decision_id, idempotency_key),
+    ).fetchone()[0]
+
+
+def read_release(reader_conn, reader_token: str, release_id: str) -> dict:
+    return reader_conn.execute("SELECT pub.read_release(%s,%s::uuid)", (reader_token, release_id)).fetchone()[0]
+
+
+def read_active_release(reader_conn, reader_token: str, org_id: str, channel: str) -> dict:
+    return reader_conn.execute(
+        "SELECT pub.read_active_release(%s,%s::uuid,%s)", (reader_token, org_id, channel)
+    ).fetchone()[0]
+
+
+def read_release_at(reader_conn, reader_token: str, org_id: str, channel: str, at) -> dict:
+    return reader_conn.execute(
+        "SELECT pub.read_release_at(%s,%s::uuid,%s,%s)", (reader_token, org_id, channel, at)
+    ).fetchone()[0]
+
+
+def verify_release(reader_conn, reader_token: str, release_id: str) -> dict:
+    return reader_conn.execute("SELECT pub.verify_release(%s,%s::uuid)", (reader_token, release_id)).fetchone()[0]
+
+
+def read_joint_implementation(reader_conn, reader_token: str, implementation_id: str) -> dict:
+    return reader_conn.execute(
+        "SELECT prg.read_joint_implementation(%s,%s::uuid)", (reader_token, implementation_id)
+    ).fetchone()[0]
+
+
+def publish_release(
+    editor_conn,
+    editor_token: str,
+    reviewer_conn,
+    reviewer_token: str,
+    org_id: str,
+    channel: str,
+    release_key: str,
+    component_refs: list[tuple[str, str]],
+    *,
+    source_bundle_digest: str | None = None,
+    supersedes_release_id: str | None = None,
+    activate: bool = True,
+    reason: str = "controlled Stage 05.1 academic release",
+    policy_key: str = "academic-core-05.1",
+    policy_version: str = "1",
+) -> dict:
+    """Create, populate, validate and optionally activate a release through app roles."""
+    idem = f"publish:{release_key}:{secrets.token_hex(4)}"
+    release_id = create_release(
+        editor_conn,
+        editor_token,
+        org_id,
+        channel,
+        release_key,
+        source_bundle_digest=source_bundle_digest,
+        supersedes_release_id=supersedes_release_id,
+        idempotency_key=f"create:{idem}",
+    )
+    entry_counts = add_manifest_entries(editor_conn, editor_token, release_id, component_refs)
+    decision_id = create_decision(
+        reviewer_conn,
+        reviewer_token,
+        org_id,
+        "publish",
+        f"Validate release {release_key} under trusted policy {policy_key} v{policy_version}",
+        [release_key],
+        idempotency_key=f"decision:{idem}",
+    )
+    validation = validate_release(
+        reviewer_conn,
+        reviewer_token,
+        release_id,
+        decision_id,
+        policy_key=policy_key,
+        policy_version=policy_version,
+        idempotency_key=f"validate:{idem}",
+    )
+    result = {
+        "release_id": release_id,
+        "release_key": release_key,
+        "entry_counts": entry_counts,
+        "validation": validation,
+    }
+    if validation.get("status") != "passed":
+        return result
+    if activate:
+        activation = activate_release(
+            editor_conn, editor_token, release_id, reason, idempotency_key=f"activate:{idem}"
+        )
+        result["activation"] = activation
+    return result

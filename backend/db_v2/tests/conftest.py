@@ -80,12 +80,8 @@ def template_cluster(pg_cluster):
     }
 
 
-@pytest.fixture()
-def db(template_cluster):
+def _make_test_database(template_cluster, name: str) -> TestDatabase:
     cluster: DisposableCluster = template_cluster["cluster"]
-    name = f"andromeda_db2_test_{secrets.token_hex(4)}"
-    admin_postgres = cluster.admin_dsn("postgres")
-    clone_from_template(admin_postgres, template_cluster["template_db"], name, "test")
     role_dsns = {
         key: _dsn(cluster.port, template_cluster["logins"][key][0], template_cluster["logins"][key][1], name)
         for key in LOGIN_ROLES
@@ -100,12 +96,84 @@ def db(template_cluster):
         port=cluster.port,
         database=name,
     ).render_as_string(hide_password=False)
-    test_db = TestDatabase(
+    return TestDatabase(
         admin_dsn=cluster.admin_dsn(name),
         database=name,
         role_dsns=role_dsns,
         migrator_dsn=migrator_dsn,
     )
+
+
+@pytest.fixture()
+def db(template_cluster):
+    cluster: DisposableCluster = template_cluster["cluster"]
+    name = f"andromeda_db2_test_{secrets.token_hex(4)}"
+    admin_postgres = cluster.admin_dsn("postgres")
+    clone_from_template(admin_postgres, template_cluster["template_db"], name, "test")
+    test_db = _make_test_database(template_cluster, name)
+    try:
+        yield test_db
+    finally:
+        with psycopg.connect(admin_postgres, autocommit=True) as admin:
+            admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+
+@pytest.fixture(scope="session")
+def imported_base(template_cluster):
+    """Session template with real BMSTU academic slice imported once via app roles."""
+    from andromeda_db2.adapters.bmstu import (
+        BMSTU_ORGANIZATION_ID,
+        SOURCE_REVISION,
+        import_academic_slice,
+    )
+    from auth_helpers import setup_org_roles
+
+    cluster: DisposableCluster = template_cluster["cluster"]
+    admin_postgres = cluster.admin_dsn("postgres")
+    base_name = "andromeda_db2_test_imported_base"
+    with psycopg.connect(admin_postgres, autocommit=True) as admin:
+        admin.execute(f'DROP DATABASE IF EXISTS "{base_name}" WITH (FORCE)')
+    clone_from_template(admin_postgres, template_cluster["template_db"], base_name, "test")
+    test_db = _make_test_database(template_cluster, base_name)
+    roles = setup_org_roles(test_db, BMSTU_ORGANIZATION_ID, ingest=True, edit=True, decide=True, read=True)
+    with test_db.connect("importer", autocommit=True) as importer_conn, \
+         test_db.connect("editor", autocommit=True) as editor_conn, \
+         test_db.connect("reviewer", autocommit=True) as reviewer_conn:
+        report = import_academic_slice(
+            product_root=None,
+            importer_conn=importer_conn,
+            importer_token=roles["importer"]["token"],
+            editor_conn=editor_conn,
+            editor_token=roles["editor"]["token"],
+            reviewer_conn=reviewer_conn,
+            reviewer_token=roles["reviewer"]["token"],
+            org_id=BMSTU_ORGANIZATION_ID,
+        )
+    roles["organization_id"] = BMSTU_ORGANIZATION_ID
+    # Ensure no open connections before using this database as a clone template.
+    with psycopg.connect(admin_postgres, autocommit=True) as admin:
+        admin.execute(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = %s AND pid <> pg_backend_pid()",
+            (base_name,),
+        )
+    return {
+        "template_cluster": template_cluster,
+        "base_name": base_name,
+        "roles": roles,
+        "report": report,
+        "organization_id": BMSTU_ORGANIZATION_ID,
+        "source_revision": SOURCE_REVISION,
+    }
+
+
+@pytest.fixture()
+def imported_db(imported_base):
+    template_cluster = imported_base["template_cluster"]
+    cluster: DisposableCluster = template_cluster["cluster"]
+    admin_postgres = cluster.admin_dsn("postgres")
+    name = f"andromeda_db2_test_{secrets.token_hex(4)}"
+    clone_from_template(admin_postgres, imported_base["base_name"], name, "test")
+    test_db = _make_test_database(template_cluster, name)
     try:
         yield test_db
     finally:
