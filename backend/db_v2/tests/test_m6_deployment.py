@@ -1,0 +1,114 @@
+"""M6 A: clean deployment, Alembic state, schema reproducibility and migration guard."""
+from __future__ import annotations
+
+import hashlib
+import json
+import secrets
+
+import psycopg
+
+from andromeda_db2.bootstrap import bootstrap_database
+from andromeda_db2.config import ROLE_OWNER
+
+from helpers import run_migrations
+
+
+def schema_fingerprint(conn: psycopg.Connection) -> tuple[str, dict]:
+    queries = {
+        "tables": """
+            SELECT table_schema, table_name, column_name, data_type, udt_name,
+                   is_nullable, column_default, is_generated, generation_expression
+              FROM information_schema.columns
+             WHERE table_schema NOT IN ('pg_catalog','information_schema')
+             ORDER BY 1,2,ordinal_position
+        """,
+        "constraints": """
+            SELECT n.nspname, c.relname, con.conname, con.contype, pg_get_constraintdef(con.oid)
+              FROM pg_constraint con
+              JOIN pg_class c ON c.oid = con.conrelid
+              JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname NOT IN ('pg_catalog','information_schema')
+             ORDER BY 1,2,3
+        """,
+        "indexes": """
+            SELECT schemaname, tablename, indexname, indexdef
+              FROM pg_indexes
+             WHERE schemaname NOT IN ('pg_catalog','information_schema')
+             ORDER BY 1,2,3
+        """,
+        "triggers": """
+            SELECT event_object_schema, event_object_table, trigger_name,
+                   action_timing, event_manipulation, action_statement
+              FROM information_schema.triggers
+             WHERE trigger_schema NOT IN ('pg_catalog','information_schema')
+             ORDER BY 1,2,3,5
+        """,
+        "views": """
+            SELECT schemaname, viewname, definition
+              FROM pg_views
+             WHERE schemaname NOT IN ('pg_catalog','information_schema')
+             ORDER BY 1,2
+        """,
+        "functions": """
+            SELECT n.nspname, p.proname, pg_get_function_identity_arguments(p.oid),
+                   p.prosecdef, p.proconfig, pg_get_functiondef(p.oid)
+              FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+             WHERE n.nspname NOT IN ('pg_catalog','information_schema')
+               AND p.prokind = 'f'
+             ORDER BY 1,2,3
+        """,
+        "rls": """
+            SELECT n.nspname, c.relname, c.relrowsecurity
+              FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname NOT IN ('pg_catalog','information_schema')
+               AND c.relkind = 'r'
+             ORDER BY 1,2
+        """,
+    }
+    data = {}
+    for name, sql in queries.items():
+        data[name] = [list(r) for r in conn.execute(sql).fetchall()]
+    payload = json.dumps(data, ensure_ascii=False, sort_keys=True, default=str)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest(), data
+
+
+def test_clean_deploy_reproducible_schema_and_repeat_migration(template_cluster):
+    cluster = template_cluster["cluster"]
+    admin_postgres = cluster.admin_dsn("postgres")
+    names = [f"andromeda_db2_test_repro_{secrets.token_hex(3)}" for _ in range(2)]
+    fingerprints = []
+    migrator_dsns = []
+    try:
+        for name in names:
+            res = bootstrap_database(admin_postgres, name, "test", secrets.token_urlsafe(16))
+            migrator_dsns.append(res["migrator_dsn"])
+            first = run_migrations(res["migrator_dsn"], name, "test")
+            assert first.returncode == 0, first.stderr
+            second = run_migrations(res["migrator_dsn"], name, "test")
+            assert second.returncode == 0, second.stderr
+            with psycopg.connect(cluster.admin_dsn(name)) as conn:
+                versions = [r[0] for r in conn.execute(
+                    "SELECT version_num FROM db2_meta.alembic_version_db2 ORDER BY version_num"
+                ).fetchall()]
+                assert versions == ["0005_publication"], versions
+                # app roles have no direct table privileges; PUBLIC has no function execute
+                leaked = conn.execute(
+                    """
+                    SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                    WHERE n.nspname NOT IN ('pg_catalog','information_schema')
+                      AND n.nspname <> 'db2_meta' AND c.relkind='r'
+                      AND has_table_privilege('andromeda_db2_reader', c.oid, 'SELECT')
+                    """
+                ).fetchone()[0]
+                assert leaked == 0
+                owners = conn.execute(
+                    "SELECT DISTINCT tableowner FROM pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema','db2_meta')"
+                ).fetchall()
+                assert owners == [(ROLE_OWNER,)]
+                fp, _ = schema_fingerprint(conn)
+                fingerprints.append(fp)
+        assert fingerprints[0] == fingerprints[1]
+    finally:
+        for name in names:
+            with psycopg.connect(admin_postgres, autocommit=True) as admin:
+                admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')

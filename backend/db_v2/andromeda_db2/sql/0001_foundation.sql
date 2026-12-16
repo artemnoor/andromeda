@@ -107,6 +107,7 @@ CREATE TABLE gov.access_epoch (
     epoch bigint NOT NULL DEFAULT 0,
     updated_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
+INSERT INTO gov.access_epoch(scope_key, epoch) VALUES ('global', 0);
 
 CREATE TABLE gov.permission_grant (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -232,11 +233,24 @@ BEGIN
     RETURN v;
 END $$;
 
+CREATE FUNCTION gov.ensure_global_epoch() RETURNS bigint
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+    v bigint;
+BEGIN
+    INSERT INTO gov.access_epoch(scope_key, epoch) VALUES ('global', 0)
+        ON CONFLICT (scope_key) DO NOTHING;
+    SELECT epoch INTO v FROM gov.access_epoch WHERE scope_key = 'global';
+    RETURN v;
+END $$;
+
 CREATE FUNCTION gov.current_epoch(organization_id uuid) RETURNS bigint
 LANGUAGE sql SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
-    SELECT gov.ensure_epoch(organization_id)
+    SELECT gov.ensure_global_epoch()
 $$;
 
 CREATE FUNCTION gov._scope_matches(kind text, value text, request text) RETURNS boolean
@@ -297,7 +311,7 @@ BEGIN
         RETURN 'missing_context_or_unknown_scope';
     END IF;
 
-    epoch := gov.ensure_epoch(p_org_id);
+    epoch := gov.ensure_global_epoch();
     IF epoch > 0 AND s.authorization_version <> epoch THEN
         RETURN 'authorization_version_mismatch';
     END IF;
@@ -464,6 +478,11 @@ DECLARE
     key text;
     old_key text;
 BEGIN
+    -- Grant creation does not invalidate existing server sessions; revocation/state
+    -- changes bump the global authorization epoch fail-closed.
+    IF TG_OP = 'INSERT' THEN
+        RETURN NEW;
+    END IF;
     key := 'org:' || COALESCE(CASE WHEN TG_OP = 'DELETE' THEN OLD.organization_scope_value ELSE NEW.organization_scope_value END, 'global');
     IF TG_OP = 'UPDATE' THEN
         old_key := 'org:' || COALESCE(OLD.organization_scope_value, 'global');
@@ -476,6 +495,8 @@ BEGIN
     END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended('gov:access:' || key, 0));
     INSERT INTO gov.access_epoch(scope_key, epoch) VALUES (key, 1)
+        ON CONFLICT (scope_key) DO UPDATE SET epoch = gov.access_epoch.epoch + 1, updated_at = clock_timestamp();
+    INSERT INTO gov.access_epoch(scope_key, epoch) VALUES ('global', 1)
         ON CONFLICT (scope_key) DO UPDATE SET epoch = gov.access_epoch.epoch + 1, updated_at = clock_timestamp();
     RETURN COALESCE(NEW, OLD);
 END $$;
@@ -606,15 +627,14 @@ BEGIN
     scope_key := 'org:' || COALESCE(g.organization_scope_value, 'global');
     PERFORM pg_advisory_xact_lock(hashtextextended('gov:access:' || scope_key, 0));
     IF g.status = 'revoked' THEN
-        RETURN (SELECT epoch FROM gov.access_epoch WHERE scope_key = scope_key);
+        RETURN gov.ensure_global_epoch();
     END IF;
     UPDATE gov.permission_grant
        SET status = 'revoked', revoked_at = clock_timestamp(), revoked_by = actor, revoke_reason = p_reason
      WHERE id = p_grant_id;
     INSERT INTO gov.access_audit(actor_id, operation, organization_id, module, object_ref, allowed, reason)
         VALUES (actor, 'revoke_grant', p_admin_organization_id, 'access', p_grant_id::text, true, p_reason);
-    SELECT epoch INTO new_epoch FROM gov.access_epoch WHERE scope_key = scope_key;
-    RETURN new_epoch;
+    RETURN gov.ensure_global_epoch();
 END $$;
 
 CREATE FUNCTION gov.capture_lease(p_token text, p_organization_id uuid) RETURNS bigint
@@ -626,7 +646,7 @@ DECLARE
     epoch bigint;
 BEGIN
     SELECT * INTO s FROM gov._resolve_session(p_token);
-    epoch := gov.ensure_epoch(p_organization_id);
+    epoch := gov.ensure_global_epoch();
     IF s.authorization_version <> epoch THEN
         RAISE EXCEPTION USING MESSAGE = 'emit_denied_stale_epoch', ERRCODE = '42501';
     END IF;
@@ -653,7 +673,7 @@ BEGIN
     END IF;
     PERFORM pg_advisory_xact_lock_shared(hashtextextended('gov:access:org:' || p_org_id::text, 0));
     SELECT * INTO s FROM gov._resolve_session(p_token);
-    epoch := gov.ensure_epoch(p_org_id);
+    epoch := gov.ensure_global_epoch();
     IF p_lease_epoch IS NULL OR p_lease_epoch <> epoch OR s.authorization_version <> epoch THEN
         RAISE EXCEPTION USING MESSAGE = 'emit_denied_stale_epoch', ERRCODE = '42501';
     END IF;
