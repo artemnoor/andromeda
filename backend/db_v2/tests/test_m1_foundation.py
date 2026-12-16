@@ -131,7 +131,7 @@ def denial(fn):
 def test_schema_models_and_security_posture(db):
     with db.connect() as conn:
         revision = conn.execute("SELECT version_num FROM db2_meta.alembic_version_db2").fetchone()[0]
-        assert revision == "0001_foundation"
+        assert revision >= "0001_foundation"
         schemas = {r[0] for r in conn.execute(
             "SELECT schema_name FROM information_schema.schemata WHERE schema_name IN ('gov','ing','idn','prv')"
         ).fetchall()}
@@ -139,21 +139,22 @@ def test_schema_models_and_security_posture(db):
         db_tables = {
             (r[0], r[1]) for r in conn.execute(
                 "SELECT table_schema, table_name FROM information_schema.tables "
-                "WHERE table_schema IN ('gov','ing','idn','prv') AND table_type='BASE TABLE'"
+                "WHERE table_schema NOT IN ('pg_catalog','information_schema') "
+                "AND table_schema <> 'db2_meta' AND table_type='BASE TABLE'"
             ).fetchall()
         }
         model_tables = {(t.schema, t.name) for t in Base.metadata.tables.values()}
         assert model_tables
         assert model_tables <= db_tables
         owners = conn.execute(
-            "SELECT DISTINCT tableowner FROM pg_tables WHERE schemaname IN ('gov','ing','idn','prv')"
+            "SELECT DISTINCT tableowner FROM pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema','db2_meta')"
         ).fetchall()
         assert owners == [(ROLE_OWNER,)]
         # Every SECURITY DEFINER function has a trusted, explicit search_path and is not executable by PUBLIC.
         bad_paths = conn.execute(
             """
             SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-            WHERE n.nspname IN ('gov','ing','idn','prv') AND p.prosecdef
+            WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname <> 'db2_meta' AND p.prosecdef
               AND NOT EXISTS (SELECT 1 FROM unnest(p.proconfig) c WHERE c LIKE 'search_path=pg_catalog%')
             """
         ).fetchall()
@@ -161,7 +162,7 @@ def test_schema_models_and_security_posture(db):
         public_exec = conn.execute(
             """
             SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-            WHERE n.nspname IN ('gov','ing','idn','prv') AND p.prosecdef
+            WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname <> 'db2_meta' AND p.prosecdef
               AND has_function_privilege('public', p.oid, 'EXECUTE')
             """
         ).fetchall()
@@ -170,7 +171,8 @@ def test_schema_models_and_security_posture(db):
         no_rls = conn.execute(
             """
             SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-            WHERE n.nspname IN ('gov','ing','idn','prv') AND c.relkind='r' AND NOT c.relrowsecurity
+            WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname <> 'db2_meta'
+              AND c.relkind='r' AND NOT c.relrowsecurity
             """
         ).fetchall()
         assert no_rls == []
@@ -181,7 +183,8 @@ def test_schema_models_and_security_posture(db):
             leaked = conn.execute(
                 """
                 SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-                WHERE n.nspname IN ('gov','ing','idn','prv') AND c.relkind='r'
+                WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname <> 'db2_meta'
+                  AND c.relkind='r'
                   AND (has_table_privilege(%s, c.oid, 'SELECT') OR has_table_privilege(%s, c.oid, 'INSERT')
                        OR has_table_privilege(%s, c.oid, 'UPDATE') OR has_table_privilege(%s, c.oid, 'DELETE'))
                 """,
