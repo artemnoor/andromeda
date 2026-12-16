@@ -1,0 +1,15 @@
+[project]
+name = "andromeda-db2"
+version = "0.1.0"
+description = "Andromeda DB 2.0 isolated physical implementation (Stage 05.1)"
+requires-python = ">=3.11"
+dependencies = [
+  "sqlalchemy>=2.0,<3",
+  "alembic>=1.14,<2",
+  "psycopg[binary]>=3.2,<4",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+pythonpath = ["."]
