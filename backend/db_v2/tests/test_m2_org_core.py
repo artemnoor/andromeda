@@ -400,8 +400,10 @@ def test_administrative_cycles_temporal_and_concurrent(db):
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         outcomes = list(pool.map(race, [(x, y, "race-xy"), (y, x, "race-yx")]))
-    assert sorted(outcomes)[0] == "committed", outcomes
-    assert "administrative_cycle" in outcomes[1], outcomes
+    committed = [o for o in outcomes if o == "committed"]
+    rejected = [o for o in outcomes if o.startswith("rejected:")]
+    assert len(committed) == 1 and len(rejected) == 1, outcomes
+    assert "administrative_cycle" in rejected[0], outcomes
     with db.admin() as admin:
         edges = admin.execute(
             "SELECT from_id, to_id FROM core.org_relation WHERE organization_id=%s::uuid "
