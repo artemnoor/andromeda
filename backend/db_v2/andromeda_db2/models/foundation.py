@@ -4,6 +4,7 @@ from __future__ import annotations
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    CHAR,
     CheckConstraint,
     Column,
     Computed,
@@ -165,7 +166,7 @@ class IdempotencyRecord(Base):
     __table_args__ = {"schema": "ing"}
     scope = Column(Text, primary_key=True)
     idempotency_key = Column(Text, primary_key=True)
-    payload_digest = Column(String(64), nullable=False)
+    payload_digest = Column(CHAR(64), nullable=False)
     state = Column(Text, nullable=False)
     result_ref = Column(Text)
     result_json = Column(JSONB)
@@ -184,6 +185,7 @@ class Source(Base):
     publisher_id = Column(UUID(as_uuid=True))
     authority_level = Column(Text, nullable=False)
     status = Column(Text, nullable=False, server_default=text("'active'"))
+    organization_id = Column(UUID(as_uuid=True))
     recorded_at = Column(TS, nullable=False, server_default=text("clock_timestamp()"))
 
 
@@ -198,7 +200,7 @@ class SourceArtifact(Base):
     content_type = Column(Text)
     payload = Column(LargeBinary)
     sha256 = Column(
-        String(64),
+        CHAR(64),
         Computed("CASE WHEN payload IS NULL THEN NULL ELSE encode(sha256(payload), 'hex') END", persisted=True),
     )
     byte_size = Column(
@@ -208,6 +210,7 @@ class SourceArtifact(Base):
     http_status = Column(Integer)
     storage_status = Column(Text, nullable=False)
     artifact_kind = Column(Text)
+    organization_id = Column(UUID(as_uuid=True))
     recorded_at = Column(TS, nullable=False, server_default=text("clock_timestamp()"))
 
 
@@ -227,6 +230,7 @@ class Document(Base):
     valid_to = Column(Date)
     valid_from_open = Column(Boolean, nullable=False, server_default=text("false"))
     valid_to_open = Column(Boolean, nullable=False, server_default=text("false"))
+    organization_id = Column(UUID(as_uuid=True))
     recorded_at = Column(TS, nullable=False, server_default=text("clock_timestamp()"))
 
 
@@ -239,13 +243,14 @@ class DocumentEdition(Base):
     approval_date = Column(Date)
     publication_date = Column(Date)
     status = Column(Text, nullable=False, server_default=text("'active'"))
-    content_digest = Column(String(64))
+    content_digest = Column(CHAR(64))
     supersedes_id = Column(UUID(as_uuid=True), ForeignKey("prv.document_edition.id"))
     replaced_by_id = Column(UUID(as_uuid=True), ForeignKey("prv.document_edition.id"))
     valid_from = Column(Date)
     valid_to = Column(Date)
     valid_from_open = Column(Boolean, nullable=False, server_default=text("false"))
     valid_to_open = Column(Boolean, nullable=False, server_default=text("false"))
+    organization_id = Column(UUID(as_uuid=True))
     recorded_at = Column(TS, nullable=False, server_default=text("clock_timestamp()"))
 
 
@@ -266,8 +271,9 @@ class DocumentFragment(Base):
     locator_type = Column(Text, nullable=False)
     locator_value = Column(Text, nullable=False)
     quoted_text = Column(Text)
-    fragment_digest = Column(String(64))
+    fragment_digest = Column(CHAR(64))
     availability_status = Column(Text, nullable=False)
+    organization_id = Column(UUID(as_uuid=True))
     recorded_at = Column(TS, nullable=False, server_default=text("clock_timestamp()"))
 
 
@@ -291,10 +297,11 @@ class Observation(Base):
     extraction_method = Column(Text, nullable=False)
     observed_at = Column(TS, nullable=False)
     raw_value = Column(Text)
-    raw_value_digest = Column(String(64))
+    raw_value_digest = Column(CHAR(64))
     extraction_status = Column(Text, nullable=False)
     epistemic_status = Column(Text, nullable=False, server_default=text("'known'"))
     adapter_version = Column(Text)
+    organization_id = Column(UUID(as_uuid=True))
     recorded_at = Column(TS, nullable=False, server_default=text("clock_timestamp()"))
 
 
@@ -322,6 +329,7 @@ class Claim(Base):
     valid_from_open = Column(Boolean, nullable=False, server_default=text("false"))
     valid_to_open = Column(Boolean, nullable=False, server_default=text("false"))
     asserted_at = Column(TS)
+    organization_id = Column(UUID(as_uuid=True))
     recorded_at = Column(TS, nullable=False, server_default=text("clock_timestamp()"))
     supersedes_id = Column(UUID(as_uuid=True), ForeignKey("prv.claim.id"))
     retracted_at = Column(TS)
@@ -347,6 +355,7 @@ class EvidenceLink(Base):
     strength = Column(Text)
     quoted_text = Column(Text)
     availability_status = Column(Text, nullable=False)
+    organization_id = Column(UUID(as_uuid=True))
     recorded_at = Column(TS, nullable=False, server_default=text("clock_timestamp()"))
 
 
@@ -357,7 +366,7 @@ class IngestionRun(Base):
     run_key = Column(Text, nullable=False)
     organization_id = Column(UUID(as_uuid=True), nullable=False)
     source_revision = Column(Text)
-    payload_digest = Column(String(64), nullable=False)
+    payload_digest = Column(CHAR(64), nullable=False)
     status = Column(Text, nullable=False)
     counts = Column(JSONB)
     errors = Column(ARRAY(Text))

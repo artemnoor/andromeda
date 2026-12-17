@@ -9,6 +9,7 @@ import psycopg
 import pytest
 
 from auth_helpers import create_org_with_provenance
+from test_m1_foundation import insert_grant
 
 
 def create_taxonomy(db, org_id, roles, prov, *, key="tax-16", name="Taxonomy 16", status="active"):
@@ -408,6 +409,15 @@ def test_known_standard_and_joint_program_implementation(db):
     org = create_org_with_provenance(db, label="joint-lead")
     partner = create_org_with_provenance(db, label="joint-partner")
     org_id, roles, prov = org["org_id"], org["roles"], org["prov"]
+    # Joint objects require explicit authority from every participating organization.
+    with db.admin() as admin:
+        insert_grant(
+            admin, organization_id=partner["org_id"], actor_id=roles["editor"]["actor_id"],
+            permission="edit", module_scope="unrestricted", object_scope="unrestricted",
+            operation_scope="explicit:edit", release_scope="unrestricted",
+            data_status_scope="unrestricted", organization_scope=f"explicit:{partner['org_id']}",
+        )
+        admin.commit()
     d = create_direction(db, org_id, roles, prov, code="09.03.01", name="Informatics", level="bachelor")
     p = create_program(db, org_id, roles, prov, direction_id=d["entity_id"], name="Main program")
     prof = create_profile(db, org_id, roles, prov, program_id=p["entity_id"], name="Main profile",

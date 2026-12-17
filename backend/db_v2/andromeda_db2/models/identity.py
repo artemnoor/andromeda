@@ -1,7 +1,7 @@
 """SQLAlchemy models for idn tables and provenance receipts."""
 from __future__ import annotations
 
-from sqlalchemy import Boolean, Column, Date, ForeignKey, Integer, Numeric, Text, text
+from sqlalchemy import BigInteger, Boolean, CHAR, Column, Date, ForeignKey, Numeric, Text, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID, TIMESTAMP
 
 from .base import Base
@@ -19,8 +19,8 @@ class IdentityChange(Base):
     decision_id = Column(UUID(as_uuid=True), ForeignKey("gov.editorial_decision.id"), nullable=False)
     before_snapshot = Column(JSONB, nullable=False)
     after_snapshot = Column(JSONB, nullable=False)
-    before_digest = Column(Text, nullable=False)
-    after_digest = Column(Text, nullable=False)
+    before_digest = Column(CHAR(64), nullable=False)
+    after_digest = Column(CHAR(64), nullable=False)
     status = Column(Text, nullable=False, server_default=text("'applied'"))
     actor_id = Column(UUID(as_uuid=True), ForeignKey("gov.actor.id"), nullable=False)
     recorded_at = Column(TS, nullable=False, server_default=text("clock_timestamp()"))
@@ -47,7 +47,7 @@ class IdentityChangeTarget(Base):
 class IdentityRedirect(Base):
     __tablename__ = "identity_redirect"
     __table_args__ = {"schema": "idn"}
-    id = Column(Integer, primary_key=True, autoincrement=True)
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
     from_kind = Column(Text, nullable=False)
     from_id = Column(UUID(as_uuid=True), nullable=False)
     to_kind = Column(Text, nullable=False)
@@ -125,7 +125,7 @@ class AcceptedFact(Base):
     canonical_version_id = Column(UUID(as_uuid=True), nullable=False)
     predicate = Column(Text, ForeignKey("prv.predicate.code"), nullable=False)
     value_type = Column(Text, nullable=False)
-    value_digest = Column(Text, nullable=False)
+    value_digest = Column(CHAR(64), nullable=False)
     schema_version = Column(Text, nullable=False, server_default=text("'1'"))
     canonicalization_version = Column(Text, nullable=False, server_default=text("'1'"))
     decision_id = Column(UUID(as_uuid=True), ForeignKey("gov.editorial_decision.id"), nullable=False)
@@ -150,7 +150,7 @@ class AcceptedFactClaim(Base):
 class AcceptedFactScope(Base):
     __tablename__ = "accepted_fact_scope"
     __table_args__ = {"schema": "prv"}
-    id = Column(Integer, primary_key=True, autoincrement=True)
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
     accepted_fact_id = Column(UUID(as_uuid=True), ForeignKey("prv.accepted_fact.id"), nullable=False)
     scope_kind = Column(Text, nullable=False)
     scope_id = Column(UUID(as_uuid=True))

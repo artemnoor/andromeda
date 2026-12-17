@@ -30,8 +30,7 @@ def pg_bin_dir() -> Path:
     env = os.environ.get("ANDROMEDA_DB2_PG_BIN") or os.environ.get("PG_BIN")
     candidates = [
         Path(env) if env else None,
-        Path(r"D:\andromeda-stage04-lab\pgsql\bin"),
-        Path(r"C:\Program Files\PostgreSQL\17\bin"),
+        Path(r"C:\Program Files\PostgreSQL\16\bin"),
     ]
     for candidate in candidates:
         if candidate and (candidate / "initdb.exe").exists():

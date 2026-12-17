@@ -15,6 +15,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from andromeda_db2.config import ROLE_OWNER, assert_safe_migration_target, target_from_env
 from andromeda_db2.models import Base
+from andromeda_db2.migrations.autogen import include_object
 
 config = context.config
 
@@ -49,6 +50,7 @@ def run_migrations_online() -> None:
             target_metadata=target_metadata,
             include_schemas=True,
             compare_type=True,
+            include_object=include_object,
             version_table_schema="db2_meta",
             version_table="alembic_version_db2",
             transaction_per_migration=True,

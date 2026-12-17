@@ -96,6 +96,9 @@ def test_provenance_chain_idempotency_and_rollback(db):
 
     with db.admin(autocommit=True) as admin:
         admin.execute(
+            "INSERT INTO core.organization(id) VALUES (%s::uuid)", (org,)
+        )
+        admin.execute(
             "INSERT INTO idn.identity(entity_kind, entity_id) VALUES ('organization', %s::uuid)", (org,)
         )
     with db.connect("importer", autocommit=True) as conn:

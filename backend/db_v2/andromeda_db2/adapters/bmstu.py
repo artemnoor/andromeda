@@ -25,7 +25,7 @@ from psycopg.types.json import Jsonb
 
 SOURCE_REVISION = "70d780f3d0c59f3ca2b6b8428136d039af93cfd7"
 SOURCE_COMMIT_TIME = datetime(2026, 12, 12, 9, 2, 52, tzinfo=timezone.utc)
-ADAPTER_VERSION = "bmstu-academic-core-05.1-v1"
+ADAPTER_VERSION = "bmstu-academic-core-05.1.1-v1"
 BMSTU_ORGANIZATION_ID = str(uuid.uuid5(uuid.NAMESPACE_DNS, "bmstu.ru"))
 UNIVERSITY_EXTERNAL_KEY = "university:bmstu"
 CAMPUS_EXTERNAL_KEY = "location-scope:bmstu:head-moscow"
@@ -36,8 +36,8 @@ PINNED_FILES = {
     "backend/data/bmstu-2026/data/directions.jsonl": "72288c051e0b662903d6fd823385d8c92dc056b75efcb8f5b7b2f937940974af",
     "backend/data/bmstu-2026/data/educational_programs.jsonl": "bb80c9335e33a5f0072692836eb574d91a002286ab298451bbc39530cab0bf71",
     "backend/data/bmstu-2026/data/program_offerings.jsonl": "fbd7315407cf7fe80b4bc66f3ceccc6543339777a0448c6c41bab44cc964fc2a",
-    "backend/services/api/src/andromeda_api/application/classification/taxonomy.py": "db9f61f77251044aa611eae4cb9a3075e11e97da42dbb2462f6537fdf4bf3792",
-    "backend/domain/src/andromeda_ontology/ontology/discipline.py": "c78042789716be117a9ea21a2a1902e779e160b563553eb1fd64ebbd4efeb79d",
+    "backend/services/api/src/andromeda_api/application/classification/taxonomy.py": "d15936465b20051c57655de7755f9f4172e3a54702fa39dcc675e169c1607f8c",
+    "backend/domain/src/andromeda_ontology/ontology/discipline.py": "26e19848f6d711d2e558f7d367fd9bbc08b6470e823baf83479a34cb7e1b5059",
 }
 
 DATA_PATHS = {
@@ -189,7 +189,16 @@ def load_bundle(product_root: Path | str | None = None, *, strict_git: bool = Tr
         path = root / rel
         if not path.exists():
             raise SourceIntegrityError(f"pinned source file is missing: {rel}")
-        data = path.read_bytes()
+        raw = path.read_bytes()
+        # Canonical pinned source bytes are LF-normalized git blob bytes of SOURCE_REVISION.
+        # A git checkout on Windows may represent the same blob as CRLF; normalize only
+        # complete CRLF pairs and reject lone CR bytes, never arbitrary content changes.
+        if b"\r" in raw:
+            if raw.count(b"\r") != raw.count(b"\r\n"):
+                raise SourceIntegrityError(f"pinned source contains lone CR: {rel}")
+            data = raw.replace(b"\r\n", b"\n")
+        else:
+            data = raw
         actual = hashlib.sha256(data).hexdigest()
         if actual != expected:
             raise SourceIntegrityError(f"source digest mismatch for {rel}: {actual} != {expected}")
@@ -257,6 +266,124 @@ def _quarantine_reason(family: str, row: dict[str, Any], bundle: LoadedBundle) -
 
 def _idem(revision: str, *parts: str) -> str:
     return "bmstu:" + revision + ":" + ":".join(str(p) for p in parts)
+
+
+SUPPORTED_PREDICATES: dict[str, list[tuple[str, str, str]]] = {
+    "organization": [
+        ("organization.official_name", "text", "official_name"),
+        ("organization.status", "text", "status"),
+    ],
+    "external_organization": [
+        ("external_organization.legal_name", "text", "legal_name"),
+    ],
+    "org_unit": [
+        ("org_unit.name", "text", "name"),
+        ("org_unit.official_code", "text", "official_code"),
+        ("org_unit.status", "text", "status"),
+    ],
+    "campus": [
+        ("campus.name", "text", "name"),
+        ("campus.status", "text", "status"),
+    ],
+    "direction": [
+        ("direction.official_code", "text", "official_code"),
+        ("direction.name", "text", "name"),
+        ("direction.status", "text", "status"),
+    ],
+    "education_standard": [
+        ("education_standard.standard_code", "text", "standard_code"),
+    ],
+    "program": [
+        ("program.name", "text", "name"),
+        ("program.program_kind", "text", "program_kind"),
+        ("program.status", "text", "status"),
+        ("program.first_admission_year", "number", "first_admission_year"),
+    ],
+    "profile": [
+        ("profile.name", "text", "name"),
+        ("profile.profile_code", "text", "profile_code"),
+    ],
+    "implementation": [
+        ("implementation.study_form", "text", "study_form"),
+        ("implementation.language", "text", "language"),
+        ("implementation.admission_year", "number", "admission_year"),
+        ("implementation.status", "text", "status"),
+    ],
+    "taxonomy_version": [
+        ("taxonomy_version.version_label", "text", "version_label"),
+    ],
+    "taxonomy_category": [
+        ("taxonomy_category.code", "text", "code"),
+    ],
+}
+
+
+def _record_version_facts(
+    *,
+    importer_conn,
+    importer_token: str,
+    editor_conn,
+    editor_token: str,
+    org_id: str,
+    decision_id: str,
+    observation_id: str,
+    kind: str,
+    entity_id: str,
+    version_id: str,
+    fields: dict[str, Any],
+    key: str,
+) -> dict[str, int]:
+    """Create observation-bound claims, evidence links and accepted_fact receipts."""
+    counts = {"claims": 0, "evidence_links": 0, "accepted_facts": 0}
+    for predicate, value_type, field_name in SUPPORTED_PREDICATES.get(kind, []):
+        value = fields.get(field_name)
+        if value is None:
+            continue
+        text_value = str(value) if value_type == "text" else None
+        number_value = value if value_type == "number" else None
+        boolean_value = value if value_type == "boolean" else None
+        date_value = value if value_type == "date" else None
+        json_value = Jsonb(value) if value_type == "json" else None
+        claim_id = str(
+            importer_conn.execute(
+                """SELECT prv.record_claim(
+                    p_token=>%s, p_organization_id=>%s::uuid, p_subject_kind=>%s,
+                    p_subject_id=>%s::uuid, p_predicate=>%s,
+                    p_value_text=>%s, p_value_number=>%s, p_value_boolean=>%s,
+                    p_value_date=>%s, p_value_json=>%s, p_epistemic_status=>'known',
+                    p_observation_id=>%s::uuid, p_version=>'v1')""",
+                (
+                    importer_token, org_id, kind, entity_id, predicate,
+                    text_value, number_value, boolean_value, date_value, json_value,
+                    observation_id,
+                ),
+            ).fetchone()[0]
+        )
+        counts["claims"] += 1
+        importer_conn.execute(
+            """SELECT prv.link_evidence(
+                p_token=>%s, p_organization_id=>%s::uuid, p_claim_id=>%s::uuid,
+                p_observation_id=>%s::uuid, p_fragment_id=>NULL, p_evidence_role=>'supports',
+                p_strength=>'primary', p_quoted_text=>NULL, p_availability_status=>'available')""",
+            (importer_token, org_id, claim_id, observation_id),
+        )
+        counts["evidence_links"] += 1
+        editor_conn.execute(
+            """SELECT prv.accept_fact(
+                p_token=>%s, p_organization_id=>%s::uuid,
+                p_canonical_target_kind=>%s, p_canonical_target_id=>%s::uuid,
+                p_canonical_version_id=>%s::uuid, p_predicate=>%s,
+                p_claim_ids=>ARRAY[%s::uuid], p_scope_kind=>'organization',
+                p_scope_id=>%s::uuid, p_decision_id=>%s::uuid,
+                p_policy_ref=>%s, p_idempotency_key=>%s)""",
+            (
+                editor_token, org_id, kind, entity_id, version_id, predicate,
+                claim_id, org_id, decision_id, f"{ADAPTER_VERSION}:{key}",
+                f"{key}:{predicate}",
+            ),
+        )
+        counts["accepted_facts"] += 1
+    return counts
 
 
 def import_academic_slice(
@@ -466,6 +593,30 @@ def import_academic_slice(
             "organization_id": org_id,
         }
 
+    provenance_counts = {"claims": 0, "evidence_links": 0, "accepted_facts": 0}
+
+    def record_facts(**kwargs) -> None:
+        got = _record_version_facts(
+            importer_conn=importer_conn,
+            importer_token=importer_token,
+            editor_conn=editor_conn,
+            editor_token=editor_token,
+            org_id=org_id,
+            decision_id=decision_id,
+            **kwargs,
+        )
+        for k, v in got.items():
+            provenance_counts[k] += v
+
+    record_facts(
+        observation_id=uni_obs,
+        kind="organization",
+        entity_id=str(org_result["entity_id"]),
+        version_id=str(org_result["version_id"]),
+        fields={"official_name": uni_row["name"], "status": "unknown"},
+        key=_idem(revision, "fact", "organization", UNIVERSITY_EXTERNAL_KEY),
+    )
+
     # Record observations for all remaining rows with explicit quarantine status.
     quarantine_rows: dict[str, list[dict[str, Any]]] = {}
     observations: dict[str, dict[str, str]] = {family: {} for family in DATA_PATHS}
@@ -551,6 +702,14 @@ def import_academic_slice(
     ).fetchone()[0]
     campus_id = str(campus_result["entity_id"])
     add_component("campus", campus_result["version_id"])
+    record_facts(
+        observation_id=uni_obs,
+        kind="campus",
+        entity_id=str(campus_result["entity_id"]),
+        version_id=str(campus_result["version_id"]),
+        fields={"name": "head_moscow", "status": "unknown"},
+        key=_idem(revision, "fact", "campus", CAMPUS_EXTERNAL_KEY),
+    )
     editor_conn.execute(
         """SELECT core.add_campus_organization(p_token=>%s, p_organization_id=>%s::uuid,
             p_campus_id=>%s::uuid, p_target_organization_id=>%s::uuid, p_role=>'operator',
@@ -621,6 +780,14 @@ def import_academic_slice(
         ).fetchone()[0]
         directions_map[key] = {"entity_id": str(res["entity_id"]), "version_id": str(res["version_id"]), "row": row, "line": line_no, "obs": obs}
         add_component("direction", res["version_id"])
+        record_facts(
+            observation_id=obs,
+            kind="direction",
+            entity_id=str(res["entity_id"]),
+            version_id=str(res["version_id"]),
+            fields={"official_code": row["code"], "name": row["name"], "status": "unknown"},
+            key=_idem(revision, "fact", "direction", key),
+        )
         editor_conn.execute(
             """SELECT idn.register_external_identifier(p_token=>%s, p_organization_id=>%s::uuid,
                 p_scheme=>'bmstu-bundle-key', p_issuer=>%s, p_publisher_kind=>'organization',
@@ -665,6 +832,14 @@ def import_academic_slice(
         unit_id = str(res["entity_id"])
         units_map[key] = {"entity_id": unit_id, "version_id": str(res["version_id"]), "row": row, "line": line_no, "obs": obs}
         add_component("org_unit", res["version_id"])
+        record_facts(
+            observation_id=obs,
+            kind="org_unit",
+            entity_id=str(res["entity_id"]),
+            version_id=str(res["version_id"]),
+            fields={"name": row["name"], "official_code": code if code else None, "status": "unknown"},
+            key=_idem(revision, "fact", "org_unit", key),
+        )
         editor_conn.execute(
             """SELECT idn.register_external_identifier(p_token=>%s, p_organization_id=>%s::uuid,
                 p_scheme=>'bmstu-bundle-key', p_issuer=>%s, p_publisher_kind=>'organization',
@@ -775,6 +950,15 @@ def import_academic_slice(
         add_component("program", prog_res["version_id"])
         add_component("program_owner", prog_res["owner_id"])
         code = row.get("code")
+        record_facts(
+            observation_id=obs,
+            kind="program",
+            entity_id=str(prog_res["entity_id"]),
+            version_id=str(prog_res["version_id"]),
+            fields={"name": row["name"], "program_kind": "main", "status": "unknown",
+                    "first_admission_year": None},
+            key=_idem(revision, "fact", "program", key),
+        )
         prof_res = editor_conn.execute(
             """SELECT prg.create_profile(p_token=>%s, p_organization_id=>%s::uuid,
                 p_program_id=>%s::uuid, p_name=>%s, p_profile_code=>%s,
@@ -793,6 +977,14 @@ def import_academic_slice(
             ),
         ).fetchone()[0]
         add_component("profile", prof_res["version_id"])
+        record_facts(
+            observation_id=obs,
+            kind="profile",
+            entity_id=str(prof_res["entity_id"]),
+            version_id=str(prof_res["version_id"]),
+            fields={"name": row["name"], "profile_code": code if code else None},
+            key=_idem(revision, "fact", "profile", key),
+        )
         pu_id = editor_conn.execute(
             """SELECT prg.add_program_unit(p_token=>%s, p_organization_id=>%s::uuid,
                 p_program_id=>%s::uuid, p_org_unit_id=>%s::uuid, p_relation_type=>'delivery',
@@ -904,6 +1096,15 @@ def import_academic_slice(
         ).fetchone()[0]
         impl_id = str(impl_res["entity_id"])
         add_component("implementation", impl_res["version_id"])
+        record_facts(
+            observation_id=obs,
+            kind="implementation",
+            entity_id=str(impl_res["entity_id"]),
+            version_id=str(impl_res["version_id"]),
+            fields={"study_form": form, "language": language,
+                    "admission_year": int(row["campaign_year"]), "status": "unknown"},
+            key=_idem(revision, "fact", "implementation", key),
+        )
         unit_ids = []
         for unit_key in row.get("department_keys_in_document") or []:
             unit = units_map[unit_key]
@@ -1010,6 +1211,14 @@ def import_academic_slice(
             ),
         ).fetchone()[0]
         add_component("taxonomy_version", tax_version_id)
+        record_facts(
+            observation_id=tax_obs,
+            kind="taxonomy_version",
+            entity_id=str(tax_version_id),
+            version_id=str(tax_version_id),
+            fields={"version_label": info["version"]},
+            key=_idem(revision, "fact", "taxonomy_version", tax_key, info["version"]),
+        )
         for cat in info["categories"]:
             cat_id = editor_conn.execute(
                 """SELECT cls.create_taxonomy_category(p_token=>%s, p_organization_id=>%s::uuid,
@@ -1030,6 +1239,14 @@ def import_academic_slice(
                 ),
             ).fetchone()[0]
             add_component("taxonomy_category", cat_id)
+            record_facts(
+                observation_id=tax_obs,
+                kind="taxonomy_category",
+                entity_id=str(cat_id),
+                version_id=str(cat_id),
+                fields={"code": cat["code"]},
+                key=_idem(revision, "fact", "taxonomy_category", tax_key, cat["code"]),
+            )
         taxonomies_report[tax_key] = {
             "taxonomy_id": str(tax_id),
             "version_id": str(tax_version_id),
@@ -1112,6 +1329,7 @@ def import_academic_slice(
             "implementation_standard_unverified": unknown_standard,
             "implementation_campus_unknown": unknown_campus,
         },
+        "provenance": dict(provenance_counts),
         "bundle_digest": bundle.bundle_digest,
         "source_revision": revision,
         "adapter_version": ADAPTER_VERSION,

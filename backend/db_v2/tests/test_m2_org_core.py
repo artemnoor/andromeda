@@ -11,6 +11,7 @@ import psycopg
 import pytest
 
 from auth_helpers import create_org_with_provenance, seed_provenance, setup_org_roles
+from test_m1_foundation import insert_grant
 
 
 def create_unit(db, org_id, roles, prov, *, name="Unit", code="U1", unit_type="department",
@@ -211,6 +212,15 @@ def test_units_campuses_typed_relations_unknown_and_retraction(db):
     # Two campuses, one shared with another organization; campus is not a branch.
     c1 = create_campus(db, org_id, roles, prov, name="head_moscow", name_status="unverified")["entity_id"]
     c2 = create_campus(db, org_id, roles, prov, name="Campus North", name_status="known", city="Санкт-Петербург")["entity_id"]
+    # Cross-organization campus sharing requires authority in both organizations.
+    with db.admin() as admin:
+        insert_grant(
+            admin, organization_id=org_id, actor_id=org2["roles"]["editor"]["actor_id"],
+            permission="edit", module_scope="unrestricted", object_scope="unrestricted",
+            operation_scope="explicit:edit", release_scope="unrestricted",
+            data_status_scope="unrestricted", organization_scope=f"explicit:{org_id}",
+        )
+        admin.commit()
     with db.connect("editor", autocommit=True) as conn:
         co1 = conn.execute(
             """SELECT core.add_campus_organization(

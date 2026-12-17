@@ -278,6 +278,15 @@ def test_interorganization_isolation_revocation_historical_and_joint_program(imp
             )
         assert "permission_denied" in exc.value.diag.message_primary
         conn.rollback()
+    # Joint program creation requires explicit edit authority on every partner organization.
+    with imported_db.admin() as admin:
+        insert_grant(
+            admin, organization_id=b_id, actor_id=a["roles"]["editor"]["actor_id"],
+            permission="edit", module_scope="unrestricted", object_scope="unrestricted",
+            operation_scope="explicit:edit", release_scope="unrestricted",
+            data_status_scope="unrestricted", organization_scope=f"explicit:{b_id}",
+        )
+        admin.commit()
     # Joint program: create direction/program with partner B; reader with read only on A denied; granting B allows.
     with imported_db.connect("editor", autocommit=True) as conn:
         d = conn.execute(

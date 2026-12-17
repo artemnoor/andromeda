@@ -12,6 +12,7 @@ import psycopg
 import pytest
 
 from auth_helpers import create_org_with_provenance, seed_provenance, setup_org_roles
+from test_m1_foundation import insert_grant
 
 
 def make_decision(db, org_id, roles, kind, label=None, rationale="test decision"):
@@ -126,6 +127,15 @@ def test_match_merge_unmerge_split_rename_recode_and_concurrency(db):
     b = create_org_with_provenance(db, label="m-b")
     c = create_org_with_provenance(db, label="m-c")
     org_id, roles, prov = a["org_id"], a["roles"], a["prov"]
+    # Cross-organization identity merge requires authority in both affected organizations.
+    with db.admin() as admin:
+        insert_grant(
+            admin, organization_id=b["org_id"], actor_id=roles["editor"]["actor_id"],
+            permission="edit", module_scope="unrestricted", object_scope="unrestricted",
+            operation_scope="explicit:edit", release_scope="unrestricted",
+            data_status_scope="unrestricted", organization_scope=f"explicit:{b['org_id']}",
+        )
+        admin.commit()
     # Proposed match is only a candidate; confirmation needs evidence + decision and does not merge.
     with db.connect("editor", autocommit=True) as conn:
         match_id = conn.execute(
@@ -243,9 +253,26 @@ def test_match_merge_unmerge_split_rename_recode_and_concurrency(db):
             (merge_change,),
         ).fetchone()
         assert redirect[0] is not None and redirect[1] is not None and redirect[2] is False
+    with db.admin() as admin:
+        reader_actor = db.create_actor(admin, "identity-reader", "user")
+        for target_org in (a["org_id"], b["org_id"]):
+            insert_grant(
+                admin, organization_id=target_org, actor_id=reader_actor, permission="read",
+                module_scope="unrestricted", object_scope="unrestricted",
+                operation_scope="explicit:read", release_scope="unrestricted",
+                data_status_scope="unrestricted", organization_scope=f"explicit:{target_org}",
+            )
+        admin.commit()
+    identity_reader_token = db.issue_token_for("reader", reader_actor, ["reader"], a["org_id"])
     with db.connect("reader", autocommit=True) as conn:
-        assert conn.execute("SELECT idn.canonical_identity('organization',%s::uuid)", (b["org_id"],)).fetchone()[0] == uuid.UUID(b["org_id"])
-        assert conn.execute("SELECT idn.resolve_identity_at('organization',%s::uuid,'2026-12-15T12:00:00+00:00'::timestamptz)", (b["org_id"],)).fetchone()[0] == uuid.UUID(a["org_id"])
+        assert conn.execute(
+            "SELECT idn.canonical_identity_checked(%s,'organization',%s::uuid)",
+            (identity_reader_token, b["org_id"]),
+        ).fetchone()[0] == uuid.UUID(b["org_id"])
+        assert conn.execute(
+            "SELECT idn.resolve_identity_at_checked(%s,'organization',%s::uuid,'2026-12-15T12:00:00+00:00'::timestamptz)",
+            (identity_reader_token, b["org_id"]),
+        ).fetchone()[0] == uuid.UUID(a["org_id"])
     with db.connect("editor", autocommit=True) as conn:
         with pytest.raises(psycopg.Error) as exc:
             conn.execute(
@@ -256,15 +283,15 @@ def test_match_merge_unmerge_split_rename_recode_and_concurrency(db):
             )
         assert "unmerge_without_merge" in exc.value.diag.message_primary
     # rename keeps subject id and computes snapshot digests
-    rename_dec = make_decision(db, org_id, roles, "rename", label="rename-b")
+    rename_dec = make_decision(db, b["org_id"], b["roles"], "rename", label="rename-b")
     with db.connect("editor", autocommit=True) as conn:
         renamed = conn.execute(
             """SELECT idn.rename_entity(p_token=>%s,p_organization_id=>%s::uuid,
                 p_subject_kind=>'organization',p_subject_id=>%s::uuid,
                 p_designation_value=>%s,p_designation_kind=>'official',p_language=>'ru',
                 p_decision_id=>%s::uuid,p_observation_id=>%s::uuid,p_idempotency_key=>%s)""",
-            (roles["editor"]["token"], org_id, b["org_id"], "Renamed B", rename_dec,
-             prov["observation_id"], "rename-b"),
+            (b["roles"]["editor"]["token"], b["org_id"], b["org_id"], "Renamed B", rename_dec,
+             b["prov"]["observation_id"], "rename-b"),
         ).fetchone()[0]
     with db.admin() as admin:
         assert admin.execute("SELECT entity_kind, entity_id FROM idn.identity WHERE entity_id=%s::uuid", (b["org_id"],)).fetchone() == ("organization", uuid.UUID(b["org_id"]))
@@ -273,31 +300,38 @@ def test_match_merge_unmerge_split_rename_recode_and_concurrency(db):
             (renamed["change_id"],),
         ).fetchone()
         assert "Renamed B" in row[3].__str__()
-    # split requires multiple active targets and records lineage; second split rejected
-    split_dec = make_decision(db, org_id, roles, "split", label="split-f")
+    # split requires multiple active targets and records lineage; second split rejected globally
     f = create_org_with_provenance(db, label="split-f")
-    g = create_org_with_provenance(db, label="split-g")
-    h = create_org_with_provenance(db, label="split-h")
+    split_dec = make_decision(db, f["org_id"], f["roles"], "split", label="split-f")
+    split_targets = [str(uuid.uuid4()), str(uuid.uuid4())]
     with db.connect("editor", autocommit=True) as conn:
         with pytest.raises(psycopg.Error) as exc:
             conn.execute("SELECT idn.split_identity(%s,%s::uuid,'organization',%s::uuid,ARRAY[%s::uuid],%s::uuid,'2026-12-15T00:00:00+00:00'::timestamptz)",
-                         (roles["editor"]["token"], org_id, f["org_id"], g["org_id"], split_dec))
+                         (f["roles"]["editor"]["token"], f["org_id"], f["org_id"], split_targets[0], split_dec))
         assert "split_requires_multiple_targets" in exc.value.diag.message_primary
-    # re-run split with action under org_id using target org identities (decision org_id is scope)
+    # re-run split under the source organization; new target identities are created.
     with db.connect("editor", autocommit=True) as conn:
         split_res = conn.execute(
             """SELECT idn.split_identity(p_token=>%s,p_organization_id=>%s::uuid,
                 p_source_kind=>'organization',p_source_id=>%s::uuid,p_target_ids=>ARRAY[%s::uuid,%s::uuid],
                 p_decision_id=>%s::uuid,p_effective_at=>'2026-12-15T00:00:00+00:00'::timestamptz,p_idempotency_key=>%s)""",
-            (roles["editor"]["token"], org_id, f["org_id"], g["org_id"], h["org_id"], split_dec, "split-f"),
+            (f["roles"]["editor"]["token"], f["org_id"], f["org_id"],
+             split_targets[0], split_targets[1], split_dec, "split-f"),
         ).fetchone()[0]
         assert len(split_res["target_ids"]) == 2
+        with db.admin() as admin:
+            created_targets = admin.execute(
+                "SELECT entity_id FROM idn.identity WHERE entity_kind='organization' AND entity_id = ANY(%s::uuid[])",
+                (split_targets,),
+            ).fetchall()
+            assert len(created_targets) == 2
         with pytest.raises(psycopg.Error) as exc:
             conn.execute(
                 """SELECT idn.split_identity(p_token=>%s,p_organization_id=>%s::uuid,
                     p_source_kind=>'organization',p_source_id=>%s::uuid,p_target_ids=>ARRAY[%s::uuid,%s::uuid],
                     p_decision_id=>%s::uuid,p_effective_at=>'2026-12-15T00:00:00+00:00'::timestamptz)""",
-                (roles["editor"]["token"], org_id, f["org_id"], g["org_id"], h["org_id"], split_dec),
+                (f["roles"]["editor"]["token"], f["org_id"], f["org_id"],
+                 split_targets[0], split_targets[1], split_dec),
             )
         assert "already_split" in exc.value.diag.message_primary
     # recode keeps subject and old external identifier, adds lineage change
@@ -321,11 +355,26 @@ def test_match_merge_unmerge_split_rename_recode_and_concurrency(db):
     # Concurrent reciprocal merges: serialize; one succeeds, the other rejects cycle/already_merged; no cycle.
     d = create_org_with_provenance(db, label="merge-race-d")
     e = create_org_with_provenance(db, label="merge-race-e")
-    race_decision = make_decision(db, d["org_id"], d["roles"], "merge", label="merge-race")
+    with db.admin() as admin:
+        insert_grant(
+            admin, organization_id=e["org_id"], actor_id=d["roles"]["editor"]["actor_id"],
+            permission="edit", module_scope="unrestricted", object_scope="unrestricted",
+            operation_scope="explicit:edit", release_scope="unrestricted",
+            data_status_scope="unrestricted", organization_scope=f"explicit:{e['org_id']}",
+        )
+        insert_grant(
+            admin, organization_id=d["org_id"], actor_id=e["roles"]["editor"]["actor_id"],
+            permission="edit", module_scope="unrestricted", object_scope="unrestricted",
+            operation_scope="explicit:edit", release_scope="unrestricted",
+            data_status_scope="unrestricted", organization_scope=f"explicit:{d['org_id']}",
+        )
+        admin.commit()
+    d_decision = make_decision(db, d["org_id"], d["roles"], "merge", label="merge-race-d")
+    e_decision = make_decision(db, e["org_id"], e["roles"], "merge", label="merge-race-e")
     barrier = Barrier(2)
 
     def race(job):
-        source_id, target_id = job
+        source_org, target_id, decision_id = job
         with db.connect("editor") as conn:
             barrier.wait(timeout=10)
             try:
@@ -334,7 +383,8 @@ def test_match_merge_unmerge_split_rename_recode_and_concurrency(db):
                         p_source_kind=>'organization',p_source_id=>%s::uuid,p_target_kind=>'organization',
                         p_target_id=>%s::uuid,p_decision_id=>%s::uuid,
                         p_effective_at=>'2026-12-15T00:00:00+00:00'::timestamptz)""",
-                    (d["roles"]["editor"]["token"], d["org_id"], source_id, target_id, race_decision),
+                    (source_org["roles"]["editor"]["token"], source_org["org_id"],
+                     source_org["org_id"], target_id, decision_id),
                 )
                 conn.commit()
                 return "committed"
@@ -343,7 +393,7 @@ def test_match_merge_unmerge_split_rename_recode_and_concurrency(db):
                 return f"rejected:{exc.diag.message_primary}"
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        outcomes = list(pool.map(race, [(d["org_id"], e["org_id"]), (e["org_id"], d["org_id"])]))
+        outcomes = list(pool.map(race, [(d, e["org_id"], d_decision), (e, d["org_id"], e_decision)]))
     committed = [o for o in outcomes if o == "committed"]
     rejected = [o for o in outcomes if o.startswith("rejected:")]
     assert len(committed) == 1 and len(rejected) == 1, outcomes
@@ -385,6 +435,10 @@ def test_receipt_digest_claims_temporal_and_retro_correction(db):
             'known'::text,%s::uuid,'v1'::text)"""
         claim_ok = conn.execute(claim_sql, (roles["importer"]["token"], org_id, program_id,
                                              "Program old", prov["observation_id"])).fetchone()[0]
+        conn.execute(
+            """SELECT prv.link_evidence(%s,%s::uuid,%s::uuid,%s::uuid,NULL,'supports','primary',NULL,'available')""",
+            (roles["importer"]["token"], org_id, claim_ok, prov["observation_id"]),
+        )
         claim_wrong = conn.execute(claim_sql, (roles["importer"]["token"], org_id, program_id,
                                                "Wrong name", prov["observation_id"])).fetchone()[0]
         claim_no_evidence = conn.execute(claim_sql, (roles["importer"]["token"], org_id, program_id,
@@ -526,6 +580,10 @@ def test_receipt_digest_claims_temporal_and_retro_correction(db):
                 NULL::jsonb,'known'::text,%s::uuid,'v2'::text)""",
             (roles["importer"]["token"], org_id, program_id, prov["observation_id"]),
         ).fetchone()[0]
+        conn.execute(
+            """SELECT prv.link_evidence(%s,%s::uuid,%s::uuid,%s::uuid,NULL,'supports','primary',NULL,'available')""",
+            (roles["importer"]["token"], org_id, claim2, prov["observation_id"]),
+        )
     with db.connect("editor", autocommit=True) as conn:
         receipt2 = conn.execute(
             """SELECT prv.accept_fact(p_token=>%s,p_organization_id=>%s::uuid,

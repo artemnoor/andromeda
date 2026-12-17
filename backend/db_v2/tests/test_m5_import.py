@@ -125,10 +125,11 @@ def test_real_import_counts_quarantine_idempotency_and_roundtrip(imported_db, im
 
 def test_tampered_pinned_source_is_rejected(tmp_path):
     root = tmp_path / "product"
+    product_root = Path(__file__).resolve().parents[3]
     for rel in PINNED_FILES:
         dest = root / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(Path(r"D:\andromeda-product-stage05") / rel, dest)
+        shutil.copyfile(product_root / rel, dest)
     # All pinned files unchanged with strict_git=False would pass; mutate one byte.
     target = root / "backend/data/bmstu-2026/data/universities.jsonl"
     target.write_bytes(target.read_bytes() + b"\n")

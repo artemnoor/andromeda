@@ -1,7 +1,7 @@
 """SQLAlchemy models for cls and prg academic tables."""
 from __future__ import annotations
 
-from sqlalchemy import Boolean, Column, Date, ForeignKey, Integer, Text, UniqueConstraint, text
+from sqlalchemy import Boolean, CHAR, Column, Date, ForeignKey, Integer, Text, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import UUID, TIMESTAMP
 
 from .base import Base
@@ -50,7 +50,7 @@ class TaxonomyVersion(Base):
     taxonomy_id = Column(UUID(as_uuid=True), ForeignKey("cls.taxonomy.id"), nullable=False)
     organization_id = Column(UUID(as_uuid=True), ForeignKey("core.organization.id"), nullable=False)
     version_label = Column(Text, nullable=False)
-    definition_digest = Column(Text, nullable=False)
+    definition_digest = Column(CHAR(64), nullable=False)
     published_at = Column(TS)
     status = Column(Text, nullable=False)
     valid_from = Column(Date)

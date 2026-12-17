@@ -4,6 +4,8 @@ backend/tests/fixtures/bmstu/ingestion/*.pdf -text
 
 *.jsonl text eol=lf
 *.sh text eol=lf
+backend/services/api/src/andromeda_api/application/classification/taxonomy.py text eol=lf
+backend/domain/src/andromeda_ontology/ontology/discipline.py text eol=lf
 *.woff2 binary
 *.webp binary
 *.png binary

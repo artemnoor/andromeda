@@ -36,6 +36,10 @@ def test_receipt_scope_mismatch_and_idempotency_conflict(db):
                 'known'::text,%s::uuid,'v1'::text)""",
             (roles["importer"]["token"], org_id, program["entity_id"], prov["observation_id"]),
         ).fetchone()[0]
+        conn.execute(
+            """SELECT prv.link_evidence(%s,%s::uuid,%s::uuid,%s::uuid,NULL,'supports','primary',NULL,'available')""",
+            (roles["importer"]["token"], org_id, claim, prov["observation_id"]),
+        )
     decision = make_decision(db, org_id, roles, "accept", label="d-extra-dec")
     foreign_org = str(uuid.uuid4())
     with db.connect("editor") as conn:

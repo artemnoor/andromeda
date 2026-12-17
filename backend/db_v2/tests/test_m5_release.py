@@ -25,7 +25,8 @@ def test_first_and_second_release_controlled_change_historical_reproduction(impo
     refs = [(c["kind"], c["ref"]) for c in report["components"]]
     with imported_db.connect("editor", autocommit=True) as editor_conn, \
          imported_db.connect("reviewer", autocommit=True) as reviewer_conn, \
-         imported_db.connect("reader", autocommit=True) as reader_conn:
+         imported_db.connect("reader", autocommit=True) as reader_conn, \
+         imported_db.connect("importer", autocommit=True) as importer_conn:
         v1 = ops.publish_release(
             editor_conn, editor_token, reviewer_conn, reviewer_token, org_id,
             "academic", "bmstu-academic-core-v1", refs,
@@ -111,6 +112,36 @@ def test_first_and_second_release_controlled_change_historical_reproduction(impo
                 impl["version_id"], impl["obs"], correct_dec, "m5-v2-impl-op",
             ),
         ).fetchone()[0]
+        # Controlled v2 changes require their own provenance receipts for the new versions.
+        from andromeda_db2.adapters.bmstu import _record_version_facts
+
+        _record_version_facts(
+            importer_conn=importer_conn, importer_token=roles["importer"]["token"],
+            editor_conn=editor_conn, editor_token=editor_token, org_id=org_id,
+            decision_id=rename_dec, observation_id=program["obs"], kind="program",
+            entity_id=program["entity_id"], version_id=str(renamed["version_id"]),
+            fields={"name": new_program_name, "program_kind": "main", "status": "unknown",
+                    "first_admission_year": None},
+            key="m5-v2-fact-program",
+        )
+        _record_version_facts(
+            importer_conn=importer_conn, importer_token=roles["importer"]["token"],
+            editor_conn=editor_conn, editor_token=editor_token, org_id=org_id,
+            decision_id=correct_dec, observation_id=unit["obs"], kind="org_unit",
+            entity_id=unit["entity_id"], version_id=str(unit_v2["version_id"]),
+            fields={"name": new_unit_name, "official_code": unit["row"].get("code") or None,
+                    "status": "unknown"},
+            key="m5-v2-fact-unit",
+        )
+        _record_version_facts(
+            importer_conn=importer_conn, importer_token=roles["importer"]["token"],
+            editor_conn=editor_conn, editor_token=editor_token, org_id=org_id,
+            decision_id=correct_dec, observation_id=impl["obs"], kind="implementation",
+            entity_id=impl["entity_id"], version_id=str(impl_v2["version_id"]),
+            fields={"study_form": new_form, "language": None,
+                    "admission_year": int(impl["row"]["campaign_year"]), "status": "unknown"},
+            key="m5-v2-fact-impl",
+        )
         # Build v2 component list replacing the three changed versions and adding new designation.
         changed_refs = [(k, r) for (k, r) in refs if not (
             (k == "program" and r == program["version_id"])

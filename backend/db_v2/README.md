@@ -31,12 +31,31 @@ It implements the first physical academic core slice (Stage 05.1) on PostgreSQL 
   - `0005_publication` — `pub`: trusted versioned policy (`academic-core-05.1` v1),
     immutable release manifest with server-derived digests/references, validation,
     atomic concurrent activation, rollback/retraction, historical reads and outbox.
+  - `0006_remediation` (Stage 05.1.1, forward-only) — fixes independent audit
+    findings F-01…F-19: deterministic canonical UUIDs from idempotency keys; provenance
+    `organization_id` columns with migration backfill report; unified canonical owner
+    organization resolution and cross-organization/joint authorization; provenance
+    claims/evidence/accepted-fact receipt enforcement for real imports; complete
+    release required-org scope across validation/activation/read/verify/emit routes;
+    full vs explicitly bounded release coverage, set-based completeness/temporal checks
+    and manifest duplicate-version rejection; publish/validate/revoke concurrency and
+    idempotency hardening; unmerge `effective_at` redirects; split/recode/check read
+    API hardening; `read_joint_implementation` full agreement scope; ORM/DDL authority
+    contract and performance indexes.
 - `andromeda_db2/models/` — SQLAlchemy 2.0 declarative models for all physical tables.
+  SQL migrations remain the normative DDL source (`models/schema-contract.json`,
+  `migrations/autogen.py`); ORM metadata covers tables/columns and selected
+  constraints and must not be used for `create_all` deployment.
 - `andromeda_db2/adapters/bmstu.py` — reproducible BMSTU public academic-slice importer
-  pinned to product commit `70d780f3d0c59f3ca2b6b8428136d039af93cfd7` with SHA-256
-  verification, provenance/observations, explicit unknowns and quarantine.
+  (`bmstu-academic-core-05.1.1-v1`) pinned to commit
+  `70d780f3d0c59f3ca2b6b8428136d039af93cfd7` with canonical LF git-blob SHA-256
+  verification (CRLF working copies normalized; lone CR/tampering rejected),
+  observation-bound claims/evidence/accepted-fact receipts for supported predicates,
+  explicit unknowns and quarantine.
 - `andromeda_db2/operations_publication.py` — transaction-level publication operations.
-- `tests/` — permanent PostgreSQL 16.12 regression/integration/concurrency tests.
+- `tests/` — permanent PostgreSQL 16.12 regression/integration/concurrency tests
+  (25 original tests plus 18 Stage 05.1.1 remediation tests covering findings,
+  migration upgrade, ORM contract and >10k-entry performance scaling).
 
 ## Security model (Stage 05.1)
 
@@ -55,6 +74,25 @@ It implements the first physical academic core slice (Stage 05.1) on PostgreSQL 
   network delivery has a residual window after the final emit gate; full commit-time
   visibility reconstruction is not implemented (see `db-v2/stage-05/05-01-academic-core/remaining-limitations.md`
   in the research repository).
+
+## Remediation contract (0006)
+
+- Release coverage is explicit: new releases default to `full`; a bounded slice must
+  declare `coverage_kind='bounded'` with `coverage_criteria` (`criteria`,
+  `scope_org_ids`, optional `as_of`). Pre-0006 releases are marked
+  `legacy_undeclared` and require explicit re-declaration/revalidation.
+- Validation requires complete canonical owner scope, closed references, no duplicate
+  entity versions, temporal/version consistency, and accepted-fact receipts for every
+  non-null supported predicate of version entries. Required organizations are computed
+  from all manifest entries and enforced on validate/activate/retract/read/verify/emit.
+- Real BMSTU imports create claims, evidence links and accepted-fact receipts through
+  the same public APIs as editorial writes; manifest digests are reproducible across
+  fresh imports of the pinned source.
+- Known limitations remain documented in the research repository
+  (`db-v2/stage-05/05-01-academic-core/remaining-limitations.md` and
+  `remediation/remaining-limitations.md`): commit-time visibility window, owner/DBA
+  bypass, residual network window, production parity/PITR/RPO/RTO and external data
+  (T45/taxonomy-22 history) are out of scope and not declared closed.
 
 ## Reproducible deployment (isolated PostgreSQL 16.12)
 
