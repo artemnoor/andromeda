@@ -5,12 +5,15 @@ SELECT o.id, o.organization_id, o.fragment_id, o.artifact_id, f.edition_id,
        a.source_id, a.sha256, o.raw_value_digest
   FROM prv.observation o
   JOIN prv.document_fragment f ON f.id = o.fragment_id
-       AND f.artifact_id = o.artifact_id AND f.organization_id = o.organization_id
-  JOIN prv.document_edition ed ON ed.id = f.edition_id AND ed.organization_id = o.organization_id
-  JOIN prv.document d ON d.id = ed.document_id AND d.organization_id = o.organization_id
-  JOIN prv.source_artifact a ON a.id = o.artifact_id AND a.organization_id = o.organization_id
-  JOIN prv.source s ON s.id = a.source_id AND s.organization_id = o.organization_id
- WHERE o.extraction_status = 'ok' AND f.availability_status = 'available'
+       AND f.artifact_id = o.artifact_id AND f.organization_id IS NOT DISTINCT FROM o.organization_id
+  JOIN prv.document_edition ed ON ed.id = f.edition_id AND ed.organization_id IS NOT DISTINCT FROM o.organization_id
+  JOIN prv.document d ON d.id = ed.document_id AND d.organization_id IS NOT DISTINCT FROM o.organization_id
+  JOIN prv.source_artifact a ON a.id = o.artifact_id AND a.organization_id IS NOT DISTINCT FROM o.organization_id
+  JOIN prv.source s ON s.id = a.source_id AND s.organization_id IS NOT DISTINCT FROM o.organization_id
+ -- Organization is an invariant, never a join key for a document. Using
+ -- null-safe comparisons keeps PostgreSQL from joining all rows of a
+ -- university before checking the actual FK chain on an unanalyzed import.
+ WHERE o.organization_id IS NOT NULL AND o.extraction_status = 'ok' AND f.availability_status = 'available'
    AND f.fragment_digest IS NOT DISTINCT FROM o.raw_value_digest
    AND f.quoted_text IS NOT DISTINCT FROM o.raw_value
    AND EXISTS (SELECT FROM prv.edition_artifact ea
@@ -153,8 +156,10 @@ AS $$
     support AS MATERIALIZED (
         SELECT DISTINCT el.claim_id, el.observation_id, el.organization_id
           FROM prv.supporting_evidence el
-          JOIN prv.accepted_fact_claim ac ON ac.claim_id = el.claim_id
-          JOIN receipts rr ON rr.id = ac.accepted_fact_id
+         WHERE el.claim_id IN (
+             SELECT ac.claim_id FROM prv.accepted_fact_claim ac
+             JOIN receipts rr ON rr.id = ac.accepted_fact_id
+         )
     ),
     bad_receipts AS MATERIALIZED (
         SELECT DISTINCT rr.component_kind, rr.row_version_ref, rr.code
