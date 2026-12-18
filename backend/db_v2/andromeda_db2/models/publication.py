@@ -1,7 +1,7 @@
 """SQLAlchemy models for publication tables."""
 from __future__ import annotations
 
-from sqlalchemy import Boolean, CHAR, Column, ForeignKey, Integer, Text, text
+from sqlalchemy import Boolean, CHAR, Column, ForeignKey, Integer, SmallInteger, Text, text
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID, TIMESTAMP
 
 from .base import Base
@@ -50,6 +50,7 @@ class ReleaseManifestEntry(Base):
     row_version_ref = Column(UUID(as_uuid=True), nullable=False)
     scope_org_id = Column(UUID(as_uuid=True), ForeignKey("core.organization.id"), nullable=False)
     content_digest = Column(CHAR(64), nullable=False)
+    canonicalization_version = Column(SmallInteger, nullable=False, server_default=text("2"))
     entry_schema_version = Column(Text, nullable=False, server_default=text("'1'"))
     required = Column(Boolean, nullable=False, server_default=text("true"))
     recorded_at = Column(TS, nullable=False, server_default=text("clock_timestamp()"))
@@ -133,3 +134,10 @@ class OutboxEvent(Base):
     payload = Column(JSONB, nullable=False)
     created_at = Column(TS, nullable=False, server_default=text("clock_timestamp()"))
     processed_at = Column(TS)
+
+
+class ReleaseContributor(Base):
+    __tablename__ = "release_contributor"
+    __table_args__ = {"schema": "pub"}
+    release_id = Column(UUID(as_uuid=True), ForeignKey("pub.release.id"), primary_key=True)
+    organization_id = Column(UUID(as_uuid=True), ForeignKey("core.organization.id"), primary_key=True)

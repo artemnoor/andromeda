@@ -11,6 +11,7 @@ import psycopg
 import pytest
 from psycopg.types.json import Jsonb
 
+from andromeda_db2.operations_publication import exact_coverage
 from remediation_helpers import add_full_dataset, make_org, publish_release
 from test_m1_foundation import insert_grant
 
@@ -234,7 +235,7 @@ def test_remediation_f03_full_manifest_completeness_and_bounded_slice(db):
     slice_refs = [c for c in base if c not in set(ds["components2"])]
     bounded = publish_release(
         db, org, slice_refs, key="f03-bounded", activate=True,
-        bounded_criteria={"criteria": "audited single-program slice", "scope_org_ids": [org["org_id"]]},
+        bounded_criteria=exact_coverage([org["org_id"]], slice_refs),
     )
     assert bounded["validation"]["status"] == "passed", bounded["validation"]
     assert bounded["validation"]["coverage_kind"] == "bounded"

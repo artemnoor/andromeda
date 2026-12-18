@@ -69,6 +69,11 @@ def test_external_identifier_classification_reuse_overlap_unknown(db):
         register_ext(db, org, prov, subject_id=a["org_id"], entity_type="organization",
                      value="CODE-2", valid_from="2024-01-01", valid_to="2025-01-01", key="ext-first")
     assert "idempotency_conflict" in exc.value.diag.message_primary
+    # NF-06: the second subject belongs to B, independently of namespace A.
+    with db.admin() as admin:
+        insert_grant(admin, organization_id=b["org_id"],
+                     actor_id=a["roles"]["editor"]["actor_id"], permission="edit")
+        admin.commit()
     # disjoint reuse by another entity -> reuse_after_period, no auto-merge
     reuse = register_ext(db, org, prov, subject_id=b["org_id"], entity_type="organization",
                          value="CODE-1", valid_from="2025-01-01", valid_to="2026-01-01",

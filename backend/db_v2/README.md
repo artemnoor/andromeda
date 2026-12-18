@@ -127,3 +127,28 @@ python -m pytest backend/db_v2/tests -q
 ```
 
 No production resources or private dumps are used by tests.
+
+## Stage 05.1.2 · 0007_integrity (current contract)
+
+The descriptions of 0006 above are historical. Run migrations from a full clone.
+The four legacy states with validation retain their original manifest digest.
+Read integrity_verified separately from coverage_verified and valid. For a draft
+containing v1 entries or a sealed predecessor use pub.create_successor(token,
+source_id, new_release_key, idempotency_key), then complete the draft, supply
+genuine missing evidence and validate before activation. Entry canonicalization
+v1 includes recorded_at, v2 excludes it. The canonical field in entry reads now
+matches the hashed document. Never retry a mismatch with the other algorithm.
+
+Full coverage uses the owned roots plus their dependency closure. Only an empty
+object is accepted as full criteria. For bounded coverage pass the result of
+operations_publication.exact_coverage(org_ids, refs) to set_release_coverage.
+The selection identifies every (kind, row version) pair. Include dependencies,
+all required categories and all affected organizations. Free text and as_of
+are rejected. Use a new validation key after changing membership or criteria.
+An old 0006 validation key may conflict on first use after upgrading.
+
+Grants must cover linked subjects, standards, editions, joint partners and
+contributors. A supporting evidence link must be available and traceable.
+Use prv.resolve_legacy_claim to associate a newly supported replacement and a
+targeted decision with a quarantined claim. Originals remain unassigned.
+Splitting reserves fresh typed identity IDs only. No domain records are invented.

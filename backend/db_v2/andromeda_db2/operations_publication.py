@@ -67,6 +67,21 @@ def create_release(
     )
 
 
+def exact_coverage(
+    scope_org_ids: Iterable[str], component_refs: Iterable[tuple[str, str]]
+) -> dict:
+    """Declare the intended version set independently of entries actually uploaded.
+
+    PostgreSQL checks membership, authorization and closure. Input order is
+    irrelevant, duplicates are errors, and a declaration alone adds no rows.
+    """
+    return {
+        "selection": "exact-v1",
+        "scope_org_ids": [str(org) for org in scope_org_ids],
+        "entries": [{"kind": kind, "ref": str(ref)} for kind, ref in component_refs],
+    }
+
+
 def add_manifest_entries(
     editor_conn, editor_token: str, release_id: str, component_refs: Iterable[tuple[str, str]]
 ) -> dict[str, int]:
