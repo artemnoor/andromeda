@@ -33,7 +33,7 @@ def test_orm_schema_contract_authority_and_alembic_guard(db):
     contract = json.loads(contract_path.read_text(encoding="utf-8"))
     assert contract["schema_authority"] == "sql_migrations"
     assert contract["create_all_policy"] == "forbidden_for_deployment"
-    assert contract["migration_chain"][-1] == "0009_contracts"
+    assert contract["migration_chain"][-1] == "0010_snapshot"
     assert contract["alembic_autogenerate"]["include_object"].endswith("autogen.include_object")
     assert "check_constraints" in contract["sql_managed_exceptions"]
     assert "indexes" in contract["sql_managed_exceptions"]

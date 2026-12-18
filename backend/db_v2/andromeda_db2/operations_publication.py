@@ -8,7 +8,10 @@ permission checks.
 from __future__ import annotations
 
 import secrets
-from typing import Iterable
+from collections.abc import Iterable
+from datetime import date
+
+from psycopg.types.json import Jsonb
 
 
 def create_decision(
@@ -68,7 +71,7 @@ def create_release(
 
 
 def exact_coverage(
-    scope_org_ids: Iterable[str], component_refs: Iterable[tuple[str, str]]
+    scope_org_ids: Iterable[str], component_refs: Iterable[tuple[str, str]], *, valid_on: date | None = None
 ) -> dict:
     """Declare the intended version set independently of entries actually uploaded.
 
@@ -77,21 +80,43 @@ def exact_coverage(
     """
     return {
         "selection": "exact-v1",
+        **({"valid_on": valid_on.isoformat()} if valid_on is not None else {}),
         "scope_org_ids": [str(org) for org in scope_org_ids],
         "entries": [{"kind": kind, "ref": str(ref)} for kind, ref in component_refs],
     }
 
 
+def declare_coverage(editor_conn, editor_token: str, release_id: str, *,
+                     valid_on: date | None = None, bounded: dict | None = None) -> dict:
+    """Declare a business day or an exact set. The knowledge cutoff is server-owned."""
+    criteria = dict(bounded) if bounded is not None else {}
+    if valid_on is not None and criteria.setdefault("valid_on", valid_on.isoformat()) != valid_on.isoformat():
+        raise ValueError("conflicting business dates")
+    return editor_conn.execute(
+        "SELECT pub.set_release_coverage(%s,%s::uuid,%s,%s::jsonb)",
+        (editor_token, release_id, "full" if bounded is None else "bounded", Jsonb(criteria)),
+    ).fetchone()[0]
+
+
+def plan_full_release(editor_conn, editor_token: str, release_id: str) -> list[tuple[str, str, str]]:
+    """Authorized preview only. Validation recomputes the selection in its own snapshot."""
+    return [(kind, str(ref), state) for kind, ref, state in editor_conn.execute(
+        "SELECT * FROM pub.plan_full_release(%s,%s::uuid)", (editor_token, release_id)
+    )]
+
+
 def add_manifest_entries(
     editor_conn, editor_token: str, release_id: str, component_refs: Iterable[tuple[str, str]]
 ) -> dict[str, int]:
+    """One transaction or nested savepoint. Keep the per-entry SQL guards."""
     counts: dict[str, int] = {}
+    params = []
     for kind, ref in component_refs:
-        editor_conn.execute(
-            "SELECT pub.add_release_entry(%s,%s::uuid,%s,%s::uuid)",
-            (editor_token, release_id, kind, ref),
-        )
+        params.append((editor_token, release_id, kind, ref))
         counts[kind] = counts.get(kind, 0) + 1
+    if params:
+        with editor_conn.transaction(), editor_conn.cursor() as cursor:
+            cursor.executemany("SELECT pub.add_release_entry(%s,%s::uuid,%s,%s::uuid)", params)
     return counts
 
 
@@ -172,6 +197,8 @@ def publish_release(
     *,
     source_bundle_digest: str | None = None,
     supersedes_release_id: str | None = None,
+    valid_on: date | None = None,
+    bounded: dict | None = None,
     activate: bool = True,
     reason: str = "controlled Stage 05.1 academic release",
     policy_key: str = "academic-core-05.1",
@@ -189,6 +216,8 @@ def publish_release(
         supersedes_release_id=supersedes_release_id,
         idempotency_key=f"create:{idem}",
     )
+    if valid_on is not None or bounded is not None:
+        declare_coverage(editor_conn, editor_token, release_id, valid_on=valid_on, bounded=bounded)
     entry_counts = add_manifest_entries(editor_conn, editor_token, release_id, component_refs)
     decision_id = create_decision(
         reviewer_conn,

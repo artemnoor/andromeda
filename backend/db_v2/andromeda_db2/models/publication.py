@@ -51,6 +51,8 @@ class ReleaseManifestEntry(Base):
     scope_org_id = Column(UUID(as_uuid=True), ForeignKey("core.organization.id"), nullable=False)
     content_digest = Column(CHAR(64), nullable=False)
     canonicalization_version = Column(SmallInteger, nullable=False, server_default=text("2"))
+    frozen_content = Column(JSONB)
+    writer_zone = Column(Text, server_default=text("'UTC'"))
     entry_schema_version = Column(Text, nullable=False, server_default=text("'1'"))
     required = Column(Boolean, nullable=False, server_default=text("true"))
     recorded_at = Column(TS, nullable=False, server_default=text("clock_timestamp()"))

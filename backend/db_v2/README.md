@@ -128,7 +128,7 @@ python -m pytest backend/db_v2/tests -q
 
 No production resources or private dumps are used by tests.
 
-## Stage 05.1.2 · 0007_integrity (current contract)
+## Stage 05.1.2 · 0007_integrity (historical)
 
 The descriptions of 0006 above are historical. Run migrations from a full clone.
 The four legacy states with validation retain their original manifest digest.
@@ -153,6 +153,59 @@ Use prv.resolve_legacy_claim to associate a newly supported replacement and a
 targeted decision with a quarantined claim. Originals remain unassigned.
 Splitting reserves fresh typed identity IDs only. No domain records are invented.
 
-0008_quarantine is the current head. Quarantine rows may omit an observation.
+0008_quarantine completed Stage 05.1.2. Quarantine rows may omit an observation.
 If supplied, it must belong to the run organization. A repeat with another
 external key, observation or JSONB payload raises quarantine_conflict.
+
+## Stage 05.1.3 · current contract
+
+Apply through `0010_snapshot` with the guarded upgrade command above. Keep the
+original clone, deployment timezone, DateStyle, a verified backup and the
+original writer settings for old releases. Test restoration separately. Both
+new migrations are forward-only. Stop writers during upgrade. Check that the
+Alembic version is 0010_snapshot, rerun upgrade, then run `python -m pytest tests`
+from this directory with PostgreSQL 16.12 binaries and a full Git history.
+Tests create disposable databases. Each concurrent suite needs its own cluster
+and temporary directory. Never use shared application roles as test logins.
+
+* 0009_contracts adds intake_version and input_artifacts on ingestion runs.
+  Call ing.begin_ingestion_run with the same scope, key, revision and digest on retry.
+  Bind the artifact UUID set with ing.bind_run_artifacts before adding quarantine
+  rows. Check the returned attempt. A concurrent unfinished attempt returns
+  40001. Persist the real quarantine count when finishing. Only exact replays
+  are accepted after finish, including failed attempts. Use a new key for
+  corrections or reprocessing. Retain the source and issue new domain versions.
+* 0010_snapshot defines full as scoped roots and reachable dependencies for
+  one business day. Pass valid_on as a Python date to publish_release, or call
+  declare_coverage before uploading. Default is release creation day in UTC.
+  Use plan_full_release(token, release_id) on an authorized draft to inspect
+  candidate version IDs and period states. A preview grants no right to publish.
+  The server recomputes membership at validation. Periods are half-open.
+  Unknown bounds remain unknown. Competing versions block acceptance.
+  A superseding correction replaces its predecessor as a whole. Store adjacent
+  periods as independent versions. For a subset use exact_coverage with the same
+  day and send bounded=criteria. Upload batches are atomic. Persist the release
+  ID and use explicit per-command keys for retries of multi-step workflows.
+* Inspect release_validation.coverage_report for the selected date, unknown
+  count, membership hash, server evaluation cutoff and seal. The proof describes
+  a single visible validation statement. recorded_at cannot establish commit
+  order. verify_release reports snapshot_verified separately. Old rows with no
+  proof cannot establish historical completeness. Keep original IDs and bytes.
+  Use create_successor for legacy drafts, then revalidate. New manifests use
+  UTC and freeze the two mutable projections org_relation and joint_agreement.
+  Current authorization and evidence checks still apply to historical reads.
+
+### Adding a domain
+
+Use a trusted migration and typed, append-only tables with guarded writes.
+Extend pub.domain_revision via UNION ALL using the column order and types in
+0010_domain.sql. Reserve a unique ext_ kind, immutable version UUID and stable
+subject UUID. Project the root organization and all owners, period flags,
+recorded time, replacement ID, traceable observation and effective decision,
+deterministic fields and dependencies as objects with kind and subject id.
+Use an explicit channel and sealed policy. Protect base tables with RLS and
+restrict view access. A structural projection does not add scalar predicates,
+identity merge or edit APIs. Add those separately where required. Test missing
+dependencies, duplicate candidates, ungranted partners, retraction, missing
+evidence and replay on a clean database. The Campus demonstration lives only
+in the research repository under evolution-03/campus.
