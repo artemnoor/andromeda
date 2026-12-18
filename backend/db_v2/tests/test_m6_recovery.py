@@ -10,7 +10,6 @@ from pathlib import Path
 import psycopg
 
 from andromeda_db2 import operations_publication as ops
-from andromeda_db2.bootstrap import bootstrap_database
 
 from helpers import pg_bin_dir
 
@@ -61,7 +60,7 @@ def test_pg_dump_restore_preserves_release_verification(imported_db, imported_ba
         )
         assert dump_path.exists() and dump_path.stat().st_size > 10000
         # Bootstrap a clean database in the same isolated cluster, then restore full dump.
-        migrated = bootstrap_database(admin_postgres, restored_name, "test", secrets.token_urlsafe(16))
+        migrated = cluster.bootstrap(restored_name)
         restored_admin_dsn = cluster.admin_dsn(restored_name)
         try:
             # Drop marker schema created by bootstrap so pg_restore can recreate it cleanly.

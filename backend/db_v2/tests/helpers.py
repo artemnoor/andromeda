@@ -12,7 +12,7 @@ from typing import Any
 
 import psycopg
 
-from andromeda_db2.bootstrap import bootstrap_database, create_test_login
+from andromeda_db2.bootstrap import bootstrap_database
 from andromeda_db2.config import (
     ROLE_EDITOR,
     ROLE_IMPORTER,
@@ -45,6 +45,12 @@ class DisposableCluster:
         self.port = _free_port()
         self.password = secrets.token_urlsafe(24)
         self.log = base / "postgres.log"
+        # Roles belong to the cluster. Resetting the migrator with a new secret
+        # on each database would invalidate existing fixtures' connection URLs.
+        self._migrator_password = secrets.token_urlsafe(24)
+
+    def bootstrap(self, name: str) -> dict[str, str]:
+        return bootstrap_database(self.admin_dsn("postgres"), name, "test", self._migrator_password)
 
     def _bin(self, name: str) -> str:
         return str(pg_bin_dir() / (name + (".exe" if os.name == "nt" else "")))
@@ -80,13 +86,13 @@ class DisposableCluster:
                 raise RuntimeError(f"PostgreSQL 16.12 required, got server_version_num={version}")
 
     def stop(self) -> None:
-        try:
+        # Setup can fail either before or after postmaster starts. Never
+        # remove its files if shutdown failed.
+        if (self.data / "postmaster.pid").exists():
             subprocess.run(
                 [self._bin("pg_ctl"), "-D", str(self.data), "-m", "fast", "-w", "stop"],
-                check=False, capture_output=True, timeout=60,
+                check=True, capture_output=True, timeout=90,
             )
-        except Exception:
-            pass
 
     def admin_dsn(self, database: str = "postgres") -> str:
         return (

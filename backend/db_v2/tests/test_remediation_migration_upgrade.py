@@ -9,7 +9,6 @@ from pathlib import Path
 
 import psycopg
 
-from andromeda_db2.bootstrap import bootstrap_database
 from auth_helpers import create_org_with_provenance
 from helpers import LOGIN_ROLES, TestDatabase as _TestDatabase
 
@@ -39,9 +38,7 @@ def test_remediation_migration_0005_to_0006_backfill_report_and_legacy_coverage(
     cluster = template_cluster["cluster"]
     admin_postgres = cluster.admin_dsn("postgres")
     database = f"andromeda_db2_test_upgrade_{secrets.token_hex(4)}"
-    migrated = bootstrap_database(
-        admin_postgres, database, "test", secrets.token_urlsafe(24)
-    )
+    migrated = cluster.bootstrap(database)
     role_dsns = {
         key: psycopg.conninfo.make_conninfo(
             host="127.0.0.1", port=str(cluster.port),

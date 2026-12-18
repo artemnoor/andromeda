@@ -12,7 +12,6 @@ import psycopg
 import pytest
 
 from andromeda_db2 import operations_publication as pub
-from andromeda_db2.bootstrap import bootstrap_database
 from auth_helpers import create_org_with_provenance, seed_provenance, setup_org_roles
 from helpers import TestDatabase as _TestDatabase, run_migrations
 from remediation_helpers import _facts, add_full_dataset, publish_release
@@ -26,7 +25,7 @@ def legacy(template_cluster):
     cluster = template_cluster["cluster"]
     name = f"andromeda_db2_test_legacy_{secrets.token_hex(4)}"
     admin = cluster.admin_dsn("postgres")
-    info = bootstrap_database(admin, name, "test", secrets.token_urlsafe(24))
+    info = cluster.bootstrap(name)
     dsns = {
         k: psycopg.conninfo.make_conninfo(host="127.0.0.1", port=cluster.port,
                                          dbname=name, user=login, password=pw)

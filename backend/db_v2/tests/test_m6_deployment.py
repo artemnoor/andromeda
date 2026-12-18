@@ -7,7 +7,6 @@ import secrets
 
 import psycopg
 
-from andromeda_db2.bootstrap import bootstrap_database
 from andromeda_db2.config import ROLE_OWNER
 
 from helpers import run_migrations
@@ -80,7 +79,7 @@ def test_clean_deploy_reproducible_schema_and_repeat_migration(template_cluster)
     migrator_dsns = []
     try:
         for name in names:
-            res = bootstrap_database(admin_postgres, name, "test", secrets.token_urlsafe(16))
+            res = cluster.bootstrap(name)
             migrator_dsns.append(res["migrator_dsn"])
             first = run_migrations(res["migrator_dsn"], name, "test")
             assert first.returncode == 0, first.stderr

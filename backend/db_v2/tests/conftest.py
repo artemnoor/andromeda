@@ -14,7 +14,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from andromeda_db2.bootstrap import bootstrap_database, create_test_login
+from andromeda_db2.bootstrap import create_test_login
 
 from helpers import (
     LOGIN_ROLES,
@@ -37,14 +37,15 @@ def _dsn(port: int, user: str, password: str, database: str) -> str:
 def pg_cluster():
     base_root = Path(os.environ.get("ANDROMEDA_DB2_TMP") or tempfile.gettempdir())
     base_root.mkdir(parents=True, exist_ok=True)
-    base = base_root / f"andromeda-db2-pytest-{secrets.token_hex(5)}"
+    base = Path(tempfile.mkdtemp(prefix="andromeda-db2-pytest-", dir=base_root))
     cluster = DisposableCluster(base)
-    cluster.start()
     try:
+        cluster.start()
         yield cluster
     finally:
         cluster.stop()
-        shutil.rmtree(base, ignore_errors=True)
+        if base.exists():
+            shutil.rmtree(base)
 
 
 @pytest.fixture(scope="session")
@@ -53,7 +54,7 @@ def template_cluster(pg_cluster):
     template_db = "andromeda_db2_test_template"
     with psycopg.connect(admin_postgres, autocommit=True) as admin:
         admin.execute(f'DROP DATABASE IF EXISTS "{template_db}" WITH (FORCE)')
-    migrated = bootstrap_database(admin_postgres, template_db, "test", "template_migrator_pw")
+    migrated = pg_cluster.bootstrap(template_db)
     result = run_migrations(migrated["migrator_dsn"], template_db, "test")
     if result.returncode != 0:
         raise RuntimeError(
@@ -109,10 +110,9 @@ def db(template_cluster):
     cluster: DisposableCluster = template_cluster["cluster"]
     name = f"andromeda_db2_test_{secrets.token_hex(4)}"
     admin_postgres = cluster.admin_dsn("postgres")
-    clone_from_template(admin_postgres, template_cluster["template_db"], name, "test")
-    test_db = _make_test_database(template_cluster, name)
     try:
-        yield test_db
+        clone_from_template(admin_postgres, template_cluster["template_db"], name, "test")
+        yield _make_test_database(template_cluster, name)
     finally:
         with psycopg.connect(admin_postgres, autocommit=True) as admin:
             admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
@@ -172,10 +172,9 @@ def imported_db(imported_base):
     cluster: DisposableCluster = template_cluster["cluster"]
     admin_postgres = cluster.admin_dsn("postgres")
     name = f"andromeda_db2_test_{secrets.token_hex(4)}"
-    clone_from_template(admin_postgres, imported_base["base_name"], name, "test")
-    test_db = _make_test_database(template_cluster, name)
     try:
-        yield test_db
+        clone_from_template(admin_postgres, imported_base["base_name"], name, "test")
+        yield _make_test_database(template_cluster, name)
     finally:
         with psycopg.connect(admin_postgres, autocommit=True) as admin:
             admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')

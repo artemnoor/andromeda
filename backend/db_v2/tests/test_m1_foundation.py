@@ -10,7 +10,6 @@ from datetime import date, timedelta
 import psycopg
 import pytest
 
-from andromeda_db2.bootstrap import bootstrap_database
 from andromeda_db2.config import ROLE_OWNER, UnsafeMigrationTarget, target_from_env
 from andromeda_db2.models import Base
 
