@@ -256,6 +256,14 @@ def test_sealed_evidence_contract(db):
         assert proof["unclassified"] == 0
         assert report["participation"] == "business-window-v1"
         assert c.execute("SELECT pub._basis_proof(%s)", (rid,)).fetchone()[0] == proof
+        # A later scalar rule changes current checks, never the past classification.
+        c.execute("""INSERT INTO prv.predicate(code,value_type,applicable_kinds,field_key)
+                     VALUES ('organization.kind','text',ARRAY['organization'],'organization_kind')""")
+        assert c.execute("SELECT pub._basis_proof(%s)", (rid,)).fetchone()[0] != proof
+        assert c.execute(
+            "SELECT pub._proof_errors(v) FROM pub.release_validation v WHERE release_id=%s",
+            (rid,),
+        ).fetchone()[0] == []
         # Simulate field policy drift without editing the sealed release.
         c.execute("""CREATE OR REPLACE FUNCTION pub._row_fields(kind text) RETURNS text[]
                      LANGUAGE sql IMMUTABLE AS $$ SELECT '{}'::text[] $$""")

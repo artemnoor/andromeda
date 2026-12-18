@@ -54,6 +54,18 @@ def test_partner_window(db, role):
                 (guest, day, cutoff, joint["agreement_version_id"]),
             ).fetchone()[0]
 
+        def lead_includes_guest(day, cutoff=None):
+            return c.execute(
+                """SELECT EXISTS(SELECT FROM pub._selection(%s,'academic',%s,
+                   coalesce(%s,statement_timestamp())) WHERE component_kind='organization'
+                   AND entity_id=%s)""",
+                (a["org_id"], day, cutoff, guest),
+            ).fetchone()[0]
+
+        assert lead_includes_guest("2026-03-01")
+        assert not lead_includes_guest("2026-03-01", before)
+        assert not lead_includes_guest("2026-02-28")
+        assert not lead_includes_guest("2026-04-01")
         assert includes("2026-03-01")
         assert includes("2026-03-31")
         assert not includes("2026-03-01", before)

@@ -125,6 +125,7 @@ DECLARE
     scope_key text := 'primary_claim:'||p_organization_id::text;
     stored jsonb;
     cid uuid;
+    receipt uuid;
     owners uuid[];
 BEGIN
     PERFORM gov.require_permission(p_token,'ingest',p_organization_id,'ingestion',
@@ -140,11 +141,15 @@ BEGIN
     END IF;
     stored := ing.idempotent_lookup(scope_key,p_idempotency_key,
         prv.json_digest(jsonb_build_array(p_subject_kind,p_subject_id,p_predicate,p_value_text,
-            p_value_number,p_value_boolean,p_value_date,p_value_json,p_observation_id,p_version)));
+            p_value_number,p_value_boolean,p_value_date,p_value_json,p_value_json IS NULL,p_observation_id,p_version)));
     IF stored IS NOT NULL THEN
         cid := (stored->>'id')::uuid;
     ELSE
-        -- A pre-0011 worker may already have committed this exact candidate.
+        -- Prefer the exact claim already committed under this acceptance
+        -- key, even if a separate identical candidate predates the receipt.
+        SELECT (result_json->>'id')::uuid INTO receipt FROM ing.idempotency_record
+         WHERE scope='prv.accept_fact:'||p_organization_id::text
+           AND idempotency_key=p_idempotency_key AND state='completed';
         SELECT c.id INTO cid FROM prv.claim c
          WHERE c.organization_id=p_organization_id AND c.observation_id=p_observation_id
            AND c.subject_kind=p_subject_kind AND c.subject_id=p_subject_id AND c.predicate=p_predicate
@@ -153,7 +158,12 @@ BEGIN
              IS NOT DISTINCT FROM (p_value_text,p_value_number,p_value_boolean,p_value_date,p_value_json)
            AND c.valid_from IS NULL AND c.valid_to IS NULL AND NOT c.valid_from_open AND NOT c.valid_to_open
            AND c.asserted_at IS NULL AND c.supersedes_id IS NULL AND c.retracted_at IS NULL
+           AND (receipt IS NULL OR EXISTS (SELECT FROM prv.accepted_fact_claim f
+                WHERE f.accepted_fact_id=receipt AND f.claim_id=c.id))
          ORDER BY c.recorded_at,c.id LIMIT 1;
+        IF receipt IS NOT NULL AND cid IS NULL THEN
+            RAISE EXCEPTION 'incompatible_claim_receipt' USING ERRCODE='23514';
+        END IF;
         IF cid IS NULL THEN
             cid := prv.record_claim(p_token,p_organization_id,p_subject_kind,p_subject_id,p_predicate,
                 p_value_text,p_value_number,p_value_boolean,p_value_date,p_value_json,'known',

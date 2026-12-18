@@ -62,6 +62,11 @@ LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
               WHERE taxonomy_version_id IN (SELECT id FROM catalogs)
  )
  SELECT kind,id FROM subjects
+ -- A current participant may have joined after the document was
+ -- signed. Include the organization independently of frozen signer edges.
+ UNION ALL SELECT 'organization',p.participant_organization_id FROM core.joint_agreement_participant p
+    WHERE p.agreement_id IN (SELECT id FROM agreements) AND p.recorded_at<=k
+      AND pub._period_state(p.valid_from,p.valid_to,p.valid_from_open,p.valid_to_open,v)<>'outside'
  UNION ALL SELECT 'organization',c.target_organization_id FROM core.campus_organization c
     WHERE c.campus_id IN (SELECT id FROM campuses) AND c.recorded_at<=k
       AND pub._period_state(c.valid_from,c.valid_to,c.valid_from_open,c.valid_to_open,v)<>'outside'

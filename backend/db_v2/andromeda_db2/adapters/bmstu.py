@@ -22,6 +22,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from psycopg.pq import TransactionStatus
 from psycopg.types.json import Jsonb
 
 SOURCE_REVISION = "70d780f3d0c59f3ca2b6b8428136d039af93cfd7"
@@ -408,8 +409,11 @@ def import_academic_slice(
     must have issued tokens with appropriate permissions (ingest/edit/decide)
     for org_id (and read if activate_reader is used).
     """
-    if not importer_conn.autocommit or not editor_conn.autocommit:
-        raise ValueError("the importer lease requires a dedicated autocommit connection")
+    sessions = (importer_conn, editor_conn, reviewer_conn)
+    if any(not c.autocommit or c.info.transaction_status != TransactionStatus.IDLE for c in sessions):
+        raise ValueError("import requires idle autocommit sessions for all three roles")
+    if len({c.info.backend_pid for c in sessions}) != len(sessions):
+        raise ValueError("import requires dedicated sessions for all three roles")
     with ExitStack() as cleanup:
         return _import_academic_slice(
             cleanup=cleanup, product_root=product_root, importer_conn=importer_conn,

@@ -137,6 +137,7 @@ def test_pinned_resume_after_committed_quarantine(db):
         class Interrupted:
             autocommit = True
             closed = False
+            info = i.info
 
             def execute(self, sql, params):
                 cursor = i.execute(sql, params)
@@ -155,6 +156,15 @@ def test_pinned_resume_after_committed_quarantine(db):
                 reviewer_token=roles["reviewer"]["token"],
             )
 
+        for conn in (i, e, r):
+            with conn.transaction(), pytest.raises(ValueError, match="idle autocommit"):
+                run(i)
+        r.autocommit = False
+        with pytest.raises(ValueError, match="idle autocommit"):
+            run(i)
+        r.autocommit = True
+        with pytest.raises(ValueError, match="dedicated"):
+            run(e)
         with pytest.raises(RuntimeError, match="interrupted after commit"):
             run(Interrupted())
         assert not i.execute(
@@ -184,3 +194,34 @@ def test_pinned_resume_after_committed_quarantine(db):
             assert c.execute("select count(*) from prv.accepted_fact").fetchone() == (
                 1459,
             )
+
+
+def test_resume_claim_checks_value_shape_and_prior_receipt(db):
+    job = Intake(db)
+    with db.admin() as c:
+        accepted = c.execute(
+            """SELECT ac.claim_id FROM prv.accepted_fact f
+               JOIN prv.accepted_fact_claim ac ON ac.accepted_fact_id=f.id
+               WHERE f.organization_id=%s AND f.predicate='organization.official_name'""",
+            (job.oid,),
+        ).fetchone()[0]
+    with db.connect("importer", autocommit=True) as i:
+
+        def ensure(json_value):
+            return i.execute(
+                """SELECT prv.ensure_primary_claim(%s,%s,'organization',%s,'organization.official_name',
+                   'Audit Organization queue',NULL,NULL,NULL,%s::jsonb,%s,'v1',
+                   'queue:organization:organization.official_name')""",
+                (
+                    job.it,
+                    job.oid,
+                    job.oid,
+                    json_value,
+                    job.org["prov"]["observation_id"],
+                ),
+            ).fetchone()[0]
+
+        assert ensure(None) == accepted
+        assert ensure(None) == accepted
+        with pytest.raises(psycopg.errors.CheckViolation, match="idempotency_conflict"):
+            ensure("null")

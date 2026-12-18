@@ -21,7 +21,7 @@ $$;
 
 -- Bind the entire row, including optional and structural fields, to its
 -- exact observation and effective decision. Counts exclude SQL/JSON nulls.
-CREATE FUNCTION pub._basis_proof(rid uuid) RETURNS jsonb
+CREATE FUNCTION pub._basis_proof(rid uuid, frozen_rules jsonb DEFAULT NULL) RETURNS jsonb
 LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp SET TimeZone='UTC'
  SET DateStyle='ISO, YMD' SET jit=off AS $$
  WITH entries AS MATERIALIZED (
@@ -30,10 +30,19 @@ LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp SET TimeZone='UTC'
       FROM pub.release_manifest_entry e
       LEFT JOIN pub.entry_basis b ON b.kind=e.component_kind AND b.version_id=e.row_version_ref
      WHERE e.release_id=rid
+ ), policy AS MATERIALIZED (
+    -- Preserve the scalar classification in force at validation. Future
+    -- predicate additions still apply to current provenance checks.
+    SELECT coalesce(frozen_rules,(
+        SELECT jsonb_object_agg(kind,keys) FROM (
+            SELECT kind,array_agg(p.field_key ORDER BY p.field_key COLLATE "C") AS keys
+              FROM prv.predicate p CROSS JOIN LATERAL unnest(p.applicable_kinds) kind
+             WHERE p.field_key IS NOT NULL GROUP BY kind
+        ) by_kind
+    ),'{}') AS rules
  ), rules AS MATERIALIZED (
-    SELECT kind,array_agg(p.field_key ORDER BY p.field_key) AS scalar_keys
-      FROM prv.predicate p CROSS JOIN LATERAL unnest(p.applicable_kinds) kind
-     WHERE p.field_key IS NOT NULL GROUP BY kind
+    SELECT key AS kind,ARRAY(SELECT jsonb_array_elements_text(value)) AS scalar_keys
+      FROM policy CROSS JOIN LATERAL jsonb_each(policy.rules)
  ), fields AS (
     SELECT f.key=ANY(coalesce(r.scalar_keys,'{}')) AS scalar,
            f.key=ANY(pub._row_fields(e.kind)) AS covered
@@ -42,7 +51,7 @@ LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp SET TimeZone='UTC'
      WHERE f.value<>'null'::jsonb
  )
  SELECT jsonb_build_object(
-   'contract','basis-v1',
+   'contract','basis-v1','predicates',(SELECT rules FROM policy),
    'bindings', (SELECT prv.json_digest(jsonb_agg(jsonb_build_array(
                    kind,ref,digest,observation_id,decision_id) ORDER BY kind COLLATE "C",ref)) FROM entries),
    'structural_rows',(SELECT count(*) FROM entries WHERE receipt_fields IS NULL),
@@ -73,9 +82,9 @@ LANGUAGE plpgsql STABLE SET search_path=pg_catalog,pg_temp AS $$
 DECLARE errors text[] := pub._selection_errors(v);
 BEGIN
     IF v.coverage_report ? 'evidence'
-       AND v.coverage_report->'evidence' IS DISTINCT FROM pub._basis_proof(v.release_id)
+       AND v.coverage_report->'evidence' IS DISTINCT FROM pub._basis_proof(v.release_id,v.coverage_report#>'{evidence,predicates}')
     THEN RETURN array_append(errors,'snapshot_proof_mismatch'); END IF;
     RETURN errors;
 END $$;
-REVOKE ALL ON FUNCTION pub._row_fields(text),pub._basis_proof(uuid),
+REVOKE ALL ON FUNCTION pub._row_fields(text),pub._basis_proof(uuid,jsonb),
  pub._evaluate(pub.release,timestamptz),pub._proof_errors(pub.release_validation) FROM PUBLIC;
