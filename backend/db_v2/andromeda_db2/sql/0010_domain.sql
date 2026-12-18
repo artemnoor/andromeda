@@ -105,7 +105,10 @@ $$;
 
 CREATE FUNCTION pub.entry_references(p_kind text,p_ref uuid)
 RETURNS TABLE(ref_kind text,ref_id uuid)
-LANGUAGE plpgsql STABLE SET search_path=pg_catalog,pg_temp AS $$
+-- A component typically references a handful of subjects. This estimate
+-- avoids multiplying the recursive frontier by 1000 in the join planner.
+-- It is not a limit on the number of partners or dependencies.
+LANGUAGE plpgsql STABLE ROWS 4 SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
     IF left(p_kind,4)='ext_' THEN
         RETURN QUERY SELECT DISTINCT x.kind,x.id FROM
