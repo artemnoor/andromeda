@@ -345,7 +345,16 @@ def test_nf04_predecessor_contributors_and_revoked_proof(db):
         check = pub.verify_release(reader, rd, rid)
         assert not check["valid"] and not check["coverage_verified"]
         assert check["integrity_verified"] and "validation_revoked" in check["errors"]
+        assert pub.read_release(reader, rd, rid)["id"] == rid
+    with db.connect("reviewer", autocommit=True) as reviewer:
+        rv = org["roles"]["reviewer"]["token"]
+        dec = pub.create_decision(reviewer, rv, org["org_id"], "publish", "must rebuild", [rid])
+        with pytest.raises(psycopg.Error, match="invalid_release_transition"):
+            pub.validate_release(reviewer, rv, rid, dec)
     with db.connect("editor", autocommit=True) as ec:
+        with pytest.raises(psycopg.Error, match="validation_missing"):
+            pub.activate_release(ec, ed, rid, "must require valid proof")
+
         def reference_prior(key):
             return pub.create_release(ec, ed, org["org_id"], "academic", key,
                                       supersedes_release_id=rid, idempotency_key=key)

@@ -333,6 +333,26 @@ AS $$
       FROM pub.release r WHERE r.id = p_release_id
 $$;
 
+-- 0005 allowed only passed -> revoked with immutable errors, but its CHECK
+-- required a nonempty error list after revocation. Keep the passed report intact.
+ALTER TABLE pub.release_validation DROP CONSTRAINT release_validation_check;
+ALTER TABLE pub.release_validation ADD CONSTRAINT validation_result_errors
+    CHECK (validation_status = 'revoked'
+           OR ((validation_status = 'passed') = (cardinality(errors) = 0)));
+
+CREATE OR REPLACE FUNCTION pub.release_validation_insert_guard() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+    IF NEW.manifest_digest !~ '^[0-9a-f]{64}$' THEN
+        RAISE EXCEPTION USING MESSAGE = 'digest_mismatch', ERRCODE = '23514';
+    END IF;
+    IF NEW.validation_status = 'revoked' OR NEW.revoked_at IS NOT NULL THEN
+        RAISE EXCEPTION USING MESSAGE = 'invalid_validation_state', ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END $$;
+
 CREATE OR REPLACE FUNCTION pub.verify_release(p_token text, p_release_id uuid) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
