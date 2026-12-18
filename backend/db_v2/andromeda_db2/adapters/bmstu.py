@@ -575,11 +575,18 @@ def import_academic_slice(
         ),
     ).fetchone()[0]
 
-    run_info = importer_conn.execute(
-        "SELECT ing.begin_ingestion_run(%s,%s::uuid,%s,%s,%s)",
-        (importer_token, org_id, run_key, revision, payload_digest),
-    ).fetchone()[0]
-    run_id = str(run_info["run_id"])
+    # Do not expose an unbound reservation between the two commands.
+    with importer_conn.transaction():
+        run_info = importer_conn.execute(
+            "SELECT ing.begin_ingestion_run(%s,%s::uuid,%s,%s,%s)",
+            (importer_token, org_id, run_key, revision, payload_digest),
+        ).fetchone()[0]
+        run_id = str(run_info["run_id"])
+        if not run_info.get("replayed"):
+            importer_conn.execute(
+                "SELECT ing.bind_run_artifacts(%s,%s::uuid,%s::uuid,%s::uuid[])",
+                (importer_token, org_id, run_id, [*artifacts.values(), *taxonomy_artifacts.values()]),
+            )
     if run_info.get("replayed"):
         return {
             "replayed": True,
@@ -588,6 +595,7 @@ def import_academic_slice(
             "status": run_info.get("status"),
             "counts": run_info.get("counts"),
             "errors": run_info.get("errors", []),
+            "finish_result": {k: v for k, v in run_info.items() if k != "replayed"},
             "bundle_digest": bundle.bundle_digest,
             "source_revision": revision,
             "organization_id": org_id,

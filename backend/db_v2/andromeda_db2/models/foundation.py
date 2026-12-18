@@ -366,6 +366,8 @@ class IngestionRun(Base):
     run_key = Column(Text, nullable=False)
     organization_id = Column(UUID(as_uuid=True), nullable=False)
     source_revision = Column(Text)
+    input_artifacts = Column(ARRAY(UUID(as_uuid=True)))
+    intake_version = Column(BigInteger)
     payload_digest = Column(CHAR(64), nullable=False)
     status = Column(Text, nullable=False)
     counts = Column(JSONB)
