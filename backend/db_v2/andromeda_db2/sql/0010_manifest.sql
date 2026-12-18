@@ -93,19 +93,28 @@ BEGIN
         SELECT e.id,e.component_kind,e.row_version_ref,
                pub.entry_entity_id(e.component_kind,e.row_version_ref) AS entity_id
           FROM pub.release_manifest_entry e WHERE e.release_id=p_release_id
-    ), subjects AS (
-        SELECT component_kind,entity_id,count(*) AS n FROM entries GROUP BY 1,2
-    ), errors AS (
-        SELECT (CASE WHEN s.n IS NULL THEN 'manifest_reference_not_closed:'
-                     ELSE 'manifest_ambiguous_reference:' END)
-               || e.component_kind || ':' || e.row_version_ref || '->'
-               || x.referenced_kind || ':' || x.referenced_ref AS issue
-          FROM entries e JOIN pub.release_manifest_reference x ON x.entry_id=e.id
-          LEFT JOIN subjects s ON s.component_kind=x.referenced_kind AND s.entity_id=x.referenced_ref
-         WHERE s.n IS DISTINCT FROM 1::bigint
+    ), members AS (
+        -- Arrange definitions and uses in a single stream. A join to
+        -- grouped targets can rescan 10k subjects per edge when the new
+        -- release is not yet represented in PostgreSQL statistics.
+        SELECT e.component_kind AS kind,e.entity_id AS subject,
+               NULL::text AS source_kind,NULL::uuid AS source_ref
+          FROM entries e
         UNION ALL
-        SELECT 'manifest_duplicate_entity_version:' || component_kind || ':' || entity_id
-          FROM subjects WHERE n>1
+        SELECT x.referenced_kind,x.referenced_ref,e.component_kind,e.row_version_ref
+          FROM entries e JOIN pub.release_manifest_reference x ON x.entry_id=e.id
+    ), counted AS (
+        SELECT *, count(*) FILTER (WHERE source_kind IS NULL)
+                 OVER (PARTITION BY kind,subject) AS n
+          FROM members
+    ), errors AS (
+        SELECT DISTINCT CASE WHEN source_kind IS NULL
+                   THEN 'manifest_duplicate_entity_version:' || kind || ':' || subject
+               ELSE (CASE WHEN n=0 THEN 'manifest_reference_not_closed:'
+                          ELSE 'manifest_ambiguous_reference:' END)
+                    || source_kind || ':' || source_ref || '->' || kind || ':' || subject
+               END AS issue
+          FROM counted WHERE n<>1
     )
     SELECT COALESCE(array_agg(issue ORDER BY issue),'{}') INTO v_part FROM errors;
     v_errors := v_errors || v_part;
