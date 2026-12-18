@@ -251,3 +251,21 @@ def publish_release(
         )
         result["activation"] = activation
     return result
+
+
+def verify_in_writer_zone(reader_conn, reader_token: str, release_id: str, zone: str) -> dict:
+    """Check a supplied writer-zone hypothesis without mutating session or evidence.
+
+    A digest match does not establish a unique zone or historical MVCC visibility.
+    Existing authorization and full verification still apply.
+    """
+    with reader_conn.transaction():
+        previous = reader_conn.execute("SHOW TimeZone").fetchone()[0]
+        if not zone or not reader_conn.execute(
+            "SELECT EXISTS(SELECT FROM pg_timezone_names WHERE name=%s)", (zone,)
+        ).fetchone()[0]:
+            raise ValueError("unknown writer time zone")
+        reader_conn.execute("SELECT set_config('TimeZone', %s, true)", (zone,))
+        result = verify_release(reader_conn, reader_token, release_id)
+        reader_conn.execute("SELECT set_config('TimeZone', %s, true)", (previous,))
+        return {"tested_zone": zone, "verification": result}

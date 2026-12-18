@@ -201,11 +201,11 @@ class SourceArtifact(Base):
     payload = Column(LargeBinary)
     sha256 = Column(
         CHAR(64),
-        Computed("CASE WHEN payload IS NULL THEN NULL ELSE encode(sha256(payload), 'hex') END", persisted=True),
+        Computed("CASE WHEN payload IS NULL THEN NULL::text ELSE encode(sha256(payload), 'hex'::text) END", persisted=True),
     )
     byte_size = Column(
         Integer,
-        Computed("CASE WHEN payload IS NULL THEN NULL ELSE octet_length(payload) END", persisted=True),
+        Computed("CASE WHEN payload IS NULL THEN NULL::integer ELSE octet_length(payload) END", persisted=True),
     )
     http_status = Column(Integer)
     storage_status = Column(Text, nullable=False)

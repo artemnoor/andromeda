@@ -288,8 +288,16 @@ def _resolve_claim(db, roles, oid, program, partner, claim):
         dec = pub.create_decision(rc, rv, oid, "resolve", "review new source",
                                   [claim, replacement], evidence_refs=[evidence])
         sql = "SELECT prv.resolve_legacy_claim(%s,%s,%s,%s)"
-        with pytest.raises(psycopg.errors.InsufficientPrivilege):
-            rc.execute(sql, (rv, claim, replacement, dec))
+        # Neither the queue nor a proposed replacement is an existence
+        # oracle. An invalid identity is rejected before resolving either.
+        for old_id in (claim, uuid.uuid4()):
+            for new_id in (replacement, uuid.uuid4()):
+                with pytest.raises(psycopg.errors.InvalidAuthorizationSpecification):
+                    rc.execute(sql, ("invalid-session", old_id, new_id, dec))
+                with pytest.raises(psycopg.errors.InsufficientPrivilege) as denied:
+                    rc.execute(sql, (rv, old_id, new_id, dec))
+                assert denied.value.diag.message_primary == "permission_denied"
+                assert denied.value.diag.message_detail is None
         actor = roles["reviewer"]["actor_id"]
         with db.admin() as c:
             assert not c.execute("SELECT 1 FROM db2_meta.legacy_claim_resolution").fetchone()

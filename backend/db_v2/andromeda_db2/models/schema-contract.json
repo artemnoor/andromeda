@@ -1,6 +1,6 @@
 {
   "schema_authority": "sql_migrations",
-  "description": "Executable SQL migrations in andromeda_db2/sql are the normative DDL source. SQLAlchemy models map all application tables and columns for typed access and selected declarative constraints; they are not a deployment DDL source.",
+  "description": "SQL migrations are the normative DDL source. ORM mirrors application tables, columns, declarative keys and indexes for typed access and drift detection.",
   "migration_chain": [
     "0001_foundation",
     "0002_org_core",
@@ -11,25 +11,28 @@
     "0007_integrity",
     "0008_quarantine",
     "0009_contracts",
-    "0010_snapshot"
+    "0010_snapshot",
+    "0011_hardening"
   ],
   "create_all_policy": "forbidden_for_deployment",
   "orm_scope": [
     "tables",
     "columns",
     "primary_keys",
-    "selected_foreign_keys"
+    "foreign_keys",
+    "unique_constraints",
+    "indexes"
   ],
   "sql_managed_exceptions": {
-    "check_constraints": "PostgreSQL CHECK/domain/invariant guards are maintained in SQL migrations (including complex provenance/temporal constraints); not duplicated in ORM.",
-    "unique_constraints": "Some UNIQUE constraints are represented in ORM; all remaining unique constraints are SQL-managed and covered by migration 0001-0010 DDL.",
-    "indexes": "All physical indexes, including partial/expression indexes and search indexes, are SQL-managed.",
-    "foreign_keys": "Composite and trigger/function-enforced foreign keys are SQL-managed; ORM represents only simple declarative column foreign keys.",
+    "check_constraints": "SQL-managed. Exact PostgreSQL 16 definitions checked against tests/pg16-contract.json.",
+    "unique_constraints": "SQL-managed and mirrored, including NULLS NOT DISTINCT.",
+    "indexes": "SQL-managed and mirrored, including predicates and expressions. All index definitions independently pinned in tests/pg16-contract.json.",
+    "foreign_keys": "All declarative foreign keys mirrored, including composite references. Procedural guards remain SQL-only.",
     "triggers_functions": "Immutability/provenance/cycle/RLS guard triggers and SECURITY DEFINER functions exist only in SQL migrations.",
     "rls": "Row Level Security default-deny on every base table is SQL-managed."
   },
   "alembic_autogenerate": {
     "include_object": "andromeda_db2.migrations.autogen.include_object",
-    "policy": "Reflected SQL-managed constraints/indexes absent from ORM metadata are filtered out; unsupported destructive changes must be written as explicit forward-only migrations and reviewed."
+    "policy": "Only bootstrap metadata and SQL CHECKs are excluded. Review drift explicitly and deploy via forward SQL migrations."
   }
 }

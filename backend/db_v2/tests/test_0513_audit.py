@@ -33,7 +33,7 @@ def test_retraction_preserves_published_relation(db):
         assert old == _sealed(rc, tok, rid)
 
 
-def _joint(db):
+def _joint(db, start=None, end=None):
     a, b = make_org(db, "lead"), make_org(db, "partner")
     lead = add_full_dataset(db, a, label="lead")
     for role, permission in (("editor", "edit"), ("importer", "ingest")):
@@ -46,6 +46,7 @@ def _joint(db):
                 p_token=>%s,p_organization_id=>%s::uuid,p_direction_id=>%s::uuid,
                 p_name=>'Shared',p_partner_organization_ids=>ARRAY[%s::uuid],
                 p_agreement_title=>'Shared agreement',p_document_edition_id=>%s::uuid,
+                p_valid_from=>%s, p_valid_to=>%s,
                 p_first_admission_year=>2026,p_description=>'fixture',
                 p_observation_id=>%s::uuid,p_decision_id=>%s::uuid,p_idempotency_key=>'joint')""",
             (
@@ -54,6 +55,8 @@ def _joint(db):
                 lead["direction"]["entity_id"],
                 b["org_id"],
                 prov["edition_id"],
+                start,
+                end,
                 prov["observation_id"],
                 prov["decision_id"],
             ),
@@ -223,3 +226,43 @@ def test_0008_taxonomy_original_writer_zone(legacy):
         result = pub.verify_release(rd, read, release)
         assert result["valid"] and not result["snapshot_verified"]
         assert val["manifest_digest"] == result["manifest_digest"]
+        rd.execute("set timezone='UTC'")
+        with rd.transaction():
+            check = pub.verify_in_writer_zone(rd, read, release, "Pacific/Honolulu")
+            assert check["verification"] == result
+            assert not pub.verify_in_writer_zone(rd, read, release, "UTC")[
+                "verification"
+            ]["valid"]
+            with pytest.raises(ValueError):
+                pub.verify_in_writer_zone(rd, read, release, "Unknown/Zone")
+            assert rd.execute("show timezone").fetchone()[0] == "UTC"
+
+
+def test_sealed_evidence_contract(db):
+    org = make_org(db, "basis")
+    ds = add_full_dataset(db, org, label="full")
+    rid = publish_release(db, org, ds["components"], key="proof")["release_id"]
+    with db.admin() as c:
+        report = c.execute(
+            "SELECT coverage_report FROM pub.release_validation WHERE release_id=%s",
+            (rid,),
+        ).fetchone()[0]
+        proof = report["evidence"]
+        assert (
+            proof["row_fields"]
+            and proof["predicate_fields"]
+            and proof["structural_rows"]
+        )
+        assert proof["unclassified"] == 0
+        assert report["participation"] == "business-window-v1"
+        assert c.execute("SELECT pub._basis_proof(%s)", (rid,)).fetchone()[0] == proof
+        # Simulate field policy drift without editing the sealed release.
+        c.execute("""CREATE OR REPLACE FUNCTION pub._row_fields(kind text) RETURNS text[]
+                     LANGUAGE sql IMMUTABLE AS $$ SELECT '{}'::text[] $$""")
+        try:
+            assert c.execute(
+                "SELECT pub._proof_errors(v) FROM pub.release_validation v WHERE release_id=%s",
+                (rid,),
+            ).fetchone()[0] == ["snapshot_proof_mismatch"]
+        finally:
+            c.rollback()

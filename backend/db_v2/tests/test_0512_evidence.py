@@ -1,7 +1,6 @@
 """Evidence role, chain integrity and completeness of structural publication evidence."""
 import psycopg
 import pytest
-
 from remediation_helpers import make_org
 
 
@@ -57,6 +56,9 @@ def test_quarantine_observation_must_belong_to_run(db):
             (tok, oid, "d" * 64),
         ).fetchone()[0]["run_id"]
 
+        conn.execute("SELECT ing.bind_run_artifacts(%s,%s,%s,ARRAY[%s]::uuid[])",
+                     (tok, oid, run, org["prov"]["artifact_id"]))
+
         def add(line, observation, payload="{}"):
             return conn.execute(
                 """SELECT ing.quarantine_row(%s,%s,%s,'family',%s,'key','reason',%s,%s)""",
@@ -74,11 +76,13 @@ def test_quarantine_observation_must_belong_to_run(db):
         assert not items()
         first = add(1, own)
         assert add(1, own) == first
-        second = add(2, None)
+        with pytest.raises(psycopg.errors.CheckViolation, match="requires_observation"):
+            add(2, None)
+        second = add(2, own)
         with pytest.raises(psycopg.errors.CheckViolation, match="scope_mismatch"):
             add(1, foreign)
         with pytest.raises(psycopg.errors.CheckViolation, match="quarantine_conflict"):
             add(1, own, '{"changed":true}')
         assert [(str(i), str(o) if o else None) for i, o in items()] == [
-            (str(first), str(own)), (str(second), None)
+            (str(first), str(own)), (str(second), str(own))
         ]

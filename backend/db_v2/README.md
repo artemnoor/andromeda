@@ -159,11 +159,11 @@ external key, observation or JSONB payload raises quarantine_conflict.
 
 ## Stage 05.1.3 · current contract
 
-Apply through `0010_snapshot` with the guarded upgrade command above. Keep the
+Apply through `0011_hardening` with the guarded upgrade command above. Keep the
 original clone, deployment timezone, DateStyle, a verified backup and the
-original writer settings for old releases. Test restoration separately. Both
+original writer settings for old releases. Test restoration separately. All
 new migrations are forward-only. Stop writers during upgrade. Check that the
-Alembic version is 0010_snapshot, rerun upgrade, then run `python -m pytest tests`
+Alembic version is 0011_hardening, rerun upgrade, then run `python -m pytest tests`
 from this directory with PostgreSQL 16.12 binaries and a full Git history.
 Tests create disposable databases. Each concurrent suite needs its own cluster
 and temporary directory. Never use shared application roles as test logins.
@@ -209,3 +209,39 @@ identity merge or edit APIs. Add those separately where required. Test missing
 dependencies, duplicate candidates, ungranted partners, retraction, missing
 evidence and replay on a clean database. The Campus demonstration lives only
 in the research repository under evolution-03/campus.
+
+### 0011 hardening and upgrade checks
+
+* Drain older workers before migration. Inspect legacy running attempts,
+  unbound quarantine and any warning from validation of activation intervals.
+  Preserve inconsistent historical intervals for review. An empty attempt
+  needs no source. New quarantine requires a bound artifact and observation.
+  Legacy terminal results remain replayable. Unbound historical queues can
+  be retired as failed. Use a new key and source for corrections.
+* A resumable importer owns a dedicated physical session. Use
+  ing.claim_bound_run with the original input, revision and key. Retry 40001
+  or 55P03 after rollback with bounded backoff. Never infer worker death from
+  elapsed time. The editor locks the row with ing.prepare_finish in its own
+  transaction before importer unlock and editor finish. Follow the BMSTU
+  adapter for cleanup, deterministic evidence and replay. No transaction pooling.
+* Identity splits reserve IDs. Materialize organization and non-joint program
+  targets using core.materialize_split_organization or prg.materialize_split_program
+  with the exact change and source IDs, new evidence and explicit typed data.
+  Other kinds require their own checked constructor before use.
+* Inclusion uses the business interval and recorded cutoff of each affiliation.
+  Unknown bounds may contribute a candidate without establishing active status.
+  A signed agreement preserves its version's participant list. A newly added
+  role may affect scope without rewriting this document. Exiting a program
+  never grants access or waives historical custodians' rights. Record a new
+  version or independent relationship for a genuinely new fact.
+* Inspect coverage_report.evidence for counts and the digest of bindings
+  between entry content, observation and decision. Register each new canonical
+  field as a predicate or document its inclusion in pub._row_fields. Structural
+  rows rely on the typed adapter and row evidence. A row receipt cannot attest
+  independent scalar acceptance. Version the verifier before changing this
+  policy. verify_in_writer_zone tests an externally supplied zone for legacy
+  releases and returns the ordinary verification result. A match proves neither
+  a unique writer zone nor past commit order.
+* On PostgreSQL 16.12 run tests/test_remediation_orm_contract.py after DDL
+  changes. Update ORM constraints, check the audited pg16-contract.json diff
+  and review migrations manually. Preserve all published migrations.

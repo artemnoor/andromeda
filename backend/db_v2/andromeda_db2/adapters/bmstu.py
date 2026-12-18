@@ -16,15 +16,16 @@ import hashlib
 import json
 import subprocess
 import uuid
+from contextlib import ExitStack
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from psycopg.types.json import Jsonb
 
 SOURCE_REVISION = "70d780f3d0c59f3ca2b6b8428136d039af93cfd7"
-SOURCE_COMMIT_TIME = datetime(2026, 12, 12, 9, 2, 52, tzinfo=timezone.utc)
+SOURCE_COMMIT_TIME = datetime(2026, 12, 12, 9, 2, 52, tzinfo=UTC)
 ADAPTER_VERSION = "bmstu-academic-core-05.1.1-v1"
 BMSTU_ORGANIZATION_ID = str(uuid.uuid5(uuid.NAMESPACE_DNS, "bmstu.ru"))
 UNIVERSITY_EXTERNAL_KEY = "university:bmstu"
@@ -77,12 +78,12 @@ def _parse_time(value: str | None) -> datetime:
     if not value:
         return SOURCE_COMMIT_TIME
     try:
-        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except Exception:
+        dt = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
         return SOURCE_COMMIT_TIME
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
 
 
 def parse_taxonomies(taxonomy16_bytes: bytes, taxonomy22_bytes: bytes) -> dict[str, dict[str, Any]]:
@@ -166,6 +167,7 @@ def load_bundle(product_root: Path | str | None = None, *, strict_git: bool = Tr
             ancestor = subprocess.run(
                 ["git", "merge-base", "--is-ancestor", SOURCE_REVISION, head],
                 cwd=str(root),
+                check=False,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             ).returncode == 0
@@ -176,6 +178,7 @@ def load_bundle(product_root: Path | str | None = None, *, strict_git: bool = Tr
             has_pinned = subprocess.run(
                 ["git", "cat-file", "-e", f"{SOURCE_REVISION}^{{commit}}"],
                 cwd=str(root),
+                check=False,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             ).returncode == 0
@@ -242,12 +245,8 @@ def load_bundle(product_root: Path | str | None = None, *, strict_git: bool = Tr
 
 
 def _quarantine_reason(family: str, row: dict[str, Any], bundle: LoadedBundle) -> str | None:
-    if family == "departments":
-        if row.get("university_key") not in bundle.keyed["universities"]:
-            return "missing_university_reference"
-    if family == "directions":
-        if row.get("university_key") not in bundle.keyed["universities"]:
-            return "missing_university_reference"
+    if family in {"departments", "directions"} and row.get("university_key") not in bundle.keyed["universities"]:
+        return "missing_university_reference"
     if family == "educational_programs":
         if row.get("direction_key") not in bundle.keyed["directions"]:
             return "missing_direction_reference"
@@ -332,6 +331,7 @@ def _record_version_facts(
     version_id: str,
     fields: dict[str, Any],
     key: str,
+    resumable: bool = False,
 ) -> dict[str, int]:
     """Create observation-bound claims, evidence links and accepted_fact receipts."""
     counts = {"claims": 0, "evidence_links": 0, "accepted_facts": 0}
@@ -344,29 +344,31 @@ def _record_version_facts(
         boolean_value = value if value_type == "boolean" else None
         date_value = value if value_type == "date" else None
         json_value = Jsonb(value) if value_type == "json" else None
-        claim_id = str(
-            importer_conn.execute(
+        params = (
+            importer_token, org_id, kind, entity_id, predicate,
+            text_value, number_value, boolean_value, date_value, json_value,
+            observation_id,
+        )
+        if resumable:
+            claim_id = str(importer_conn.execute(
+                """SELECT prv.ensure_primary_claim(
+                    %s,%s::uuid,%s,%s::uuid,%s,%s,%s,%s,%s,%s,%s::uuid,'v1',%s)""",
+                (*params, f"{key}:{predicate}"),
+            ).fetchone()[0])
+        else:
+            # Standalone evidence fixtures exercise the original commands,
+            # including migration tests against schemas older than 0011.
+            claim_id = str(importer_conn.execute(
                 """SELECT prv.record_claim(
-                    p_token=>%s, p_organization_id=>%s::uuid, p_subject_kind=>%s,
-                    p_subject_id=>%s::uuid, p_predicate=>%s,
-                    p_value_text=>%s, p_value_number=>%s, p_value_boolean=>%s,
-                    p_value_date=>%s, p_value_json=>%s, p_epistemic_status=>'known',
-                    p_observation_id=>%s::uuid, p_version=>'v1')""",
-                (
-                    importer_token, org_id, kind, entity_id, predicate,
-                    text_value, number_value, boolean_value, date_value, json_value,
-                    observation_id,
-                ),
-            ).fetchone()[0]
-        )
+                    %s,%s::uuid,%s,%s::uuid,%s,%s,%s,%s,%s,%s,'known',%s::uuid,'v1')""",
+                params,
+            ).fetchone()[0])
+            importer_conn.execute(
+                """SELECT prv.link_evidence(
+                    %s,%s::uuid,%s::uuid,%s::uuid,NULL,'supports','primary',NULL,'available')""",
+                (importer_token, org_id, claim_id, observation_id),
+            )
         counts["claims"] += 1
-        importer_conn.execute(
-            """SELECT prv.link_evidence(
-                p_token=>%s, p_organization_id=>%s::uuid, p_claim_id=>%s::uuid,
-                p_observation_id=>%s::uuid, p_fragment_id=>NULL, p_evidence_role=>'supports',
-                p_strength=>'primary', p_quoted_text=>NULL, p_availability_status=>'available')""",
-            (importer_token, org_id, claim_id, observation_id),
-        )
         counts["evidence_links"] += 1
         editor_conn.execute(
             """SELECT prv.accept_fact(
@@ -406,6 +408,28 @@ def import_academic_slice(
     must have issued tokens with appropriate permissions (ingest/edit/decide)
     for org_id (and read if activate_reader is used).
     """
+    if not importer_conn.autocommit or not editor_conn.autocommit:
+        raise ValueError("the importer lease requires a dedicated autocommit connection")
+    with ExitStack() as cleanup:
+        return _import_academic_slice(
+            cleanup=cleanup, product_root=product_root, importer_conn=importer_conn,
+            importer_token=importer_token, editor_conn=editor_conn, editor_token=editor_token,
+            reviewer_conn=reviewer_conn, reviewer_token=reviewer_token, org_id=org_id,
+            run_key=run_key, strict_git=strict_git, activate_reader=activate_reader,
+        )
+
+
+def _release_worker(conn, lock_key: int) -> None:
+    if not conn.closed and not conn.execute(
+        "SELECT pg_catalog.pg_advisory_unlock(%s::bigint)", (lock_key,)
+    ).fetchone()[0]:
+        raise RuntimeError("ingestion lock lost")
+
+
+def _import_academic_slice(
+    *, cleanup: ExitStack, product_root, importer_conn, importer_token, editor_conn,
+    editor_token, reviewer_conn, reviewer_token, org_id, run_key, strict_git, activate_reader,
+) -> dict[str, Any]:
     bundle = load_bundle(product_root, strict_git=strict_git)
     revision = SOURCE_REVISION
     payload_digest = hashlib.sha256(f"{ADAPTER_VERSION}:{bundle.bundle_digest}".encode()).hexdigest()
@@ -575,18 +599,16 @@ def import_academic_slice(
         ),
     ).fetchone()[0]
 
-    # Do not expose an unbound reservation between the two commands.
-    with importer_conn.transaction():
-        run_info = importer_conn.execute(
-            "SELECT ing.begin_ingestion_run(%s,%s::uuid,%s,%s,%s)",
-            (importer_token, org_id, run_key, revision, payload_digest),
-        ).fetchone()[0]
-        run_id = str(run_info["run_id"])
-        if not run_info.get("replayed"):
-            importer_conn.execute(
-                "SELECT ing.bind_run_artifacts(%s,%s::uuid,%s::uuid,%s::uuid[])",
-                (importer_token, org_id, run_id, [*artifacts.values(), *taxonomy_artifacts.values()]),
-            )
+    # All preceding commands have stable identities. Resume by replaying the
+    # same deterministic operations, including any committed quarantine rows.
+    run_info = importer_conn.execute(
+        "SELECT ing.claim_bound_run(%s,%s::uuid,%s,%s,%s,%s::uuid[])",
+        (importer_token, org_id, run_key, revision, payload_digest,
+         [*artifacts.values(), *taxonomy_artifacts.values()]),
+    ).fetchone()[0]
+    if "lock_key" in run_info:
+        cleanup.callback(_release_worker, importer_conn, run_info["lock_key"])
+    run_id = str(run_info["run_id"])
     if run_info.get("replayed"):
         return {
             "replayed": True,
@@ -605,6 +627,7 @@ def import_academic_slice(
 
     def record_facts(**kwargs) -> None:
         got = _record_version_facts(
+            resumable=True,
             importer_conn=importer_conn,
             importer_token=importer_token,
             editor_conn=editor_conn,
@@ -626,7 +649,6 @@ def import_academic_slice(
     )
 
     # Record observations for all remaining rows with explicit quarantine status.
-    quarantine_rows: dict[str, list[dict[str, Any]]] = {}
     observations: dict[str, dict[str, str]] = {family: {} for family in DATA_PATHS}
     for family, rel in DATA_PATHS.items():
         obs_map = observations[family]
@@ -1343,12 +1365,21 @@ def import_academic_slice(
         "adapter_version": ADAPTER_VERSION,
     }
     finish_status = "partial" if quarantine_ids else "succeeded"
-    finished = editor_conn.execute(
-        "SELECT ing.finish_ingestion_run(%s,%s::uuid,%s::uuid,%s,%s::jsonb,%s::text[])",
-        (editor_token, org_id, run_id, finish_status, Jsonb(counts), []),
-    ).fetchone()[0]
+    with editor_conn.transaction():
+        editor_conn.execute(
+            "SELECT ing.prepare_finish(%s,%s::uuid,%s::uuid)",
+            (editor_token, org_id, run_id),
+        )
+        if importer_conn.closed:
+            raise RuntimeError("importer disconnected during handoff")
+        cleanup.close()
+        finished = editor_conn.execute(
+            "SELECT ing.finish_ingestion_run(%s,%s::uuid,%s::uuid,%s,%s::jsonb,%s::text[])",
+            (editor_token, org_id, run_id, finish_status, Jsonb(counts), []),
+        ).fetchone()[0]
     return {
         "replayed": False,
+        "resumed": run_info.get("resumed", False),
         "run_id": run_id,
         "run_key": run_key,
         "status": finish_status,

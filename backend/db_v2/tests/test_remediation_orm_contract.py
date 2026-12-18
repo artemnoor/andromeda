@@ -4,10 +4,18 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.runtime.migration import MigrationContext
-from sqlalchemy import create_engine
+from sqlalchemy import (
+    CheckConstraint,
+    ForeignKeyConstraint,
+    PrimaryKeyConstraint,
+    UniqueConstraint,
+    create_engine,
+)
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.schema import CreateIndex, DropIndex
 
 from andromeda_db2.migrations.autogen import include_object
 from andromeda_db2.models import Base
@@ -25,15 +33,13 @@ def _type_norm(value: str) -> str:
     return value
 
 
+@pytest.mark.filterwarnings("error::sqlalchemy.exc.SAWarning")
 def test_orm_schema_contract_authority_and_alembic_guard(db):
-    contract_path = (
-        Path(__file__).resolve().parents[1]
-        / "andromeda_db2" / "models" / "schema-contract.json"
-    )
+    contract_path = Path(__file__).resolve().parents[1] / "andromeda_db2" / "models" / "schema-contract.json"
     contract = json.loads(contract_path.read_text(encoding="utf-8"))
     assert contract["schema_authority"] == "sql_migrations"
     assert contract["create_all_policy"] == "forbidden_for_deployment"
-    assert contract["migration_chain"][-1] == "0010_snapshot"
+    assert contract["migration_chain"][-1] == "0011_hardening"
     assert contract["alembic_autogenerate"]["include_object"].endswith("autogen.include_object")
     assert "check_constraints" in contract["sql_managed_exceptions"]
     assert "indexes" in contract["sql_managed_exceptions"]
@@ -43,9 +49,7 @@ def test_orm_schema_contract_authority_and_alembic_guard(db):
         text = source.read_text(encoding="utf-8")
         assert "create_all(" not in text, source
 
-    model_tables = {
-        (t.schema, t.name): t for t in Base.metadata.tables.values()
-    }
+    model_tables = {(t.schema, t.name): t for t in Base.metadata.tables.values()}
     dialect = postgresql.dialect()
     with db.connect() as conn:
         db_cols = {}
@@ -63,29 +67,9 @@ def test_orm_schema_contract_authority_and_alembic_guard(db):
             db_cols.setdefault((schema, table), {})[column] = (_type_norm(typ), bool(notnull))
 
     assert set(db_cols) == set(model_tables)
-    with db.connect() as conn:
-        db_constraints = {}
-        for schema, table, contype, cols, ref_schema, ref_table in conn.execute(
-            """SELECT n.nspname, c.relname, pc.contype,
-                      array_agg(a.attname ORDER BY k.ord) AS cols,
-                      rn.nspname, rc.relname
-                 FROM pg_constraint pc
-                 JOIN pg_class c ON c.oid = pc.conrelid
-                 JOIN pg_namespace n ON n.oid = c.relnamespace
-                 LEFT JOIN pg_class rc ON rc.oid = pc.confrelid
-                 LEFT JOIN pg_namespace rn ON rn.oid = rc.relnamespace
-                 LEFT JOIN LATERAL unnest(pc.conkey) WITH ORDINALITY AS k(attnum, ord) ON true
-                 LEFT JOIN pg_attribute a ON a.attrelid = pc.conrelid AND a.attnum = k.attnum
-                WHERE n.nspname = ANY(%s::text[]) AND pc.contype IN ('p','u','f')
-                GROUP BY n.nspname, c.relname, pc.contype, pc.oid, rn.nspname, rc.relname""",
-            (["gov", "ing", "idn", "prv", "core", "cls", "prg", "pub"],),
-        ).fetchall():
-            db_constraints[(schema, table, contype, tuple(cols), ref_schema, ref_table)] = True
-
     for key, table in model_tables.items():
         model_cols = {
-            c.name: (_type_norm(c.type.compile(dialect=dialect)), not c.nullable)
-            for c in table.columns
+            c.name: (_type_norm(c.type.compile(dialect=dialect)), not c.nullable) for c in table.columns
         }
         assert set(model_cols) == set(db_cols[key]), (key, set(model_cols) ^ set(db_cols[key]))
         for name, model_spec in model_cols.items():
@@ -93,34 +77,60 @@ def test_orm_schema_contract_authority_and_alembic_guard(db):
             assert model_spec[1] == db_spec[1], (key, name, model_spec, db_spec)
             assert model_spec[0] == db_spec[0], (key, name, model_spec, db_spec)
 
-        from sqlalchemy import CheckConstraint, ForeignKeyConstraint, PrimaryKeyConstraint, UniqueConstraint
+        assert not any(isinstance(c, CheckConstraint) for c in table.constraints)
 
-        for con in table.constraints:
-            if isinstance(con, ForeignKeyConstraint):
-                cols = tuple(c.name for c in con.columns)
-                ref_table = con.elements[0].column.table
-                found = any(
-                    k[0] == key[0] and k[1] == key[1] and k[2] == "f"
-                    and k[3] == cols and k[4] == ref_table.schema and k[5] == ref_table.name
-                    for k in db_constraints
+    with db.connect() as conn:
+        conn.execute("SET LOCAL search_path=pg_catalog")
+        schemas = sorted({t.schema for t in model_tables.values()})
+        # Compare ordered columns on BOTH sides of every FK, including composite
+        # references. Alembic alone would not detect a missing primary key.
+        actual = conn.execute(
+            """SELECT conrelid::regclass::text, contype::text,
+                      ARRAY(SELECT attname FROM unnest(conkey) WITH ORDINALITY AS k(num,pos)
+                            JOIN pg_attribute ON attrelid=conrelid AND attnum=k.num ORDER BY k.pos),
+                      ARRAY(SELECT confrelid::regclass::text||'.'||attname
+                            FROM unnest(confkey) WITH ORDINALITY AS k(num,pos)
+                            JOIN pg_attribute ON attrelid=confrelid AND attnum=k.num ORDER BY k.pos)
+                 FROM pg_constraint WHERE contype IN ('p','f','u')
+                 AND connamespace::regnamespace::text=ANY(%s)""",
+            (schemas,),
+        ).fetchall()
+        expected = []
+        kinds = {ForeignKeyConstraint: "f", PrimaryKeyConstraint: "p", UniqueConstraint: "u"}
+        for table in model_tables.values():
+            for con in table.constraints:
+                refs = (
+                    [el.target_fullname for el in con.elements]
+                    if isinstance(con, ForeignKeyConstraint)
+                    else []
                 )
-                assert found, (key, "FK", cols, ref_table.schema, ref_table.name)
-            elif isinstance(con, UniqueConstraint):
-                cols = tuple(c.name for c in con.columns)
-                found = any(
-                    k[0] == key[0] and k[1] == key[1] and k[2] == "u" and k[3] == cols
-                    for k in db_constraints
-                )
-                assert found, (key, "UNIQUE", cols)
-            elif isinstance(con, PrimaryKeyConstraint):
-                cols = tuple(c.name for c in con.columns)
-                found = any(
-                    k[0] == key[0] and k[1] == key[1] and k[2] == "p" and k[3] == cols
-                    for k in db_constraints
-                )
-                assert found, (key, "PK", cols)
-            elif isinstance(con, CheckConstraint):
-                raise AssertionError(f"ORM CheckConstraint is not allowed by SQL-authority contract: {key} {con.name}")
+                expected.append((table.fullname, kinds[type(con)], list(con.columns.keys()), refs))
+        assert sorted(actual) == sorted(expected)
+        frozen = json.loads(Path(__file__).with_name("pg16-contract.json").read_text(encoding="utf8"))
+        assert _physical_contract(conn, schemas) == frozen
+        # Alembic can overlook predicate drift. Round-trip every mapped
+        # stand-alone index through PostgreSQL's own parser and deparser,
+        # only in a rolled-back transaction on this disposable database.
+        with conn.transaction(force_rollback=True):
+            for table in model_tables.values():
+                for index in table.indexes:
+                    conn.execute(str(DropIndex(index).compile(dialect=dialect)))
+                    conn.execute(str(CreateIndex(index).compile(dialect=dialect)))
+            assert _physical_contract(conn, schemas) == frozen
+        # Exercise detection of a changed predicate under the same index name
+        # and a new SQL-only check. Roll back the isolated mutations.
+        with conn.transaction(force_rollback=True):
+            conn.execute("DROP INDEX pub.release_legacy_entry_idx")
+            conn.execute(
+                """CREATE INDEX release_legacy_entry_idx ON pub.release_manifest_entry(release_id)
+                            WHERE canonicalization_version = 2"""
+            )
+            conn.execute("ALTER TABLE pub.release ADD CONSTRAINT drift_check CHECK (true)")
+            changed = _physical_contract(conn, schemas)
+            assert changed.keys() - frozen.keys() == {"pub.release c drift_check"}
+            assert [k for k in frozen if changed[k] != frozen[k]] == [
+                "pub.release_manifest_entry i release_legacy_entry_idx"
+            ]
 
     engine = create_engine(db.admin_dsn.replace("postgresql://", "postgresql+psycopg://", 1), future=True)
     try:
@@ -135,18 +145,23 @@ def test_orm_schema_contract_authority_and_alembic_guard(db):
                 },
             )
             diff = compare_metadata(mc, Base.metadata)
-            destructive = [
-                d for d in diff
-                if (
-                    isinstance(d, tuple)
-                    and str(d[0]).startswith("remove_")
-                ) or (
-                    isinstance(d, list)
-                    and d
-                    and any(str(x[0]).startswith("remove_") for x in d if isinstance(x, tuple))
-                )
-            ]
-            assert destructive == [], destructive
             assert diff == [], diff
+            conn.exec_driver_sql("CREATE INDEX drift_idx ON pub.release(release_key)")
+            diff = compare_metadata(mc, Base.metadata)
+            assert any(item[0] == "remove_index" and item[1].name == "drift_idx" for item in diff)
     finally:
         engine.dispose()
+
+
+def _physical_contract(conn, schemas):
+    return dict(
+        conn.execute(
+            """SELECT conrelid::regclass::text||' '||contype::text||' '||conname, pg_get_constraintdef(oid)
+             FROM pg_constraint WHERE contype IN ('c','t') AND connamespace::regnamespace::text=ANY(%s)
+            UNION ALL
+           SELECT indrelid::regclass::text||' i '||c.relname, pg_get_indexdef(c.oid)
+             FROM pg_index JOIN pg_class c ON c.oid=indexrelid
+            WHERE c.relnamespace::regnamespace::text=ANY(%s) AND indisvalid AND indisready""",
+            (schemas, schemas),
+        ).fetchall()
+    )

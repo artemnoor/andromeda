@@ -5,8 +5,6 @@ import hashlib
 import uuid
 
 import psycopg
-import pytest
-
 from test_m1_foundation import setup_security_actor
 
 
@@ -167,15 +165,17 @@ def test_provenance_chain_idempotency_and_rollback(db):
             (imp["token"], org, run_key, hashlib.sha256(b"other").hexdigest()),
             "idempotency_conflict",
         )
+        conn.execute("SELECT ing.bind_run_artifacts(%s,%s,%s,ARRAY[%s]::uuid[])",
+                     (imp["token"], org, run_id, artifact_id))
         q1 = conn.execute(
             """SELECT ing.quarantine_row(%s,%s::uuid,%s::uuid,'program_offerings',7,'offer:x',
-                'missing_program_reference','{"external_key":"offer:x"}'::jsonb,NULL)""",
-            (imp["token"], org, run_id),
+                'missing_program_reference','{"external_key":"offer:x"}'::jsonb,%s)""",
+            (imp["token"], org, run_id, failed_obs),
         ).fetchone()[0]
         q2 = conn.execute(
             """SELECT ing.quarantine_row(%s,%s::uuid,%s::uuid,'program_offerings',7,'offer:x',
-                'missing_program_reference','{"external_key":"offer:x"}'::jsonb,NULL)""",
-            (imp["token"], org, run_id),
+                'missing_program_reference','{"external_key":"offer:x"}'::jsonb,%s)""",
+            (imp["token"], org, run_id, failed_obs),
         ).fetchone()[0]
         assert q1 == q2
     with db.connect("editor", autocommit=True) as conn:
