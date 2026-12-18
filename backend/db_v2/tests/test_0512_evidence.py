@@ -45,3 +45,40 @@ def test_no_receipt_without_support(db, role, status):
         result = accept()
         assert result["id"] == accept()["id"]
         assert count() == before + 1
+
+
+def test_quarantine_observation_must_belong_to_run(db):
+    org, other = make_org(db, "qa"), make_org(db, "qb")
+    tok, oid = org["roles"]["importer"]["token"], org["org_id"]
+    own, foreign = (x["prov"]["observation_id"] for x in (org, other))
+    with db.connect("importer", autocommit=True) as conn, db.admin() as admin:
+        run = conn.execute(
+            "SELECT ing.begin_ingestion_run(%s,%s,'quarantine','fixture',%s)",
+            (tok, oid, "d" * 64),
+        ).fetchone()[0]["run_id"]
+
+        def add(line, observation, payload="{}"):
+            return conn.execute(
+                """SELECT ing.quarantine_row(%s,%s,%s,'family',%s,'key','reason',%s,%s)""",
+                (tok, oid, run, line, payload, observation),
+            ).fetchone()[0]
+
+        def items():
+            return admin.execute(
+                "SELECT id, observation_id FROM ing.quarantine_item WHERE run_id=%s ORDER BY source_line",
+                (run,),
+            ).fetchall()
+
+        with pytest.raises(psycopg.errors.CheckViolation, match="scope_mismatch"):
+            add(1, foreign)
+        assert not items()
+        first = add(1, own)
+        assert add(1, own) == first
+        second = add(2, None)
+        with pytest.raises(psycopg.errors.CheckViolation, match="scope_mismatch"):
+            add(1, foreign)
+        with pytest.raises(psycopg.errors.CheckViolation, match="quarantine_conflict"):
+            add(1, own, '{"changed":true}')
+        assert [(str(i), str(o) if o else None) for i, o in items()] == [
+            (str(first), str(own)), (str(second), None)
+        ]

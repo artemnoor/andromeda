@@ -8,7 +8,8 @@
     "0004_identity_provenance",
     "0005_publication",
     "0006_remediation",
-    "0007_integrity"
+    "0007_integrity",
+    "0008_quarantine"
   ],
   "create_all_policy": "forbidden_for_deployment",
   "orm_scope": [
@@ -19,7 +20,7 @@
   ],
   "sql_managed_exceptions": {
     "check_constraints": "PostgreSQL CHECK/domain/invariant guards are maintained in SQL migrations (including complex provenance/temporal constraints); not duplicated in ORM.",
-    "unique_constraints": "Some UNIQUE constraints are represented in ORM; all remaining unique constraints are SQL-managed and covered by migration 0001-0007 DDL.",
+    "unique_constraints": "Some UNIQUE constraints are represented in ORM; all remaining unique constraints are SQL-managed and covered by migration 0001-0008 DDL.",
     "indexes": "All physical indexes, including partial/expression indexes and search indexes, are SQL-managed.",
     "foreign_keys": "Composite and trigger/function-enforced foreign keys are SQL-managed; ORM represents only simple declarative column foreign keys.",
     "triggers_functions": "Immutability/provenance/cycle/RLS guard triggers and SECURITY DEFINER functions exist only in SQL migrations.",

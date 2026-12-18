@@ -152,3 +152,7 @@ contributors. A supporting evidence link must be available and traceable.
 Use prv.resolve_legacy_claim to associate a newly supported replacement and a
 targeted decision with a quarantined claim. Originals remain unassigned.
 Splitting reserves fresh typed identity IDs only. No domain records are invented.
+
+0008_quarantine is the current head. Quarantine rows may omit an observation.
+If supplied, it must belong to the run organization. A repeat with another
+external key, observation or JSONB payload raises quarantine_conflict.
