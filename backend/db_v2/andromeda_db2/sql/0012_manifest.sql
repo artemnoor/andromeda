@@ -103,3 +103,45 @@ BEGIN
     ON CONFLICT DO NOTHING;
     RETURN v_entry;
 END $$;
+
+-- Resolve live ownership once for each distinct designation owner and
+-- subject, even when a release includes thousands of their names. The
+-- designation branch of prv._canonical_direct_orgs uses exactly these
+-- three attributes. Keep the existing resolver, including its treatment
+-- of unknown kinds, missing rows and joint owners. Other components stay
+-- separate. This does not cache authority across statements.
+CREATE OR REPLACE FUNCTION pub._manifest_orgs(p_release_id uuid) RETURNS uuid[]
+LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
+ WITH representatives AS MATERIALIZED (
+    SELECT DISTINCT ON (d.organization_id,d.subject_kind,d.subject_id,
+                        CASE WHEN d.id IS NULL THEN e.row_version_ref END)
+           e.row_version_ref AS ref
+      FROM pub.release_manifest_entry e LEFT JOIN core.entity_designation d ON d.id=e.row_version_ref
+     WHERE e.release_id=p_release_id AND e.component_kind='designation'
+ )
+ SELECT ARRAY(
+    SELECT scope_org_id FROM pub.release WHERE id=p_release_id
+    UNION
+    SELECT unnest(pub.entry_owner_orgs(e.component_kind,e.row_version_ref))
+      FROM pub.release_manifest_entry e
+     WHERE e.release_id=p_release_id AND e.component_kind<>'designation'
+    UNION
+    SELECT unnest(pub.entry_owner_orgs('designation',ref)) FROM representatives
+    ORDER BY 1)
+$$;
+
+-- Full releases have no extra organization array. The contributors are
+-- already unique by (release_id, organization_id). Only the exact bounded
+-- case needs to normalize a union of two independent sources.
+CREATE OR REPLACE FUNCTION pub._draft_orgs(r pub.release) RETURNS uuid[]
+LANGUAGE plpgsql STABLE SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+    IF r.coverage_kind='bounded' AND r.coverage_criteria->>'selection'='exact-v1' THEN
+        RETURN ARRAY(
+            SELECT organization_id FROM pub.release_contributor WHERE release_id=r.id
+            UNION SELECT x::uuid FROM jsonb_array_elements_text(r.coverage_criteria->'scope_org_ids') x
+            ORDER BY 1);
+    END IF;
+    RETURN ARRAY(SELECT organization_id FROM pub.release_contributor
+                  WHERE release_id=r.id ORDER BY organization_id);
+END $$;

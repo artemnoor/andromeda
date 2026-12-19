@@ -260,10 +260,13 @@ def test_sealed_evidence_contract(db):
         c.execute("""INSERT INTO prv.predicate(code,value_type,applicable_kinds,field_key)
                      VALUES ('organization.kind','text',ARRAY['organization'],'organization_kind')""")
         assert c.execute("SELECT pub._basis_proof(%s)", (rid,)).fetchone()[0] != proof
-        assert c.execute(
-            "SELECT pub._proof_errors(v) FROM pub.release_validation v WHERE release_id=%s",
-            (rid,),
-        ).fetchone()[0] == []
+        assert (
+            c.execute(
+                "SELECT pub._proof_errors(v) FROM pub.release_validation v WHERE release_id=%s",
+                (rid,),
+            ).fetchone()[0]
+            == []
+        )
         # Simulate field policy drift without editing the sealed release.
         c.execute("""CREATE OR REPLACE FUNCTION pub._row_fields(kind text) RETURNS text[]
                      LANGUAGE sql IMMUTABLE AS $$ SELECT '{}'::text[] $$""")
@@ -274,3 +277,45 @@ def test_sealed_evidence_contract(db):
             ).fetchone()[0] == ["snapshot_proof_mismatch"]
         finally:
             c.rollback()
+
+
+def test_grouped_designation_owners_match_per_entry_on_a_joint_program(db):
+    org, partner, joint, _ = _joint(db)
+    oid = org["org_id"]
+    token = org["roles"]["editor"]["token"]
+    prov = org["prov"]
+    with db.connect("editor", autocommit=True) as ec:
+        rid = pub.create_release(ec, token, oid, "academic", "owners")
+        refs = []
+        for n in range(25):
+            subject = (
+                ("program", joint["entity_id"]) if n % 2 else ("organization", oid)
+            )
+            ref = ec.execute(
+                """SELECT core.add_designation(%s,%s,%s,%s,%s,'official','en',
+                    NULL,NULL,false,false,'active',NULL,%s,%s,%s)""",
+                (
+                    token,
+                    oid,
+                    *subject,
+                    f"Label {n}",
+                    prov["observation_id"],
+                    prov["decision_id"],
+                    f"label-{n}",
+                ),
+            ).fetchone()[0]
+            refs.append(("designation", str(ref)))
+        pub.add_manifest_entries(ec, token, rid, refs)
+    with db.admin() as c:
+        actual, expected, contributors = c.execute(
+            """SELECT pub._manifest_orgs(r.id), ARRAY(
+                  SELECT r.scope_org_id UNION
+                  SELECT unnest(pub.entry_owner_orgs(e.component_kind,e.row_version_ref))
+                    FROM pub.release_manifest_entry e WHERE e.release_id=r.id ORDER BY 1
+                ), pub._draft_orgs(r)
+                FROM pub.release r WHERE r.id=%s""",
+            (rid,),
+        ).fetchone()
+        assert actual == expected
+        assert set(map(str, actual)) == {oid, partner["org_id"]}
+        assert list(map(str, contributors)) == [partner["org_id"]]
