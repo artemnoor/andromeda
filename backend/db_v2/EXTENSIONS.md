@@ -1,0 +1,238 @@
+# Adding a type to Andromeda DB 2.0
+
+A new kind such as `ext_instrument` belongs to a publication channel such as
+`equipment`. Its complete declaration lives in a TOML or JSON file. The same
+file drives input checks, PostgreSQL DDL, provenance, dependency traversal,
+publication policy and the SQLAlchemy table for that schema version. The
+declaration contains no SQL expressions.
+
+## Try it without a database
+
+Use Python 3.11+ with [the DB 2.0 dependencies](pyproject.toml). From
+`backend/db_v2` try the [room](examples/typed/room.toml) and
+[instrument](examples/typed/instrument.toml) declarations.
+
+```powershell
+python -m andromeda_db2.extensions init ext_lab --channel labs
+python -m andromeda_db2.extensions targets
+python -m andromeda_db2.extensions check --complete examples/typed
+python -m andromeda_db2.extensions schema examples/typed/instrument.toml
+python -m andromeda_db2.extensions validate examples/typed/instrument.toml examples/typed/instruments.jsonl
+python -m andromeda_db2.extensions plan examples/typed/batch.jsonl examples/typed
+python -m andromeda_db2.extensions compile --complete --transaction examples/typed
+```
+
+The plan reports two rows and no missing contracts. In
+[batch.jsonl](examples/typed/batch.jsonl) the instrument comes first and
+points to a later room through `{"$ref":"room-a"}`. The loader writes the
+room first. The example uses synthetic UUIDs for offline checks. Use real
+source observations, decisions and referenced identities in a database.
+The [executable integration example](tests/test_0513_bundle.py) replaces
+these example identifiers in a disposable database and replays the batch.
+
+* `check` and `compile` take a list of files or schema directories. They
+  report or resolve prerequisites in dependency order. Use `--complete` to
+  require all versions from a fresh 0012 installation. A partial package may
+  require already installed contracts. Directory discovery is nonrecursive.
+* `schema` emits JSON Schema for forms. Cross-field, reference and server
+  checks remain necessary. `x-after`, `x-target`, `x-evidence` and decimal
+  limits describe additional rules. `validate` checks fields alone.
+* `plan` checks envelopes, local links and business periods in a mixed file.
+  A nonempty line counts as one row. Missing or cyclic local references,
+  duplicate keys, unknown fields and invalid values stop the batch before
+  any database write. Existing UUIDs are checked on the server.
+* Use `-o FILE` with init, schema or compile to create a new file. CLI
+  commands need no credentials and never open a database. Review compiled
+  DDL as part of a migration. Use `--transaction` only for standalone SQL
+  in an isolated marked database under the owner with stop-on-error.
+
+## Declare a type
+
+```toml
+kind = "ext_reservation"
+channel = "labs"
+version = 1
+
+[fields.instrument]
+type = "reference"
+target = "ext_instrument"
+
+[fields.opens_at]
+type = "instant"
+
+[fields.closes_at]
+type = "instant"
+after = "opens_at"
+
+[fields.notes]
+type = "texts"
+required = false
+max_length = 250
+```
+
+Add the referenced contract to the package or install it first. A self
+reference is possible. Create a root without its optional link first.
+A reference targets a **subject ID**. Publication resolves the appropriate
+version for the release's day and known evidence. Use `uuid` only for an
+opaque value that carries no such dependency.
+
+| Field type | Storage | Input and checks |
+| --- | --- | --- |
+| `text`, `texts` | text, text[] | Nonblank strings. Nonempty lists. Optional `max_length` per element. |
+| `enum` | text | A nonempty `values` array of distinct choices. |
+| `integer` | bigint | Signed 64-bit value and bounds. Booleans are distinct. |
+| `decimal` | numeric | Prefer a decimal string or Python Decimal. Floating point Python inputs are rejected. |
+| `boolean` | boolean | True or false. Zero and one remain numbers. |
+| `date` | date | Calendar date in YYYY-MM-DD or Python date. |
+| `instant` | timestamptz | ISO timestamp with seconds, at most six fractional digits and a UTC offset or Z. |
+| `uuid` | uuid | Canonical hyphenated UUID or Python UUID. |
+| `reference`, `references` | uuid, uuid[] | One subject or a nonempty ordered array of distinct subjects of `target`. |
+
+Use `min` and `max` for inclusive numeric bounds. `after` requires a
+strictly greater value of the same numeric, date or instant type. If the
+dependent field is present its prerequisite must also be present. The
+compiler, writer and generated database constraint check the ordering.
+All fields default to required. Omit an optional field to leave it absent.
+Explicit JSON null is invalid. If absence and unknown carry different
+business meanings, represent that distinction in a typed status field.
+
+The default evidence for every supplied field is `fact`. It generates a
+predicate, a typed claim backed by the exact observation and a receipt
+bound to this version. Use `evidence = "row"` for reviewed structural
+metadata supported by the row observation and decision. It does not create
+a separate claim. Keep independent business facts under `fact`. For example
+the room's host is a structural link, its capacity an accepted fact. Both
+link types contribute dependencies and owners regardless of evidence mode.
+
+## Install, write, correct and publish
+
+First follow the [isolated upgrade instructions](README.md#stage-0513--upgrade-checklist).
+Install once under the database owner. The supplied psycopg connection is
+already in the authorized role. Each version has a separate typed table.
+
+```python
+from andromeda_db2.extensions import Bundle, Writer
+
+bundle = Bundle.load("examples/typed")
+digests = bundle.install(owner_connection)
+```
+
+An identical reinstall returns the original digests. A failure rolls back
+the package including preceding DDL. Keep the migration and its exact
+declarations in version control. The Alembic environment builds expected
+metadata from the installed registry through `migrations.autogen.metadata_for`.
+A changed table remains detectable. A single contract also provides
+`table(metadata)` for a caller-owned copy of the metadata.
+
+In a source adapter, prepare traceable observations and effective decisions
+using the current roles. Keep identity keys stable across retries. The
+declared owner, all partners and every link are checked in their own scope.
+No change to the registry authorizes a user. Use independent idle autocommit
+connections for the editor and importer roles.
+
+```python
+rows = bundle.read(input_file)
+writer = Writer(org, editor, editor_token, importer, importer_token)
+written = writer.write(rows)
+instrument_id = written["analyzer"]["entity_id"]
+```
+
+Every item supplies `key`, `kind`, `fields`, `observation_id` and
+`decision_id`. Pin `version` in durable files. If omitted it selects the
+latest declaration in the local package. Per-row evidence takes precedence
+over optional defaults passed to `bundle.read`. Share defaults only when
+the same evidence really covers those rows. The SDK also accepts
+`Item` and `Ref` objects programmatically. `partners` is a list of
+additional owner UUIDs. Use an explicit `entity_id` to extend an existing
+subject. A correction also supplies its immediate `supersedes_version_id`.
+
+For an audited import use the same prepared rows and two attached writers.
+The source adapter supplies the verified artifact set and input digest.
+
+```python
+from andromeda_db2.intake import claim_run
+
+def import_rows(org, importer, it, editor, et, key, revision, digest, artifacts, rows):
+    with claim_run(importer, it, org, key, revision, digest, artifacts) as run:
+        if run.result is not None:
+            return run.result
+        writer = Writer(org, run.writer(editor, et, "edit"), et,
+                        run.writer(importer, it, "ingest"), it)
+        writer.write(rows)
+        return run.finish(editor, et, "succeeded", {})
+```
+
+The example assumes an accepted batch without quarantine. In a source
+adapter that quarantines rows, persist the exact queue and finish with its
+actual count. The adapter in [bmstu.py](andromeda_db2/adapters/bmstu.py)
+shows the source and artifact phase. `receipt.effects` distinguishes changes
+from verified reuse. `canonical_total` counts distinct observations that
+produced canonical versions. Extra adapter metrics are declarations.
+
+Each of the three phases commits once. A failed phase rolls back its own
+rows. Previous phases can be resumed with the identical input and evidence.
+Publication checks required receipts independently. A completed key replays
+its sealed result. A corrected input needs a new attempt key and new revision
+keys. A second attempt can still reuse identical prior records. Keep one
+physical importer session until the handoff to the editor. Connection loss
+releases ownership. Resume with the same bound input. Retry SQLSTATE 40001
+or 55P03 after rollback with bounded backoff.
+
+```python
+from datetime import date
+from andromeda_db2 import operations_publication as pub
+
+release = pub.publish_release(
+    editor, editor_token, reviewer, reviewer_token, org, "equipment",
+    "equipment-autumn-2026", valid_on=date(2026, 9, 1),
+    policy_key="ext_instrument", policy_version="1",
+)
+snapshot = pub.read_release(reader, reader_token, release["release_id"], exact=True)
+assert pub.verify_release(reader, reader_token, release["release_id"])["valid"]
+```
+
+For fractional numbers use `exact=True` with all three release readers
+or `value_at` for a single authorized canonical value. The original release
+readers retain the connection's JSON codec by default. Persist the release
+ID and explicit per-command keys for recovery across publication phases.
+The convenience call above starts a new publication workflow each time.
+
+## Storage, history and boundaries
+
+* `ext.domain_type` binds a kind to one channel and current version.
+  `ext.contract` freezes its field rules and digest. The owner installs
+  additive successors only. Keep earlier fields intact. A new required
+  field applies to new writes. Earlier assertions retain their original
+  table, meaning and publication digest. A breaking reinterpretation needs
+  a new field, a new kind or an explicitly reviewed domain migration.
+* `ext.subject` uses `idn.identity`. `ext.revision` stores immutable
+  ownership, time, provenance and supersession. `ext.edge` holds normalized
+  dependencies. `ext.<kind>_vN` stores the values under native column types.
+  `ext.payload` and `pub.domain_catalog` are projections. The latter also
+  includes the existing manually coded adapter. Its structural fields
+  require explicit classification for new approvals.
+* Use half-open [start, end) business periods. A missing bound is unknown
+  unless the matching `valid_from_open` or `valid_to_open` is true.
+  Separate roots partition time. A partial correction displaces ancestors
+  only within its interval. Sibling corrections must be disjoint.
+  Availability of a row at its recorded instant cannot establish commit
+  order. The validation statement captures the actual selection and evidence.
+  Historical `basis-v1` proofs keep their rules. New `basis-v2` proofs
+  include typed fields. Verify both snapshot and current validity.
+* A full release takes all applicable roots for one organization and
+  channel plus reachable dependencies. Each installed policy requires its
+  own kind. Use a reviewed policy for a different required set. Bounded
+  publication requires the exact declared set and complete closure.
+  Unrelated objects from another channel cannot be added incidentally.
+  Readers need the publication scope for all involved organizations.
+* Split operations reserve IDs. Materialize the targets explicitly with
+  [operations_identity](andromeda_db2/operations_identity.py) and fresh
+  evidence. The source retains its old versions. A new type gets scoped
+  external codes, matching, lineage and split materialization without
+  adding another constructor. A typed rename is a versioned field change.
+* The declarative path covers finite typed values and subject links.
+  Cross-row rules such as room capacity shared by simultaneous bookings,
+  complex aggregates, custom units, new temporal resolutions, and cyclic
+  mandatory creations still require domain design. Use a reviewed typed
+  module and the SQL adapter contract when those rules matter. Input parsing,
+  quarantine policy and entity resolution stay with the source adapter.

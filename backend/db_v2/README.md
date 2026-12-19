@@ -4,6 +4,14 @@ This directory is the isolated DB 2.0 contour of the product. It does not modify
 the existing DB 1.0 schema, migrations, backend, frontend or running databases.
 It implements the first physical academic core slice (Stage 05.1) on PostgreSQL 16.12.
 
+## Stage 05.1.3 acceptance · 0012_extension
+
+[Start with the typed domain guide](EXTENSIONS.md) for a runnable equipment
+example, module boundaries, import retries, ownership, history, rules for
+upgrading a schema and publication of a new type. The current head is
+`0012_extension`. See [the upgrade checklist](#stage-0513--upgrade-checklist)
+before applying it to an isolated database with existing rows.
+
 ## Layout
 
 - `andromeda_db2/config.py` — isolated target guard. Migrations require:
@@ -157,13 +165,13 @@ Splitting reserves fresh typed identity IDs only. No domain records are invented
 If supplied, it must belong to the run organization. A repeat with another
 external key, observation or JSONB payload raises quarantine_conflict.
 
-## Stage 05.1.3 · current contract
+## Stage 05.1.3 · upgrade checklist
 
-Apply through `0011_hardening` with the guarded upgrade command above. Keep the
+Apply through `0012_extension` with the guarded upgrade command above. Keep the
 original clone, deployment timezone, DateStyle, a verified backup and the
 original writer settings for old releases. Test restoration separately. All
 new migrations are forward-only. Stop writers during upgrade. Check that the
-Alembic version is 0011_hardening, rerun upgrade, then run `python -m pytest tests`
+Alembic version is 0012_extension, rerun upgrade, then run `python -m pytest tests`
 from this directory with PostgreSQL 16.12 binaries and a full Git history.
 Tests create disposable databases. Each concurrent suite needs its own cluster
 and temporary directory. Never use shared application roles as test logins.
@@ -182,7 +190,8 @@ and temporary directory. Never use shared application roles as test logins.
   candidate version IDs and period states. A preview grants no right to publish.
   The server recomputes membership at validation. Periods are half-open.
   Unknown bounds remain unknown. Competing versions block acceptance.
-  A superseding correction replaces its predecessor as a whole. Store adjacent
+  A replacement masks its ancestors only during its own applicable interval.
+  Earlier 0010 and 0011 reports retain their original selection evidence. Store adjacent
   periods as independent versions. For a subset use exact_coverage with the same
   day and send bounded=criteria. Upload batches are atomic. Persist the release
   ID and use explicit per-command keys for retries of multi-step workflows.
@@ -195,7 +204,43 @@ and temporary directory. Never use shared application roles as test logins.
   UTC and freeze the two mutable projections org_relation and joint_agreement.
   Current authorization and evidence checks still apply to historical reads.
 
-### Adding a domain
+### 0012 application contracts
+
+* Migrations 0001–0011 remain immutable. Use a dedicated test clone, verify
+  the environment marker, run the guarded upgrade twice and check a single
+  head. Keep the pre-upgrade backup and test a restore under the same roles.
+  Roll back by restoring to a separate marked cluster. Downgrade is unsupported.
+* New typed modules use `ext.install` under the owner and `extensions.Writer`
+  under ordinary application roles. An installed kind needs no new SQL API,
+  Academic changes or global view edits. The reviewed SQL adapter below
+  remains available for models outside the declarative vocabulary.
+* Use `intake.claim_run` and writers attached to that run. Receipt effects
+  come from actual row keys and digests, including explicitly verified reuse.
+  Unattached writes have no proven causal attachment. Adapter metrics are
+  reported separately. Use the same key for interrupted work, a new key and
+  traceable evidence for corrections. Never repurpose a completed attempt.
+* `operations_identity.split_writers` lists the native constructors. A
+  registered kind uses `materialize_split` with that kind's fields and proof.
+  Codes and matches use the subject's own channel. Old code records retain
+  their meaning and a recode creates a linked successor. Recode the latest
+  record again to extend the chain. For a typed name change, write a new
+  typed assertion. Reserve Academic designations for Academic entities.
+* Pass a release UUID as the sole target of the publication decision. Bind
+  it after planning and uploading. A unique human-readable release key still
+  resolves within one organization. Ambiguous targets cannot authorize
+  publication. Renew the decision when membership, coverage or owners change.
+  Re-run the entire transaction after serialization conflicts. Validate live
+  evidence and historical proof separately. A verified proof describes the
+  original selection, even after subsequent corrections.
+* A previously issued decision with no proof cannot authorize a new release.
+  Re-issue decisions for pending drafts. Never backfill approval or
+  transaction history. Old sealed releases and old nullable manifest
+  subjects stay untouched. The subject index only accelerates new inserts.
+* Check `tests/test_0513_*.py` and the full suite. The independent clean-clone
+  runner, migration and restore checks and the evidence matrix are in
+  `andromeda-db-research/db-v2/stage-05/05-01-academic-core/acceptance-03`.
+
+### Handwritten adapters from 0010 and 0011
 
 Use a trusted migration and typed, append-only tables with guarded writes.
 Extend pub.domain_revision via UNION ALL using the column order and types in
@@ -227,7 +272,7 @@ in the research repository under evolution-03/campus.
 * Identity splits reserve IDs. Materialize organization and non-joint program
   targets using core.materialize_split_organization or prg.materialize_split_program
   with the exact change and source IDs, new evidence and explicit typed data.
-  Other kinds require their own checked constructor before use.
+  With 0012 the remaining native and registered types also have checked constructors.
 * Inclusion uses the business interval and recorded cutoff of each affiliation.
   Unknown bounds may contribute a candidate without establishing active status.
   A signed agreement preserves its version's participant list. A newly added

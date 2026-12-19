@@ -1,0 +1,19 @@
+kind = "ext_room"
+channel = "facilities"
+version = 1
+
+[fields.name]
+type = "text"
+max_length = 120
+description = "Room name as observed in the source"
+
+[fields.organization]
+type = "reference"
+target = "organization"
+evidence = "row"
+description = "Existing organization that hosts the room"
+
+[fields.capacity]
+type = "integer"
+min = 1
+required = false

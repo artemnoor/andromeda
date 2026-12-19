@@ -1,0 +1,20 @@
+kind = "ext_instrument"
+channel = "equipment"
+version = 1
+
+[fields.name]
+type = "text"
+max_length = 240
+
+[fields.rooms]
+type = "references"
+target = "ext_room"
+description = "Ordered list of distinct rooms, principal location first"
+
+[fields.state]
+type = "enum"
+values = ["available", "reserved", "maintenance"]
+
+[fields.last_inspection]
+type = "date"
+required = false
