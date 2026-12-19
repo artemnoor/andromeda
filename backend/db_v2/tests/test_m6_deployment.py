@@ -88,7 +88,7 @@ def test_clean_deploy_reproducible_schema_and_repeat_migration(template_cluster)
                 versions = [r[0] for r in conn.execute(
                     "SELECT version_num FROM db2_meta.alembic_version_db2 ORDER BY version_num"
                 ).fetchall()]
-                assert versions == ["0012_extension"], versions
+                assert versions == ["0013_registry"], versions
                 # app roles have no direct table privileges; PUBLIC has no function execute
                 leaked = conn.execute(
                     """

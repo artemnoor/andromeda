@@ -4,12 +4,12 @@ This directory is the isolated DB 2.0 contour of the product. It does not modify
 the existing DB 1.0 schema, migrations, backend, frontend or running databases.
 It implements the first physical academic core slice (Stage 05.1) on PostgreSQL 16.12.
 
-## Stage 05.1.3 acceptance · 0012_extension
+## Stage 05.1.3 acceptance · 0013_registry
 
 [Start with the typed domain guide](EXTENSIONS.md) for a runnable equipment
 example, module boundaries, import retries, ownership, history, rules for
 upgrading a schema and publication of a new type. The current head is
-`0012_extension`. See [the upgrade checklist](#stage-0513--upgrade-checklist)
+`0013_registry`. See [the upgrade checklist](#stage-0513--upgrade-checklist)
 before applying it to an isolated database with existing rows.
 
 For existing CSV or TSV files, [draft a type from the headers and preview
@@ -170,11 +170,11 @@ external key, observation or JSONB payload raises quarantine_conflict.
 
 ## Stage 05.1.3 · upgrade checklist
 
-Apply through `0012_extension` with the guarded upgrade command above. Keep the
+Apply through `0013_registry` with the guarded upgrade command above. Keep the
 original clone, deployment timezone, DateStyle, a verified backup and the
 original writer settings for old releases. Test restoration separately. All
 new migrations are forward-only. Stop writers during upgrade. Check that the
-Alembic version is 0012_extension, rerun upgrade, then run `python -m pytest tests`
+Alembic version is 0013_registry, rerun upgrade, then run `python -m pytest tests`
 from this directory with PostgreSQL 16.12 binaries and a full Git history.
 Tests create disposable databases. Each concurrent suite needs its own cluster
 and temporary directory. Never use shared application roles as test logins.
@@ -207,9 +207,34 @@ and temporary directory. Never use shared application roles as test logins.
   UTC and freeze the two mutable projections org_relation and joint_agreement.
   Current authorization and evidence checks still apply to historical reads.
 
+### 0013 registry upgrade
+
+The migration replaces internal projections once, in the upgrade
+transaction. It checks that every existing typed revision has a physical
+row. On `missing_typed_payload`, keep the 0012 state and verify the source
+backup and the completeness of its restore. Re-run the upgrade only after
+the missing source data has been recovered. Preserve the load evidence.
+
+The catalog and native tables remain authoritative. New installs no longer
+rebuild a shared view and a point read takes a relation lock only on the
+target's payload table. Regular DDL still takes PostgreSQL locks, including
+the locks required for a foreign key. Test a new module with representative
+traffic before scheduling installation. The
+[registry tests](tests/test_0513_registry.py) cover an existing reader, a
+separate install, an incomplete load, a second upgrade and a version change.
+
+Receipt verification and the evidence proof use `pub._release_basis`.
+It joins the recorded release keys to the evidence sources before decoding
+typed fields. In a release of M typed entries, each pass needs M typed
+lookups, even when newer types or versions exist. Full academic snapshots
+evaluate entire histories for the subjects in scope. If references leave
+that set, recursive selection resolves them across the catalog. See the
+same [tests](tests/test_0513_registry.py) for per-transaction read counts
+and comparison with 0012 on dated joint programs.
+
 ### 0012 application contracts
 
-* Migrations 0001–0011 remain immutable. Use a dedicated test clone, verify
+* Migrations 0001–0012 remain immutable. Use a dedicated test clone, verify
   the environment marker, run the guarded upgrade twice and check a single
   head. Keep the pre-upgrade backup and test a restore under the same roles.
   Roll back by restoring to a separate marked cluster. Downgrade is unsupported.

@@ -44,7 +44,7 @@ these example identifiers in a disposable database and replays the batch.
 
 * `check` and `compile` take a list of files or schema directories. They
   report or resolve prerequisites in dependency order. Use `--complete` to
-  require all versions from a fresh 0012 installation. A partial package may
+  require all versions from a fresh installation with the registry. A partial package may
   require already installed contracts. Directory discovery is nonrecursive.
 * `schema` emits JSON Schema for forms. Cross-field, reference and server
   checks remain necessary. `x-after`, `x-target`, `x-evidence` and decimal
@@ -362,6 +362,15 @@ The convenience call above starts a new publication workflow each time.
   `ext.payload` and `pub.domain_catalog` are projections. The latter also
   includes the existing manually coded adapter. Its structural fields
   require explicit classification for new approvals.
+* On 0013, the physical table for a revision comes from its own kind
+  and schema version. Installing another type keeps the common views
+  intact. Reads and verification still evaluate the typed row. For
+  owner-side analytics over an entire version of one contract, use
+  `contract.table(metadata)` to map that native relation. Scanning
+  every row of `ext.payload` performs a typed lookup per version.
+  Proof and receipt checks select release keys before evaluating fields.
+  Adding schemas does not expand the historical set of payloads to inspect.
+  Application readers continue to use their authorized APIs.
 * Use half-open [start, end) business periods. A missing bound is unknown
   unless the matching `valid_from_open` or `valid_to_open` is true.
   In direct Python writes, `period=BusinessPeriod(start, end)` represents
