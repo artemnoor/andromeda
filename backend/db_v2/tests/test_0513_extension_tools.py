@@ -20,7 +20,7 @@ from andromeda_db2.extensions import (
     prepare,
 )
 from andromeda_db2.extensions.__main__ import main
-from andromeda_db2.extensions.contract import parse_json
+from andromeda_db2.extensions.codec import parse_json
 
 PACKAGE = Path(__file__).parents[1]
 EXAMPLES = PACKAGE / "examples" / "typed"
@@ -113,7 +113,7 @@ def test_contract_order_and_evolution():
     with pytest.raises(ContractError, match="reserved"):
         Contract(old)
     with pytest.raises(ContractError, match="finite"):
-        parse_json('{"price":NaN}', data=True)
+        parse_json('{"price":NaN}')
 
 
 def test_offline_check_does_not_confuse_boolean_number_date_or_unknown():
@@ -136,7 +136,6 @@ def test_offline_check_does_not_confuse_boolean_number_date_or_unknown():
     input_row = parse_json(
         '{"count":5,"price":0.123456789012345678,"day":"2024-02-29",'
         '"expiry":"2025-01-01T04:00:00+04:00","text":"ид","codes":["А"],"visible":false}',
-        data=True,
     )
     assert contract.validate(input_row)["price"] == "0.123456789012345678"
     assert contract.json_schema()["properties"]["price"]["oneOf"][0]["maximum"] == 10
@@ -222,3 +221,50 @@ def test_platform_extensions_do_not_import_academic_writers_or_fixtures():
     for name in ("0012_contract.sql", "0012_writer.sql", "0012_facts.sql"):
         sql = (package / "sql" / name).read_text(encoding="utf8")
         assert "prg." not in sql and "cls." not in sql and "bmstu" not in sql.lower()
+
+
+def test_checked_business_period_and_decimal_encoding():
+    from datetime import date
+
+    from andromeda_db2.extensions import BusinessPeriod, render_json
+
+    assert BusinessPeriod.forever().parameters() == (None, None, True, True)
+    assert BusinessPeriod().parameters() == (None, None, False, False)
+    with pytest.raises(ContractError, match="nonempty"):
+        BusinessPeriod(date(2026, 1, 1), date(2026, 1, 1))
+    with pytest.raises(ContractError, match="dated boundary"):
+        BusinessPeriod(date(2026, 1, 1), start_open=True)
+    with pytest.raises(ContractError, match="numeric"):
+        render_json(Decimal("1e1000000000"))
+    with pytest.raises(ContractError, match="numeric"):
+        render_json(Decimal("1e-16384"))
+    exact = Decimal("1.00000000000000001")
+    spec = {
+        "amount": exact,
+        "description": 'A "quoted" line\nα',
+        "empty": [],
+        "nested": [True, {"min": exact}],
+    }
+    assert parse_json(render_json(spec)) == spec
+
+
+def test_field_type_vocabulary_has_metadata_and_inverse():
+    from andromeda_db2.extensions.fields import TYPES
+
+    for name, descriptor in TYPES.items():
+        field = {"type": name}
+        if "values" in descriptor.options:
+            field["values"] = ["x"]
+        if "target" in descriptor.options:
+            field["target"] = "organization"
+        c = Contract(
+            {
+                "kind": "ext_vocab",
+                "version": 1,
+                "channel": "demo",
+                "fields": {"sample": field},
+            }
+        )
+        assert c.json_schema()["properties"]["sample"]["x-evidence"] == "fact"
+        assert descriptor.column() is not None
+        assert parse_json(c.sql().split("$domain$")[1]) == c.spec()

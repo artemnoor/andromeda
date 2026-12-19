@@ -135,9 +135,7 @@ class Bundle:
             for number, line in enumerate((v for v in src if v.strip()), 1):
                 try:
                     items.append(
-                        self._item(
-                            parse_json(line, data=True), observation_id, decision_id
-                        )
+                        self._item(parse_json(line), observation_id, decision_id)
                     )
                 except (ValueError, TypeError) as exc:
                     errors.append(f"row {number} {exc}")

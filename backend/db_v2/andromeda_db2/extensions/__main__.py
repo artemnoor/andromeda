@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from .bundle import Bundle
+from .codec import render_json
 from .contract import Contract, ContractError, builtin_kinds, parse_json
 
 
@@ -27,7 +28,7 @@ def _records(path: Path, contract: Contract) -> int:
                 continue
             checked += 1
             try:
-                errors = contract.errors(parse_json(line, data=True))
+                errors = contract.errors(parse_json(line))
             except ValueError as exc:
                 errors = [str(exc)]
             if errors:
@@ -104,7 +105,7 @@ def main(argv=None):
             _output(args.output, text)
         elif args.action == "schema":
             data = Contract.load(args.path).json_schema()
-            _output(args.output, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+            _output(args.output, render_json(data) + "\n")
         elif args.action == "validate":
             return _records(args.records, Contract.load(args.path))
         else:

@@ -88,7 +88,12 @@ opaque value that carries no such dependency.
 | `uuid` | uuid | Canonical hyphenated UUID or Python UUID. |
 | `reference`, `references` | uuid, uuid[] | One subject or a nonempty ordered array of distinct subjects of `target`. |
 
-Use `min` and `max` for inclusive numeric bounds. `after` requires a
+Use `min` and `max` for inclusive numeric bounds. JSON and TOML decimal
+constraints retain their exact digits. Supply Python `Decimal` for fractional
+constraints. `render_json(contract.json_schema())` preserves their precision
+when exporting a schema. Decimal inputs must fit the
+[PostgreSQL 16 numeric limits](https://www.postgresql.org/docs/16/datatype-numeric.html).
+`after` requires a
 strictly greater value of the same numeric, date or instant type. If the
 dependent field is present its prerequisite must also be present. The
 compiler, writer and generated database constraint check the ordering.
@@ -145,6 +150,17 @@ the same evidence really covers those rows. The SDK also accepts
 `Item` and `Ref` objects programmatically. `partners` is a list of
 additional owner UUIDs. Use an explicit `entity_id` to extend an existing
 subject. A correction also supplies its immediate `supersedes_version_id`.
+
+The batch compares the entire local declaration once per kind and version
+with the registry in the first transaction. A different evidence rule,
+channel or field constraint rolls back that phase. A second declaration
+for the same key within one input fails preflight. Load the reviewed
+declaration by calling
+`Contract.from_installed(editor, editor_token, org, "ext_room", 1)`.
+Omit the last argument to discover the current version. If you call
+`put_revision` directly, pass `expected_spec=contract.spec()` to check a
+local declaration. With just the name and version the server enforces
+the registered rules.
 
 For an audited import use the same prepared rows and two attached writers.
 The source adapter supplies the verified artifact set and input digest.
@@ -213,10 +229,16 @@ The convenience call above starts a new publication workflow each time.
   require explicit classification for new approvals.
 * Use half-open [start, end) business periods. A missing bound is unknown
   unless the matching `valid_from_open` or `valid_to_open` is true.
+  In direct Python writes, `period=BusinessPeriod(start, end)` represents
+  a finite interval. `BusinessPeriod.forever()` opens both bounds.
   Separate roots partition time. A partial correction displaces ancestors
   only within its interval. Sibling corrections must be disjoint.
-  Availability of a row at its recorded instant cannot establish commit
-  order. The validation statement captures the actual selection and evidence.
+  A recorded timestamp cannot establish commit order. A long-running
+  transaction may commit later. Under [PostgreSQL snapshot isolation](https://www.postgresql.org/docs/16/transaction-iso.html)
+  a previously acquired snapshot stays fixed. Mutations of the same
+  release or identity graph therefore conflict through a physical row.
+  [System columns](https://www.postgresql.org/docs/16/ddl-system-columns.html)
+  are used only to avoid redundant writes within a transaction. The validation statement captures the actual selection and evidence.
   Historical `basis-v1` proofs keep their rules. New `basis-v2` proofs
   include typed fields. Verify both snapshot and current validity.
 * A full release takes all applicable roots for one organization and

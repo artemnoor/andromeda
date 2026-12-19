@@ -628,6 +628,18 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION idn._require_split_target(text,uuid,text,uuid,uuid,uuid) FROM PUBLIC;
 
+-- The UUID suffixes are part of the existing replay contract. A split
+-- chooses the entity explicitly while keeping the ordinary version scheme.
+CREATE FUNCTION idn._initial_pair(p_scope text,p_key text,reserved uuid)
+RETURNS TABLE(entity_id uuid,version_id uuid)
+LANGUAGE sql VOLATILE SET search_path=pg_catalog,pg_temp AS $$
+    SELECT coalesce(reserved,CASE WHEN p_key IS NOT NULL
+             THEN prv.deterministic_uuid(p_scope,p_key||':entity') ELSE gen_random_uuid() END),
+           CASE WHEN p_key IS NOT NULL
+             THEN prv.deterministic_uuid(p_scope,p_key||':version') ELSE gen_random_uuid() END
+$$;
+REVOKE ALL ON FUNCTION idn._initial_pair FROM PUBLIC;
+
 -- The two public paths share a single typed implementation for each
 -- domain. Only the split entry point can supply a reserved identity. It
 -- validates provenance of the reservation before any cache access, then
@@ -668,13 +680,8 @@ BEGIN
         v_stored := ing.idempotent_lookup(v_scope, p_idempotency_key, v_digest);
         IF v_stored IS NOT NULL THEN RETURN v_stored; END IF;
     END IF;
-    v_entity := CASE WHEN p_reserved_id IS NOT NULL THEN p_reserved_id
-        WHEN p_idempotency_key IS NOT NULL
-        THEN prv.deterministic_uuid(v_scope, p_idempotency_key || ':entity')
-        ELSE gen_random_uuid() END;
-    v_version := CASE WHEN p_idempotency_key IS NOT NULL
-        THEN prv.deterministic_uuid(v_scope, p_idempotency_key || ':version')
-        ELSE gen_random_uuid() END;
+    SELECT entity_id,version_id INTO v_entity,v_version
+      FROM idn._initial_pair(v_scope,p_idempotency_key,p_reserved_id);
     INSERT INTO core.external_organization(id, organization_id) VALUES (v_entity, p_organization_id);
     IF p_reserved_id IS NULL THEN
         INSERT INTO idn.identity(entity_kind, entity_id, status) VALUES ('external_organization', v_entity, 'active');
@@ -774,13 +781,8 @@ BEGIN
         v_stored := ing.idempotent_lookup(v_scope, p_idempotency_key, v_digest);
         IF v_stored IS NOT NULL THEN RETURN v_stored; END IF;
     END IF;
-    v_entity := CASE WHEN p_reserved_id IS NOT NULL THEN p_reserved_id
-        WHEN p_idempotency_key IS NOT NULL
-        THEN prv.deterministic_uuid(v_scope, p_idempotency_key || ':entity')
-        ELSE gen_random_uuid() END;
-    v_version := CASE WHEN p_idempotency_key IS NOT NULL
-        THEN prv.deterministic_uuid(v_scope, p_idempotency_key || ':version')
-        ELSE gen_random_uuid() END;
+    SELECT entity_id,version_id INTO v_entity,v_version
+      FROM idn._initial_pair(v_scope,p_idempotency_key,p_reserved_id);
     INSERT INTO core.org_unit(id, organization_id) VALUES (v_entity, p_organization_id);
     IF p_reserved_id IS NULL THEN
         INSERT INTO idn.identity(entity_kind, entity_id, status) VALUES ('org_unit', v_entity, 'active');
@@ -879,13 +881,8 @@ BEGIN
         v_stored := ing.idempotent_lookup(v_scope, p_idempotency_key, v_digest);
         IF v_stored IS NOT NULL THEN RETURN v_stored; END IF;
     END IF;
-    v_entity := CASE WHEN p_reserved_id IS NOT NULL THEN p_reserved_id
-        WHEN p_idempotency_key IS NOT NULL
-        THEN prv.deterministic_uuid(v_scope, p_idempotency_key || ':entity')
-        ELSE gen_random_uuid() END;
-    v_version := CASE WHEN p_idempotency_key IS NOT NULL
-        THEN prv.deterministic_uuid(v_scope, p_idempotency_key || ':version')
-        ELSE gen_random_uuid() END;
+    SELECT entity_id,version_id INTO v_entity,v_version
+      FROM idn._initial_pair(v_scope,p_idempotency_key,p_reserved_id);
     INSERT INTO core.campus(id) VALUES (v_entity);
     IF p_reserved_id IS NULL THEN
         INSERT INTO idn.identity(entity_kind, entity_id, status) VALUES ('campus', v_entity, 'active');
@@ -990,11 +987,8 @@ BEGIN
         v_stored := ing.idempotent_lookup(v_scope, p_idempotency_key, v_digest);
         IF v_stored IS NOT NULL THEN RETURN v_stored; END IF;
     END IF;
-    v_entity := CASE WHEN p_reserved_id IS NOT NULL THEN p_reserved_id
-        WHEN p_idempotency_key IS NOT NULL
-        THEN prv.deterministic_uuid(v_scope, p_idempotency_key || ':entity') ELSE gen_random_uuid() END;
-    v_version := CASE WHEN p_idempotency_key IS NOT NULL
-        THEN prv.deterministic_uuid(v_scope, p_idempotency_key || ':version') ELSE gen_random_uuid() END;
+    SELECT entity_id,version_id INTO v_entity,v_version
+      FROM idn._initial_pair(v_scope,p_idempotency_key,p_reserved_id);
     INSERT INTO core.joint_agreement(id, organization_id, program_id)
     VALUES (v_entity, p_organization_id, p_program_id);
     IF p_reserved_id IS NULL THEN
@@ -1303,11 +1297,8 @@ BEGIN
         v_stored := ing.idempotent_lookup(v_scope, p_idempotency_key, v_digest);
         IF v_stored IS NOT NULL THEN RETURN v_stored; END IF;
     END IF;
-    v_entity := CASE WHEN p_reserved_id IS NOT NULL THEN p_reserved_id
-        WHEN p_idempotency_key IS NOT NULL
-        THEN prv.deterministic_uuid(v_scope, p_idempotency_key || ':entity') ELSE gen_random_uuid() END;
-    v_version := CASE WHEN p_idempotency_key IS NOT NULL
-        THEN prv.deterministic_uuid(v_scope, p_idempotency_key || ':version') ELSE gen_random_uuid() END;
+    SELECT entity_id,version_id INTO v_entity,v_version
+      FROM idn._initial_pair(v_scope,p_idempotency_key,p_reserved_id);
     INSERT INTO prg.direction(id, organization_id) VALUES (v_entity, p_organization_id);
     IF p_reserved_id IS NULL THEN
         INSERT INTO idn.identity(entity_kind, entity_id, status) VALUES ('direction', v_entity, 'active');
@@ -1419,11 +1410,8 @@ BEGIN
         v_stored := ing.idempotent_lookup(v_scope, p_idempotency_key, v_digest);
         IF v_stored IS NOT NULL THEN RETURN v_stored; END IF;
     END IF;
-    v_entity := CASE WHEN p_reserved_id IS NOT NULL THEN p_reserved_id
-        WHEN p_idempotency_key IS NOT NULL
-        THEN prv.deterministic_uuid(v_scope, p_idempotency_key || ':entity') ELSE gen_random_uuid() END;
-    v_version := CASE WHEN p_idempotency_key IS NOT NULL
-        THEN prv.deterministic_uuid(v_scope, p_idempotency_key || ':version') ELSE gen_random_uuid() END;
+    SELECT entity_id,version_id INTO v_entity,v_version
+      FROM idn._initial_pair(v_scope,p_idempotency_key,p_reserved_id);
     INSERT INTO prg.education_standard(id, standard_code, version_label, organization_id)
     VALUES (v_entity, p_standard_code, p_version_label, p_organization_id);
     IF p_reserved_id IS NULL THEN
@@ -1532,11 +1520,8 @@ BEGIN
         v_stored := ing.idempotent_lookup(v_scope, p_idempotency_key, v_digest);
         IF v_stored IS NOT NULL THEN RETURN v_stored; END IF;
     END IF;
-    v_entity := CASE WHEN p_reserved_id IS NOT NULL THEN p_reserved_id
-        WHEN p_idempotency_key IS NOT NULL
-        THEN prv.deterministic_uuid(v_scope, p_idempotency_key || ':entity') ELSE gen_random_uuid() END;
-    v_version := CASE WHEN p_idempotency_key IS NOT NULL
-        THEN prv.deterministic_uuid(v_scope, p_idempotency_key || ':version') ELSE gen_random_uuid() END;
+    SELECT entity_id,version_id INTO v_entity,v_version
+      FROM idn._initial_pair(v_scope,p_idempotency_key,p_reserved_id);
     INSERT INTO prg.profile(id, program_id) VALUES (v_entity, p_program_id);
     IF p_reserved_id IS NULL THEN
         INSERT INTO idn.identity(entity_kind, entity_id, status) VALUES ('profile', v_entity, 'active');
@@ -1682,11 +1667,8 @@ BEGIN
         v_stored := ing.idempotent_lookup(v_scope, p_idempotency_key, v_digest);
         IF v_stored IS NOT NULL THEN RETURN v_stored; END IF;
     END IF;
-    v_entity := CASE WHEN p_reserved_id IS NOT NULL THEN p_reserved_id
-        WHEN p_idempotency_key IS NOT NULL
-        THEN prv.deterministic_uuid(v_scope, p_idempotency_key || ':entity') ELSE gen_random_uuid() END;
-    v_version := CASE WHEN p_idempotency_key IS NOT NULL
-        THEN prv.deterministic_uuid(v_scope, p_idempotency_key || ':version') ELSE gen_random_uuid() END;
+    SELECT entity_id,version_id INTO v_entity,v_version
+      FROM idn._initial_pair(v_scope,p_idempotency_key,p_reserved_id);
     INSERT INTO prg.implementation(id, program_id) VALUES (v_entity, p_program_id);
     IF p_reserved_id IS NULL THEN
         INSERT INTO idn.identity(entity_kind, entity_id, status) VALUES ('implementation', v_entity, 'active');

@@ -253,3 +253,86 @@ def test_failed_second_phase_preserves_exact_versions_and_resume(db):
         assert _publish(e, reviewer, org, ASSET, "resume", date(2026, 1, 1))[
             "entry_counts"
         ] == {ASSET.kind: 2}
+
+
+def test_decimal_bounds_survive_json_toml_and_installed_descriptor(db, tmp_path):
+    from andromeda_db2.extensions import describe
+    from andromeda_db2.extensions.__main__ import main
+    from andromeda_db2.extensions.codec import parse_json
+
+    org = make_org(db, "precision")
+    lower = Decimal("1.00000000000000001")
+    spec = {
+        "kind": "ext_exact_price",
+        "channel": "pricing",
+        "version": 1,
+        "fields": {"amount": {"type": "decimal", "min": lower}},
+    }
+    file = tmp_path / "exact.json"
+    file.write_text(
+        '{"kind":"ext_exact_price","channel":"pricing","version":1,"fields":{"amount":{"type":"decimal","min":1.00000000000000001}}}',
+        encoding="utf-8",
+    )
+    toml = tmp_path / "exact.toml"
+    toml.write_text(
+        'kind = "ext_exact_price"\nchannel = "pricing"\nversion = 1\n[fields.amount]\ntype = "decimal"\nmin = 1.00000000000000001\n',
+        encoding="utf-8",
+    )
+    contract = Contract.load(file)
+    assert contract.errors({"amount": "1"})
+    assert Contract.load(toml).spec() == contract.spec() == spec
+    assert Contract(spec).sql() == contract.sql()
+    target = tmp_path / "schema.json"
+    assert main(["schema", str(file), "-o", str(target)]) == 0
+    schema = parse_json(target.read_text(encoding="utf-8"))
+    assert schema["properties"]["amount"]["oneOf"][0]["minimum"] == lower
+    _install(db, contract)
+    with db.connect("editor", autocommit=True) as e:
+        oid = org["org_id"]
+        token = org["roles"]["editor"]["token"]
+        installed = describe(e, token, oid, contract.kind)
+        assert installed["fields"] == spec["fields"]
+
+        def write(amount):
+            return put_revision(
+                e,
+                token,
+                oid,
+                contract.kind,
+                {"amount": amount},
+                schema_version=1,
+                observation_id=org["prov"]["observation_id"],
+                decision_id=org["prov"]["decision_id"],
+                key="first",
+            )
+
+        with pytest.raises(psycopg.errors.CheckViolation, match="out_of_range"):
+            write(1)
+        assert write(lower)["schema_digest"] == installed["schema_digest"]
+
+
+def test_writer_rejects_mismatched_declaration_before_persisting(db):
+    from test_0513_extensions import ASSET
+
+    spec = ASSET.spec()
+    spec["fields"]["name"]["evidence"] = "row"
+    installed = Contract(spec)
+    _install(db, installed)
+    org = make_org(db, "wrong-evidence")
+    et, it, _, _ = _roles(org)
+    wrong = _forever(org, ASSET, "asset", {"name": "item"})
+    correct = _forever(org, installed, "asset-2", {"name": "item"})
+    with (
+        db.connect("editor", autocommit=True) as e,
+        db.connect("importer", autocommit=True) as i,
+    ):
+        writer = Writer(org["org_id"], e, et, i, it)
+        with pytest.raises(psycopg.errors.CheckViolation, match="contract_mismatch"):
+            writer.write([wrong])
+        with pytest.raises(ContractError, match="conflicting declarations"):
+            writer.write([correct, wrong])
+        with db.admin() as c:
+            assert c.execute("SELECT count(*) FROM ext.revision").fetchone() == (0,)
+        found = Contract.from_installed(e, et, org["org_id"], ASSET.kind, 1)
+        assert found.spec() == installed.spec()
+        assert writer.write([correct])["asset-2"]["receipts"] == {}

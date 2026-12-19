@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date
 from uuid import UUID
 
 from psycopg.pq import TransactionStatus
@@ -14,6 +14,7 @@ from andromeda_db2.intake import RunWriter
 
 from .client import accept_fields, put_revision, record_fields
 from .contract import Contract, ContractError
+from .period import BusinessPeriod
 
 
 @dataclass(frozen=True)
@@ -91,22 +92,13 @@ def _check_envelope(item):
         raise
     except ValueError as exc:
         raise ContractError("invalid UUID in item metadata") from exc
-    for bound, opened in (
-        (item.valid_from, item.valid_from_open),
-        (item.valid_to, item.valid_to_open),
-    ):
-        if type(opened) is not bool or (
-            bound is not None
-            and (opened or isinstance(bound, datetime) or not isinstance(bound, date))
-        ):
-            raise ContractError("a dated boundary cannot also be open")
-    if item.valid_from and item.valid_to and item.valid_from >= item.valid_to:
-        raise ContractError("expected a nonempty half-open period")
+    BusinessPeriod.from_item(item)
 
 
 def prepare(items: Iterable[Item]) -> list[Item]:
     """Collect local shape errors before the first database write."""
     index, errors, positions = {}, [], {}
+    declarations = {}
     for number, item in enumerate(items, 1):
         try:
             _check_envelope(item)
@@ -114,6 +106,10 @@ def prepare(items: Iterable[Item]) -> list[Item]:
                 raise ContractError(
                     f"duplicate key, first seen at row {positions[item.key]}"
                 )
+            contract_key = item.contract.kind, item.contract.version
+            first = declarations.setdefault(contract_key, item.contract)
+            if first is not item.contract and first.spec() != item.contract.spec():
+                raise ContractError(f"conflicting declarations for {contract_key}")
             positions[item.key] = number
             index[item.key] = item
         except ContractError as exc:
@@ -195,11 +191,15 @@ class Writer:
 
         index = {x.key: x for x in ordered}
         result, ids, fields = {}, {}, {}
+        # Registry rows are immutable. Bind the declaration once per
+        # (kind, version) within this transaction, not once per input row.
+        checked = set()
         phase = "revision"
         try:
             with _phase(self.editor) as conn:
                 for item in ordered:
                     fields[item.key], _ = _resolve(item, index, ids)
+                    contract_key = item.contract.kind, item.contract.version
                     row = put_revision(
                         conn,
                         self.editor_token,
@@ -212,12 +212,13 @@ class Writer:
                         key=item.key,
                         entity_id=item.entity_id,
                         supersedes_version_id=item.supersedes_version_id,
-                        valid_from=item.valid_from,
-                        valid_to=item.valid_to,
-                        valid_from_open=item.valid_from_open,
-                        valid_to_open=item.valid_to_open,
+                        period=BusinessPeriod.from_item(item),
                         partners=item.partners,
+                        expected_spec=None
+                        if contract_key in checked
+                        else item.contract.spec(),
                     )
+                    checked.add(contract_key)
                     ids[item.key], result[item.key] = row["entity_id"], row
             phase = "observation"
             with _phase(self.importer) as conn:

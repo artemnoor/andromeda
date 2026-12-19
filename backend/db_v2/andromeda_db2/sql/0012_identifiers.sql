@@ -166,6 +166,8 @@ BEGIN
         END IF;
     END LOOP;
     IF v_exact_id IS NOT NULL THEN
+        -- A natural duplicate is a verified reuse even without a command key.
+        PERFORM ing._reuse_returned('idn.external_identifier',jsonb_build_object('id',v_exact_id));
         v_result := jsonb_build_object('id', v_exact_id, 'outcome', 'idempotent_duplicate');
         IF p_idempotency_key IS NOT NULL THEN
             PERFORM ing.idempotent_finish(v_scope, p_idempotency_key, v_result);

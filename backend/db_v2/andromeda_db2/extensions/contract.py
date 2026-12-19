@@ -3,22 +3,21 @@
 from __future__ import annotations
 
 import json
-import math
 import re
 import tomllib
 from collections.abc import Mapping
 from copy import deepcopy
-from datetime import date, datetime
 from decimal import Decimal
 from difflib import get_close_matches
 from functools import cache
 from importlib.resources import files
 from pathlib import Path
-from uuid import UUID
 
 from psycopg.types.json import Jsonb
 
-from .client import wire
+from .client import describe, wire
+from .codec import ContractError, decimal_text, parse_json, render_json
+from .fields import TYPES, int64, nonempty
 
 CHANNELS = {
     "academic",
@@ -45,58 +44,6 @@ RESERVED = {
     "cmax",
     "ctid",
 }
-TYPES = {
-    "text",
-    "enum",
-    "integer",
-    "decimal",
-    "boolean",
-    "date",
-    "instant",
-    "uuid",
-    "reference",
-    "references",
-    "texts",
-}
-_INSTANT = re.compile(
-    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]"
-    r"(?:\.[0-9]{1,6})?(?:Z|[+-](?:0[0-9]|1[0-5]):[0-5][0-9])"
-)
-_DECIMAL = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?")
-
-
-class ContractError(ValueError):
-    """Invalid specification or record. Messages contain field paths, never record values."""
-
-
-def _pairs(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ContractError(f"duplicate key {key!r}")
-        result[key] = value
-    return result
-
-
-def _invalid_constant(_):
-    raise ContractError("JSON numbers must be finite")
-
-
-def parse_json(source: str, *, data: bool = False):
-    return json.loads(
-        source,
-        object_pairs_hook=_pairs,
-        parse_constant=_invalid_constant,
-        parse_float=Decimal if data else float,
-    )
-
-
-def _string(value) -> bool:
-    return isinstance(value, str) and bool(value.strip()) and "\x00" not in value
-
-
-def _number(value) -> bool:
-    return type(value) is int or (type(value) is float and math.isfinite(value))
 
 
 def _unknown(names, expected, path):
@@ -135,10 +82,11 @@ def _field(name, field):
         raise ContractError(f"{path}.description must be a string")
     if field.get("evidence", "fact") not in ("fact", "row"):
         raise ContractError(f"{path}.evidence must be fact or row")
-    if t in ("date", "instant", "integer", "decimal"):
+    descriptor = TYPES[t]
+    allowed.update(descriptor.options)
+    if descriptor.order is not None:
         allowed.add("after")
-    if t in ("reference", "references"):
-        allowed.add("target")
+    if "target" in descriptor.options:
         target = field.get("target")
         if not isinstance(target, str) or not re.fullmatch(
             "[a-z][a-z0-9_]{0,47}", target
@@ -155,31 +103,32 @@ def _field(name, field):
                 else " New kinds must start with ext_."
             )
             raise ContractError(f"{path}.target unknown kind {target}.{hint}")
-    if t == "enum":
-        allowed.add("values")
+    if "values" in descriptor.options:
         choices = field.get("values")
         if (
             not isinstance(choices, list)
             or not choices
-            or not all(_string(x) for x in choices)
+            or not all(nonempty(x) for x in choices)
         ):
             raise ContractError(f"{path}.values requires a nonempty string list")
         if len(set(choices)) != len(choices):
             raise ContractError(f"{path}.values contains duplicates")
-    if t in ("integer", "decimal"):
-        allowed.update(("min", "max"))
-        if any(not _number(field[k]) for k in ("min", "max") if k in field):
-            raise ContractError(f"{path} requires finite numeric bounds")
-        if t == "integer" and any(
-            type(field[k]) is not int or not -(2**63) <= field[k] < 2**63
-            for k in ("min", "max")
-            if k in field
-        ):
-            raise ContractError(f"{path} requires int64 bounds")
+    if "min" in descriptor.options:
+        for option in ("min", "max"):
+            if option not in field:
+                continue
+            value = field[option]
+            if t == "integer" and not int64(value):
+                raise ContractError(f"{path} requires int64 bounds")
+            if isinstance(value, Decimal):
+                decimal_text(value)
+            elif type(value) is not int:
+                raise ContractError(
+                    f"{path} requires finite numeric bounds, use Decimal for fractions"
+                )
         if "min" in field and "max" in field and field["min"] > field["max"]:
             raise ContractError(f"{path}.min exceeds max")
-    if t in ("text", "texts"):
-        allowed.add("max_length")
+    if "max_length" in descriptor.options:
         length = field.get("max_length", 1)
         if type(length) is not int or not 1 <= length < 10**9:
             raise ContractError(
@@ -188,55 +137,6 @@ def _field(name, field):
     problems = list(_unknown(field, allowed, path))
     if problems:
         raise ContractError(", ".join(problems))
-
-
-def _uuid(raw) -> bool:
-    return _string(raw) and str(UUID(raw)) == raw.lower()
-
-
-def _valid(raw, rule) -> bool:
-    t = rule["type"]
-    if t in ("integer", "decimal"):
-        if t == "integer":
-            if not (type(raw) is int and -(2**63) <= raw < 2**63):
-                return False
-        elif not (
-            (type(raw) is int or isinstance(raw, str)) and _DECIMAL.fullmatch(str(raw))
-        ):
-            return False
-        x = Decimal(raw)
-        return ("min" not in rule or x >= Decimal(str(rule["min"]))) and (
-            "max" not in rule or x <= Decimal(str(rule["max"]))
-        )
-    if t == "boolean":
-        return type(raw) is bool
-    if t == "references":
-        return (
-            isinstance(raw, list)
-            and bool(raw)
-            and all(_uuid(x) for x in raw)
-            and len({x.lower() for x in raw}) == len(raw)
-        )
-    if t == "texts":
-        return (
-            isinstance(raw, list)
-            and bool(raw)
-            and all(_valid(x, dict(rule, type="text")) for x in raw)
-        )
-    if not _string(raw):
-        return False
-    if t in ("reference", "uuid"):
-        return _uuid(raw)
-    if t == "instant":
-        return bool(
-            _INSTANT.fullmatch(raw)
-            and datetime.fromisoformat(raw).utcoffset() is not None
-        )
-    if t == "date":
-        return date.fromisoformat(raw).isoformat() == raw
-    if t == "enum":
-        return raw in rule["values"]
-    return t == "text" and len(raw) <= rule.get("max_length", len(raw))
 
 
 class Contract:
@@ -294,10 +194,19 @@ class Contract:
         path = Path(path)
         source = path.read_text(encoding="utf-8-sig")
         return cls(
-            tomllib.loads(source)
+            tomllib.loads(source, parse_float=Decimal)
             if path.suffix.lower() == ".toml"
             else parse_json(source)
         )
+
+    @classmethod
+    def from_installed(
+        cls, conn, token: str, organization_id, kind: str, version: int | None = None
+    ) -> Contract:
+        """Load a reviewed declaration from the authorized registry, including exact bounds."""
+        spec = describe(conn, token, organization_id, kind, version)
+        del spec["schema_digest"]
+        return cls(spec)
 
     @property
     def kind(self) -> str:
@@ -325,34 +234,15 @@ class Contract:
                 if rule.get("required", True):
                     problems.append(f"record.{key} is required")
                 continue
+            descriptor = TYPES[rule["type"]]
             try:
-                source = record[key]
-                valid = not (
-                    (isinstance(source, Decimal) and rule["type"] != "decimal")
-                    or (
-                        isinstance(source, date)
-                        and rule["type"] not in ("date", "instant")
-                    )
-                    or (
-                        isinstance(source, UUID)
-                        and rule["type"] not in ("uuid", "reference")
-                    )
-                    or (
-                        rule["type"] == "texts"
-                        and isinstance(source, (list, tuple))
-                        and not all(isinstance(s, str) for s in source)
-                    )
-                ) and _valid(wire(source), rule)
-            except (TypeError, ValueError, OverflowError):
+                valid = descriptor.valid(record[key], rule)
+            except (TypeError, ValueError, OverflowError, ArithmeticError):
                 valid = False
             if not valid:
-                detail = ""
-                if rule["type"] == "enum":
-                    detail = f" from {rule['values']!r}"
-                if rule["type"] == "decimal":
-                    detail = " as Decimal, integer or exact decimal string"
-                if rule["type"] == "instant":
-                    detail = " with UTC offset"
+                detail = (
+                    f" from {rule['values']!r}" if "values" in rule else descriptor.hint
+                )
                 problems.append(f"record.{key} expects {rule['type']}{detail}")
         for name, rule in fields.items():
             if name not in record or "after" not in rule:
@@ -361,12 +251,7 @@ class Contract:
             if anchor not in record:
                 problems.append(f"record.{name} requires record.{anchor}")
                 continue
-            convert = {
-                "date": date.fromisoformat,
-                "instant": datetime.fromisoformat,
-                "integer": int,
-                "decimal": Decimal,
-            }[rule["type"]]
+            convert = TYPES[rule["type"]].order
             try:
                 if convert(wire(record[name])) <= convert(wire(record[anchor])):
                     problems.append(f"record.{name} must be after record.{anchor}")
@@ -383,14 +268,12 @@ class Contract:
     def install(self, owner_connection) -> str:
         """For a trusted migration. Never changes roles or commits the caller's transaction."""
         return owner_connection.execute(
-            "SELECT ext.install(%s)", (Jsonb(self._spec),)
+            "SELECT ext.install(%s)", (Jsonb(self._spec, dumps=render_json),)
         ).fetchone()[0]
 
     def sql(self) -> str:
         """Render deterministic SQL independent of client string escaping and search path."""
-        body = json.dumps(
-            self._spec, sort_keys=True, indent=2, ensure_ascii=False, allow_nan=False
-        )
+        body = render_json(self._spec)
         tag = "domain"
         while f"${tag}$" in body:
             tag += "_"
@@ -427,47 +310,7 @@ class Contract:
             t = field["type"]
             if field.get("required", True):
                 required.append(name)
-            item = {"type": "string", "minLength": 1, "pattern": r"\S"}
-            if "max_length" in field:
-                item["maxLength"] = field["max_length"]
-            if t == "enum":
-                item = {"type": "string", "enum": field["values"].copy()}
-            elif t == "integer":
-                item = {
-                    "type": "integer",
-                    "minimum": max(field.get("min", -(2**63)), -(2**63)),
-                    "maximum": min(field.get("max", 2**63 - 1), 2**63 - 1),
-                }
-            elif t == "decimal":
-                item = {
-                    "oneOf": [
-                        {"type": "number"},
-                        {"type": "string", "pattern": "^" + _DECIMAL.pattern + "$"},
-                    ]
-                }
-                for key in ("min", "max"):
-                    if key in field:
-                        item["oneOf"][0][key + "imum"] = field[key]
-                        item["x-" + key] = field[key]
-            elif t in ("uuid", "reference", "references"):
-                item = {"type": "string", "format": "uuid"}
-            elif t == "boolean":
-                item = {"type": "boolean"}
-            elif t == "date":
-                item = {"type": "string", "format": "date"}
-            elif t == "instant":
-                item = {
-                    "type": "string",
-                    "format": "date-time",
-                    "pattern": "^" + _INSTANT.pattern + "$",
-                }
-            if t in ("texts", "references"):
-                item = {
-                    "type": "array",
-                    "items": item,
-                    "minItems": 1,
-                    "uniqueItems": t == "references",
-                }
+            item = TYPES[t].schema(field)
             if "description" in field:
                 item["description"] = field["description"]
             if "after" in field:
@@ -488,34 +331,15 @@ class Contract:
     def table(self, metadata):
         """Map one installed payload into a caller-owned copy of DB 2.0 metadata."""
         from sqlalchemy import (
-            BigInteger,
-            Boolean,
             CheckConstraint,
             Column,
-            Date,
-            DateTime,
             ForeignKeyConstraint,
             Integer,
-            Numeric,
             Table,
             Text,
         )
-        from sqlalchemy.dialects.postgresql import ARRAY
         from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 
-        types = {
-            "text": Text,
-            "enum": Text,
-            "integer": BigInteger,
-            "decimal": Numeric,
-            "boolean": Boolean,
-            "date": Date,
-            "instant": DateTime(timezone=True),
-            "uuid": PG_UUID,
-            "reference": PG_UUID,
-            "references": ARRAY(PG_UUID()),
-            "texts": ARRAY(Text()),
-        }
         return Table(
             f"{self.kind}_v{self.version}",
             metadata,
@@ -524,7 +348,9 @@ class Contract:
             Column("schema_version", Integer, nullable=False),
             *(
                 Column(
-                    key, types[rule["type"]], nullable=not rule.get("required", True)
+                    key,
+                    TYPES[rule["type"]].column(),
+                    nullable=not rule.get("required", True),
                 )
                 for key, rule in sorted(self._spec["fields"].items())
             ),

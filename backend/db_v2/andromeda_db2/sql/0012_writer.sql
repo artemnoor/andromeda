@@ -123,7 +123,8 @@ CREATE FUNCTION ext.put_revision(
     p_entity_id uuid DEFAULT NULL,p_supersedes_version_id uuid DEFAULT NULL,
     p_valid_from date DEFAULT NULL,p_valid_to date DEFAULT NULL,
     p_valid_from_open boolean DEFAULT false,p_valid_to_open boolean DEFAULT false,
-    p_partners uuid[] DEFAULT '{}',p_source_id uuid DEFAULT NULL,p_change_id uuid DEFAULT NULL
+    p_partners uuid[] DEFAULT '{}',p_source_id uuid DEFAULT NULL,p_change_id uuid DEFAULT NULL,
+    p_expected_spec jsonb DEFAULT NULL
 ) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp
  SET TimeZone='UTC' SET DateStyle='ISO, YMD' AS $$
@@ -150,6 +151,11 @@ BEGIN
         subject_id::text,'not_applicable','canonical');
     SELECT * INTO cfg FROM ext.contract WHERE kind=p_kind AND schema_version=p_schema_version;
     IF NOT FOUND THEN RAISE EXCEPTION 'unknown_contract' USING ERRCODE='23503'; END IF;
+    -- An adapter may carry a different declaration under the same name.
+    -- Compare in the authorized write itself, even on an idempotent retry.
+    IF p_expected_spec IS NOT NULL AND p_expected_spec IS DISTINCT FROM
+        jsonb_build_object('kind',p_kind,'channel',ch,'version',p_schema_version,'fields',cfg.fields)
+    THEN RAISE EXCEPTION 'contract_mismatch: % v%',p_kind,p_schema_version USING ERRCODE='23514'; END IF;
     IF nullif(btrim(p_key),'') IS NULL OR p_organization_id IS NULL
        OR p_partners IS NULL OR coalesce(array_ndims(p_partners),1)<>1
        OR array_position(p_partners,NULL) IS NOT NULL

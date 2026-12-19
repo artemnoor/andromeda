@@ -9,6 +9,9 @@ from uuid import UUID
 
 from psycopg.types.json import Jsonb
 
+from .codec import decimal_text, parse_json, render_json
+from .period import BusinessPeriod
+
 
 def wire(value):
     """Preserve numbers exactly. Never interpret a naive timestamp in the host zone."""
@@ -21,9 +24,7 @@ def wire(value):
     if isinstance(value, UUID):
         return str(value)
     if isinstance(value, Decimal):
-        if not value.is_finite():
-            raise ValueError("A decimal must be finite")
-        return format(value, "f")
+        return decimal_text(value)
     if isinstance(value, float):
         raise TypeError("Use Decimal or a decimal string for exact input")
     if isinstance(value, Mapping):
@@ -39,10 +40,11 @@ def describe(
     conn, token: str, organization_id, kind: str, schema_version: int | None = None
 ) -> dict:
     """Read an installed contract as editor. Omit the version to discover the latest."""
-    return conn.execute(
-        "SELECT ext.describe(%s,%s::uuid,%s,%s::int)",
+    raw = conn.execute(
+        "SELECT ext.describe(%s,%s::uuid,%s,%s::int)::text",
         (token, organization_id, kind, schema_version),
     ).fetchone()[0]
+    return parse_json(raw)
 
 
 def put_revision(
@@ -65,6 +67,8 @@ def put_revision(
     valid_from_open: bool = False,
     valid_to_open: bool = False,
     partners: Sequence = (),
+    period: BusinessPeriod | None = None,
+    expected_spec: dict | None = None,
 ) -> dict:
     """Create or revise one typed object as editor.
 
@@ -73,11 +77,19 @@ def put_revision(
     include all three identifiers. Missing date bounds are unknown unless
     the corresponding open flag explicitly declares an unbounded interval.
     """
-    if any(isinstance(v, datetime) for v in (valid_from, valid_to)):
-        raise ValueError("Business bounds must be dates without a time component")
+    if period is None:
+        period = BusinessPeriod(valid_from, valid_to, valid_from_open, valid_to_open)
+    elif (
+        not isinstance(period, BusinessPeriod)
+        or valid_from is not None
+        or valid_to is not None
+        or valid_from_open is not False
+        or valid_to_open is not False
+    ):
+        raise ValueError("use one BusinessPeriod or individual date arguments")
     return conn.execute(
         "SELECT ext.put_revision(%s,%s::uuid,%s,%s,%s::uuid,%s::uuid,%s,%s::int,"
-        "%s::uuid,%s::uuid,%s::date,%s::date,%s,%s,%s::uuid[],%s::uuid,%s::uuid)",
+        "%s::uuid,%s::uuid,%s::date,%s::date,%s,%s,%s::uuid[],%s::uuid,%s::uuid,%s::jsonb)",
         (
             token,
             organization_id,
@@ -89,13 +101,13 @@ def put_revision(
             schema_version,
             entity_id,
             supersedes_version_id,
-            valid_from,
-            valid_to,
-            valid_from_open,
-            valid_to_open,
+            *period.parameters(),
             [str(x) for x in partners],
             source_id,
             change_id,
+            Jsonb(expected_spec, dumps=render_json)
+            if expected_spec is not None
+            else None,
         ),
     ).fetchone()[0]
 
@@ -124,7 +136,6 @@ def value_at(
     conn, token: str, kind: str, entity_id, *, valid_on: date, known_at: datetime
 ) -> dict:
     """Read the authorized canonical value without converting numeric fields to float."""
-    from .contract import parse_json
 
     if known_at.utcoffset() is None or isinstance(valid_on, datetime):
         raise ValueError("Use a date and a timezone-aware knowledge instant")
@@ -132,4 +143,4 @@ def value_at(
         "SELECT prv.canonical_version_at_checked(%s,%s,%s::uuid,%s::date,%s::timestamptz)::text",
         (token, kind, entity_id, valid_on, known_at),
     ).fetchone()[0]
-    return parse_json(data, data=True)
+    return parse_json(data)

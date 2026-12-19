@@ -169,3 +169,36 @@ def test_registered_kind_codes_and_matches_follow_its_own_channel(db):
                 "SELECT match_status FROM idn.identity_match WHERE target_id=%s ORDER BY 1",
                 (first,),
             ).fetchall() == [("confirmed",), ("rejected",)]
+
+
+@pytest.mark.parametrize("with_key", [False, True])
+def test_natural_identifier_reuse_with_or_without_key(db, with_key):
+    from test_0513_ingest import Intake
+
+    from andromeda_db2.intake import RunWriter
+
+    job = Intake(db)
+    with (
+        db.connect("importer", autocommit=True) as i,
+        db.connect("editor", autocommit=True) as e,
+    ):
+        first = _register(e, job.org, "organization", job.oid, "number", "first")
+        rid = job.begin_bound(i)
+        writer = RunWriter(e, job.et, job.oid, rid, "edit")
+        repeated = _register(
+            writer,
+            job.org,
+            "organization",
+            job.oid,
+            "number",
+            "second" if with_key else None,
+        )
+        assert repeated == {"id": first["id"], "outcome": "idempotent_duplicate"}
+        with db.admin() as c:
+            assert c.execute(
+                """SELECT action,row_key->>'id' FROM ing.run_effect JOIN ing.run_command USING(transaction_id)
+                   WHERE run_id=%s AND relation_name='idn.external_identifier'""",
+                (rid,),
+            ).fetchall() == [("REUSE", first["id"])]
+        result = job.finish(e, rid, {"external_identifiers": 1}, "succeeded")
+        assert result["receipt"]["effects"]["links"]["external_identifiers"] == 1

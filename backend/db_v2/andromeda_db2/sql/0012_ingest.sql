@@ -319,18 +319,12 @@ CREATE FUNCTION ing._primary_receipt() RETURNS trigger
 LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
     IF EXISTS (SELECT FROM ing.run_command WHERE transaction_id=ing._transaction_key()) THEN
-        IF split_part(NEW.scope,':',1)='primary_claim' THEN
-            PERFORM ing._reuse_primary((NEW.result_json->>'id')::uuid);
-        ELSIF NEW.result_json->>'outcome'='idempotent_duplicate' THEN
-            PERFORM ing._effect('idn.external_identifier','REUSE',ing._snapshot(i),ARRAY['id'])
-                FROM idn.external_identifier i WHERE id=(NEW.result_json->>'id')::uuid;
-        END IF;
+        PERFORM ing._reuse_primary((NEW.result_json->>'id')::uuid);
     END IF;
     RETURN NULL;
 END $$;
 CREATE TRIGGER primary_receipt AFTER UPDATE OF state ON ing.idempotency_record
-    FOR EACH ROW WHEN (NEW.state='completed' AND split_part(NEW.scope,':',1)
-                        IN ('primary_claim','idn.register_external_identifier'))
+    FOR EACH ROW WHEN (NEW.state='completed' AND split_part(NEW.scope,':',1)='primary_claim')
     EXECUTE FUNCTION ing._primary_receipt();
 REVOKE ALL ON FUNCTION ing._primary_receipt(), ing._reuse_primary(uuid) FROM PUBLIC;
 
