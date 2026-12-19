@@ -7,22 +7,23 @@ from logging.config import fileConfig
 from pathlib import Path
 
 from alembic import context
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from andromeda_db2.config import ROLE_OWNER, assert_safe_migration_target, target_from_env
-from andromeda_db2.models import Base
-from andromeda_db2.migrations.autogen import include_object
+from andromeda_db2.config import (
+    ROLE_OWNER,
+    assert_safe_migration_target,
+    target_from_env,
+)
+from andromeda_db2.migrations.autogen import include_object, metadata_for
 
 config = context.config
 
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
-
-target_metadata = Base.metadata
 
 
 def _url() -> str:
@@ -40,14 +41,14 @@ def run_migrations_offline() -> None:
 def run_migrations_online() -> None:
     engine = create_engine(_url(), pool_pre_ping=True, future=True)
     with engine.connect() as connection:
-        marker = assert_safe_migration_target(connection)
+        assert_safe_migration_target(connection)
         raw = connection.connection.driver_connection
         raw.execute(f'SET ROLE "{ROLE_OWNER}"')
         if raw.execute("SELECT current_user").fetchone()[0] != ROLE_OWNER:
             raise RuntimeError("unsafe_migration_target: failed to assume owner role")
         context.configure(
             connection=connection,
-            target_metadata=target_metadata,
+            target_metadata=metadata_for(connection),
             include_schemas=True,
             compare_type=True,
             include_object=include_object,

@@ -1,0 +1,15 @@
+{
+  "campus": "campus",
+  "direction": "direction",
+  "education_standard": "education_standard",
+  "external_organization": "external_organization",
+  "implementation": "implementation",
+  "joint_agreement": "joint_agreement",
+  "joint_program": "program",
+  "org_unit": "org_unit",
+  "organization": "organization",
+  "profile": "profile",
+  "program": "program",
+  "taxonomy_category": "taxonomy_category",
+  "taxonomy_version": "taxonomy_version"
+}

@@ -5,15 +5,12 @@ Covers fixes for F-01, F-02, F-03, F-04 and F-18.
 from __future__ import annotations
 
 import secrets
-from datetime import date
 
 import psycopg
-import pytest
-from psycopg.types.json import Jsonb
-
-from andromeda_db2.operations_publication import exact_coverage
 from remediation_helpers import add_full_dataset, make_org, publish_release
 from test_m1_foundation import insert_grant
+
+from andromeda_db2.operations_publication import exact_coverage
 
 
 def _grant_all(db, org_id: str, actor_id: str, permission: str = "edit"):
@@ -137,6 +134,16 @@ def test_remediation_f02_required_orgs_is_complete_and_authorizes_all_routes(db)
             (a["roles"]["reviewer"]["token"], rid, dec),
         ))
         assert exc is not None and "permission_denied" in exc.diag.message_primary
+    # The fixture needs an actual approval for the mixed scope. Keep every
+    # A-only actor unchanged, including the reviewer denied above.
+    mixed = b["roles"]["reviewer"]
+    _grant_all(db, a["org_id"], mixed["actor_id"], "decide")
+    with db.connect("reviewer", autocommit=True) as rc:
+        dec = rc.execute(
+            """SELECT gov.create_decision(%s,%s::uuid,'publish',ARRAY[%s]::text[],
+                'Both organizations','{}'::text[],NULL,NULL,'mixed-approval')""",
+            (mixed["token"], a["org_id"], rid),
+        ).fetchone()[0]
     with db.admin() as admin:
         # Force a validated state to test read/verify/activate authorization.
         digest = admin.execute("SELECT pub.compute_manifest_digest(%s::uuid)", (rid,)).fetchone()[0]
@@ -147,11 +154,11 @@ def test_remediation_f02_required_orgs_is_complete_and_authorizes_all_routes(db)
                 required_component_count, checks, errors, actor_id, decision_id,
                 coverage_kind, coverage_criteria, coverage_report, required_orgs, evaluated_at)
                SELECT %s::uuid,%s,'passed','stage05.1-v1','academic-core-05.1','1',count(*),count(*),
-                      '[]'::jsonb,'{}',r.created_by,%s::uuid,r.coverage_kind,r.coverage_criteria,
+                      '[]'::jsonb,'{}',%s::uuid,%s::uuid,r.coverage_kind,r.coverage_criteria,
                       '{"status":"passed"}'::jsonb,pub.release_required_orgs(r.id),clock_timestamp()
                  FROM pub.release_manifest_entry e, pub.release r WHERE r.id=%s::uuid AND e.release_id=r.id GROUP BY r.id
                """,
-            (rid, digest, dec, rid),
+            (rid, digest, mixed["actor_id"], dec, rid),
         )
         admin.execute(
             """INSERT INTO pub.release_activation(release_id, validation_id, channel, scope_org_id,
@@ -208,7 +215,7 @@ def test_remediation_f03_full_manifest_completeness_and_bounded_slice(db):
     org = make_org(db, "f03")
     ds = add_full_dataset(db, org, label="f03", with_extra_program=True, with_second_unit=True)
     base = list(ds["components"])
-    p2, u2 = ds["program2"], ds["unit2"]
+    p2 = ds["program2"]
 
     baseline = publish_release(db, org, base, key="f03-full", activate=True)
     assert baseline["validation"]["status"] == "passed", baseline["validation"]
@@ -288,6 +295,7 @@ def test_remediation_f03_full_manifest_completeness_and_bounded_slice(db):
              ds["profile"]["version_id"], org["prov"]["observation_id"], org["prov"]["decision_id"],
              "f03-prof-v2-" + secrets.token_hex(3)),
         ).fetchone()[0])
+        assert new_profile not in ("None", str(ds["profile"]["version_id"]))
     stale_refs = [c for c in base if c != ("profile", ds["profile"]["version_id"])]
     stale_refs.append(("profile", ds["profile"]["version_id"]))
     res_stale = publish_release(db, org, stale_refs, key="f03-stale", activate=False)

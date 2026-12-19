@@ -1,0 +1,134 @@
+"""Offline tools for authoring typed PostgreSQL contracts and testing inputs."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from .bundle import Bundle
+from .contract import Contract, ContractError, builtin_kinds, parse_json
+
+
+def _output(path, content):
+    if path is None:
+        sys.stdout.write(content)
+    else:
+        with path.open("x", encoding="utf-8", newline="\n") as out:
+            out.write(content)
+
+
+def _records(path: Path, contract: Contract) -> int:
+    bad = checked = 0
+    with path.open(encoding="utf-8-sig") as src:
+        for index, line in enumerate(src, 1):
+            if not line.strip():
+                continue
+            checked += 1
+            try:
+                errors = contract.errors(parse_json(line, data=True))
+            except ValueError as exc:
+                errors = [str(exc)]
+            if errors:
+                bad += 1
+            for error in errors:
+                print(f"{path.name}:{index}: {error}", file=sys.stderr)
+    print(f"{contract.kind} v{contract.version}: {checked} rows, {bad} invalid")
+    return int(bool(bad) or checked == 0)
+
+
+def main(argv=None):
+    cli = argparse.ArgumentParser(description=__doc__)
+    commands = cli.add_subparsers(dest="action", required=True)
+    commands.add_parser("targets", help="List built-in kinds for reference fields")
+    plan = commands.add_parser(
+        "plan", help="Check a mixed JSONL batch, including references and dates"
+    )
+    plan.add_argument("records", type=Path)
+    plan.add_argument("paths", nargs="+", type=Path)
+    init = commands.add_parser("init", help="Write a starter TOML file for a new type")
+    init.add_argument("kind")
+    init.add_argument("--channel", required=True)
+    init.add_argument("-o", "--output", type=Path)
+    for name, help_text in (
+        (
+            "check",
+            "Check one or more declarations, including local version transitions",
+        ),
+        ("compile", "Render ordered SQL for a trusted migration"),
+    ):
+        cmd = commands.add_parser(name, help=help_text)
+        cmd.add_argument("paths", nargs="+", type=Path)
+        cmd.add_argument(
+            "--complete",
+            action="store_true",
+            help="Require a self-contained bundle on a fresh 0012",
+        )
+        if name == "compile":
+            cmd.add_argument(
+                "--transaction",
+                action="store_true",
+                help="Wrap standalone SQL in BEGIN/COMMIT",
+            )
+            cmd.add_argument("-o", "--output", type=Path)
+    schema = commands.add_parser(
+        "schema", help="Export JSON Schema for data entry or tooling"
+    )
+    schema.add_argument("path", type=Path)
+    schema.add_argument("-o", "--output", type=Path)
+    records = commands.add_parser(
+        "validate", help="Check all input rows in a JSON Lines file without a database"
+    )
+    records.add_argument("path", type=Path)
+    records.add_argument("records", type=Path)
+    args = cli.parse_args(argv)
+    try:
+        if args.action == "targets":
+            print("\n".join(builtin_kinds()))
+        elif args.action == "plan":
+            print(json.dumps(Bundle.load(*args.paths).plan(args.records), indent=2))
+        elif args.action == "init":
+            contract = Contract(
+                {
+                    "kind": args.kind,
+                    "channel": args.channel,
+                    "version": 1,
+                    "fields": {"title": {"type": "text", "max_length": 240}},
+                }
+            )
+            text = (
+                f'kind = "{contract.kind}"\nchannel = "{contract.channel}"\nversion = 1\n\n'
+                '[fields.title]\ntype = "text"\nmax_length = 240\n'
+            )
+            _output(args.output, text)
+        elif args.action == "schema":
+            data = Contract.load(args.path).json_schema()
+            _output(args.output, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+        elif args.action == "validate":
+            return _records(args.records, Contract.load(args.path))
+        else:
+            bundle = Bundle.load(*args.paths)
+            contracts = bundle.contracts
+            dependencies = bundle.prerequisites()
+            if dependencies and args.complete:
+                raise ContractError(f"missing prerequisites {dependencies}")
+            if args.action == "compile":
+                ddl = "\n".join(c.sql() for c in contracts)
+                if args.transaction:
+                    ddl = "BEGIN;\n" + ddl + "COMMIT;\n"
+                _output(args.output, ddl)
+            else:
+                if dependencies:
+                    print(f"Requires installed contracts {dependencies}")
+                for c in contracts:
+                    print(
+                        f"{c.kind} v{c.version} ({c.channel}), {len(c.spec()['fields'])} fields"
+                    )
+        return 0
+    except (OSError, ContractError, ValueError) as exc:
+        cli.error(str(exc))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

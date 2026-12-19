@@ -7,6 +7,12 @@ from sqlalchemy import ForeignKeyConstraint, Index, UniqueConstraint, text
 
 
 def register(metadata):
+    record = metadata.tables["ing.idempotency_record"]
+    Index("idempotency_capture_idx", record.c.capture_tx,
+          postgresql_where=text("(state = 'in_progress'::text)"))
+    redirect = metadata.tables["idn.identity_redirect"]
+    Index("identity_split_target_idx", redirect.c.to_kind, redirect.c.to_id,
+          postgresql_where=text("(relation_kind = 'split'::text)"))
     t = metadata.tables["cls.taxonomy_category"]
     t.append_constraint(
         ForeignKeyConstraint(
@@ -400,6 +406,7 @@ def register(metadata):
     )
 
     t = metadata.tables["pub.release_manifest_entry"]
+    Index("manifest_subject_idx", t.c.release_id, t.c.component_kind, t.c.subject_ref, unique=True)
     Index("release_legacy_entry_idx", t.c.release_id, postgresql_where=text("(canonicalization_version = 1)"))
     t.append_constraint(
         UniqueConstraint(

@@ -39,7 +39,7 @@ def test_orm_schema_contract_authority_and_alembic_guard(db):
     contract = json.loads(contract_path.read_text(encoding="utf-8"))
     assert contract["schema_authority"] == "sql_migrations"
     assert contract["create_all_policy"] == "forbidden_for_deployment"
-    assert contract["migration_chain"][-1] == "0011_hardening"
+    assert contract["migration_chain"][-1] == "0012_extension"
     assert contract["alembic_autogenerate"]["include_object"].endswith("autogen.include_object")
     assert "check_constraints" in contract["sql_managed_exceptions"]
     assert "indexes" in contract["sql_managed_exceptions"]
@@ -62,7 +62,7 @@ def test_orm_schema_contract_authority_and_alembic_guard(db):
                 WHERE c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped
                   AND n.nspname = ANY(%s::text[])
                 ORDER BY 1,2,3""",
-            (["gov", "ing", "idn", "prv", "core", "cls", "prg", "pub"],),
+            (["gov", "ing", "idn", "prv", "core", "cls", "prg", "pub", "ext"],),
         ).fetchall():
             db_cols.setdefault((schema, table), {})[column] = (_type_norm(typ), bool(notnull))
 

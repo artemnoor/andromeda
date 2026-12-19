@@ -5,7 +5,6 @@ from uuid import uuid4
 
 import psycopg
 import pytest
-
 from remediation_helpers import add_full_dataset, make_org
 from test_m1_foundation import insert_grant
 from test_remediation_security import _decision
@@ -345,6 +344,8 @@ def test_nf06_dependency_inventory(db):
         "prg.add_implementation_version", "prg.create_joint_program", "idn.register_external_identifier",
         "idn.recode_external_identifier", "idn.propose_match", "idn.confirm_match", "idn.reject_match",
         "idn.split_identity", "idn.rename_entity",
+        "core.materialize_split_joint_agreement", "prg.materialize_split_education_standard",
+        "prg.materialize_split_implementation", "prg.materialize_split_joint_program",
     }
     with db.admin() as c:
         for table, columns in expected.items():

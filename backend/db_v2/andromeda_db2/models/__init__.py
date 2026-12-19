@@ -1,9 +1,16 @@
 """SQLAlchemy model registry for DB 2.0."""
+from . import (
+    academic,
+    core,
+    extension,
+    foundation,
+    identity,
+    intake,
+    publication,
+)
 from .base import Base
-from . import foundation, core, academic, identity, publication  # noqa: F401
-
 from .constraints import register
 
 register(Base.metadata)
 
-__all__ = ["Base", "foundation", "core", "academic", "identity", "publication"]
+__all__ = ["Base", "academic", "core", "extension", "foundation", "identity", "intake", "publication"]

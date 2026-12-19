@@ -12,7 +12,8 @@
     "0008_quarantine",
     "0009_contracts",
     "0010_snapshot",
-    "0011_hardening"
+    "0011_hardening",
+    "0012_extension"
   ],
   "create_all_policy": "forbidden_for_deployment",
   "orm_scope": [

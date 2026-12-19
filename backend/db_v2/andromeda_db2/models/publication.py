@@ -1,8 +1,19 @@
 """SQLAlchemy models for publication tables."""
 from __future__ import annotations
 
-from sqlalchemy import Boolean, CHAR, Column, ForeignKey, Integer, SmallInteger, Text, text
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID, TIMESTAMP
+from typing import ClassVar
+
+from sqlalchemy import (
+    CHAR,
+    Boolean,
+    Column,
+    ForeignKey,
+    Integer,
+    SmallInteger,
+    Text,
+    text,
+)
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TIMESTAMP, UUID
 
 from .base import Base
 
@@ -11,7 +22,7 @@ TS = TIMESTAMP(timezone=True)
 
 class PublicationPolicy(Base):
     __tablename__ = "publication_policy"
-    __table_args__ = {"schema": "pub"}
+    __table_args__: ClassVar[dict] = {"schema": "pub"}
     policy_key = Column(Text, primary_key=True)
     policy_version = Column(Text, primary_key=True)
     channel = Column(Text, nullable=False)
@@ -24,7 +35,7 @@ class PublicationPolicy(Base):
 
 class Release(Base):
     __tablename__ = "release"
-    __table_args__ = {"schema": "pub"}
+    __table_args__: ClassVar[dict] = {"schema": "pub"}
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     scope_org_id = Column(UUID(as_uuid=True), ForeignKey("core.organization.id"), nullable=False)
     channel = Column(Text, nullable=False)
@@ -43,11 +54,12 @@ class Release(Base):
 
 class ReleaseManifestEntry(Base):
     __tablename__ = "release_manifest_entry"
-    __table_args__ = {"schema": "pub"}
+    __table_args__: ClassVar[dict] = {"schema": "pub"}
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     release_id = Column(UUID(as_uuid=True), ForeignKey("pub.release.id"), nullable=False)
     component_kind = Column(Text, nullable=False)
     row_version_ref = Column(UUID(as_uuid=True), nullable=False)
+    subject_ref = Column(UUID(as_uuid=True))
     scope_org_id = Column(UUID(as_uuid=True), ForeignKey("core.organization.id"), nullable=False)
     content_digest = Column(CHAR(64), nullable=False)
     canonicalization_version = Column(SmallInteger, nullable=False, server_default=text("2"))
@@ -60,7 +72,7 @@ class ReleaseManifestEntry(Base):
 
 class ReleaseManifestReference(Base):
     __tablename__ = "release_manifest_reference"
-    __table_args__ = {"schema": "pub"}
+    __table_args__: ClassVar[dict] = {"schema": "pub"}
     entry_id = Column(UUID(as_uuid=True), ForeignKey("pub.release_manifest_entry.id"), primary_key=True)
     referenced_kind = Column(Text, primary_key=True)
     referenced_ref = Column(UUID(as_uuid=True), primary_key=True)
@@ -68,7 +80,7 @@ class ReleaseManifestReference(Base):
 
 class ReleaseValidation(Base):
     __tablename__ = "release_validation"
-    __table_args__ = {"schema": "pub"}
+    __table_args__: ClassVar[dict] = {"schema": "pub"}
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     release_id = Column(UUID(as_uuid=True), ForeignKey("pub.release.id"), nullable=False)
     manifest_digest = Column(CHAR(64), nullable=False)
@@ -94,7 +106,7 @@ class ReleaseValidation(Base):
 
 class ReleaseActivation(Base):
     __tablename__ = "release_activation"
-    __table_args__ = {"schema": "pub"}
+    __table_args__: ClassVar[dict] = {"schema": "pub"}
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     release_id = Column(UUID(as_uuid=True), ForeignKey("pub.release.id"), nullable=False)
     validation_id = Column(UUID(as_uuid=True), ForeignKey("pub.release_validation.id"), nullable=False)
@@ -112,7 +124,7 @@ class ReleaseActivation(Base):
 
 class PublicationEvent(Base):
     __tablename__ = "publication_event"
-    __table_args__ = {"schema": "pub"}
+    __table_args__: ClassVar[dict] = {"schema": "pub"}
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     release_id = Column(UUID(as_uuid=True), ForeignKey("pub.release.id"))
     activation_id = Column(UUID(as_uuid=True), ForeignKey("pub.release_activation.id"))
@@ -129,7 +141,7 @@ class PublicationEvent(Base):
 
 class OutboxEvent(Base):
     __tablename__ = "outbox_event"
-    __table_args__ = {"schema": "pub"}
+    __table_args__: ClassVar[dict] = {"schema": "pub"}
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     publication_event_id = Column(UUID(as_uuid=True), ForeignKey("pub.publication_event.id"), nullable=False)
     topic = Column(Text, nullable=False)
@@ -140,6 +152,6 @@ class OutboxEvent(Base):
 
 class ReleaseContributor(Base):
     __tablename__ = "release_contributor"
-    __table_args__ = {"schema": "pub"}
+    __table_args__: ClassVar[dict] = {"schema": "pub"}
     release_id = Column(UUID(as_uuid=True), ForeignKey("pub.release.id"), primary_key=True)
     organization_id = Column(UUID(as_uuid=True), ForeignKey("core.organization.id"), primary_key=True)

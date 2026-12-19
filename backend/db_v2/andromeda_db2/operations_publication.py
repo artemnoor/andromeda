@@ -7,9 +7,11 @@ permission checks.
 """
 from __future__ import annotations
 
+import json
 import secrets
 from collections.abc import Iterable
 from datetime import date
+from decimal import Decimal
 
 from psycopg.types.json import Jsonb
 
@@ -159,20 +161,36 @@ def retract_release(
     ).fetchone()[0]
 
 
-def read_release(reader_conn, reader_token: str, release_id: str) -> dict:
-    return reader_conn.execute("SELECT pub.read_release(%s,%s::uuid)", (reader_token, release_id)).fetchone()[0]
+def _read_manifest(conn, query: str, params: tuple, exact: bool) -> dict:
+    # Keep the existing connection's JSON codec for compatibility. Requesting
+    # exact values only changes this call, never the caller's connection.
+    if exact:
+        data = conn.execute(query + "::text", params).fetchone()[0]
+        return json.loads(data, parse_float=Decimal) if data is not None else None
+    return conn.execute(query, params).fetchone()[0]
 
 
-def read_active_release(reader_conn, reader_token: str, org_id: str, channel: str) -> dict:
-    return reader_conn.execute(
-        "SELECT pub.read_active_release(%s,%s::uuid,%s)", (reader_token, org_id, channel)
-    ).fetchone()[0]
+def read_release(reader_conn, reader_token: str, release_id: str, *, exact: bool = False) -> dict:
+    """Pass exact=True to receive JSON fractions as Decimal without rounding."""
+    return _read_manifest(
+        reader_conn, "SELECT pub.read_release(%s,%s::uuid)", (reader_token, release_id), exact
+    )
 
 
-def read_release_at(reader_conn, reader_token: str, org_id: str, channel: str, at) -> dict:
-    return reader_conn.execute(
-        "SELECT pub.read_release_at(%s,%s::uuid,%s,%s)", (reader_token, org_id, channel, at)
-    ).fetchone()[0]
+def read_active_release(
+    reader_conn, reader_token: str, org_id: str, channel: str, *, exact: bool = False
+) -> dict:
+    return _read_manifest(
+        reader_conn, "SELECT pub.read_active_release(%s,%s::uuid,%s)", (reader_token, org_id, channel), exact
+    )
+
+
+def read_release_at(
+    reader_conn, reader_token: str, org_id: str, channel: str, at, *, exact: bool = False
+) -> dict:
+    return _read_manifest(
+        reader_conn, "SELECT pub.read_release_at(%s,%s::uuid,%s,%s)", (reader_token, org_id, channel, at), exact
+    )
 
 
 def verify_release(reader_conn, reader_token: str, release_id: str) -> dict:
@@ -193,18 +211,25 @@ def publish_release(
     org_id: str,
     channel: str,
     release_key: str,
-    component_refs: list[tuple[str, str]],
+    component_refs: list[tuple[str, str]] | None = None,
     *,
     source_bundle_digest: str | None = None,
     supersedes_release_id: str | None = None,
     valid_on: date | None = None,
     bounded: dict | None = None,
     activate: bool = True,
-    reason: str = "controlled Stage 05.1 academic release",
+    reason: str = "controlled Stage 05.1 release",
     policy_key: str = "academic-core-05.1",
     policy_version: str = "1",
 ) -> dict:
-    """Create, populate, validate and optionally activate a release through app roles."""
+    """Create, populate, validate and optionally activate through application roles.
+
+    Omit component_refs for the authorized full plan at valid_on. Supplying
+    an explicit empty list still tests the empty manifest. Bounded releases
+    always require an explicit list. SQL rechecks coverage at validation.
+    """
+    if component_refs is None and bounded is not None:
+        raise ValueError("Bounded publication requires explicit component_refs")
     idem = f"publish:{release_key}:{secrets.token_hex(4)}"
     release_id = create_release(
         editor_conn,
@@ -218,6 +243,10 @@ def publish_release(
     )
     if valid_on is not None or bounded is not None:
         declare_coverage(editor_conn, editor_token, release_id, valid_on=valid_on, bounded=bounded)
+    if component_refs is None:
+        component_refs = [
+            (kind, ref) for kind, ref, _state in plan_full_release(editor_conn, editor_token, release_id)
+        ]
     entry_counts = add_manifest_entries(editor_conn, editor_token, release_id, component_refs)
     decision_id = create_decision(
         reviewer_conn,
@@ -225,7 +254,7 @@ def publish_release(
         org_id,
         "publish",
         f"Validate release {release_key} under trusted policy {policy_key} v{policy_version}",
-        [release_key],
+        [release_id],
         idempotency_key=f"decision:{idem}",
     )
     validation = validate_release(

@@ -17,6 +17,31 @@ def include_object(obj, name, type_, reflected, compare_to):
         return False
     if type_ == "table" and name == "alembic_version_db2":
         return False
-    if type_ in SQL_ONLY_REFLECTED_TYPES and reflected and compare_to is None:
-        return False
-    return True
+    return not (type_ in SQL_ONLY_REFLECTED_TYPES and reflected and compare_to is None)
+
+
+def metadata_for(connection):
+    """Include every immutable payload schema without altering global ORM metadata.
+
+    The registry declares the expected shape. Reflecting the physical payload
+    as the expected table would hide drift. Before 0012 only static tables exist.
+    """
+    from sqlalchemy import MetaData
+
+    from andromeda_db2.extensions import Contract
+    from andromeda_db2.models import Base
+
+    if connection.exec_driver_sql("SELECT to_regclass('ext.contract')").scalar_one() is None:
+        return Base.metadata
+    rows = connection.exec_driver_sql(
+        """SELECT kind,channel,schema_version,fields
+           FROM ext.contract JOIN ext.domain_type USING(kind) ORDER BY kind,schema_version"""
+    ).all()
+    if not rows:
+        return Base.metadata
+    metadata = MetaData(naming_convention=Base.metadata.naming_convention)
+    for table in Base.metadata.tables.values():
+        table.to_metadata(metadata)
+    for kind, channel, version, fields in rows:
+        Contract({"kind": kind, "channel": channel, "version": version, "fields": fields}).table(metadata)
+    return metadata

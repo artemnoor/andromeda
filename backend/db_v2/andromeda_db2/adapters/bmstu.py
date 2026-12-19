@@ -25,6 +25,8 @@ from typing import Any
 from psycopg.pq import TransactionStatus
 from psycopg.types.json import Jsonb
 
+from andromeda_db2.intake import claim_run
+
 SOURCE_REVISION = "70d780f3d0c59f3ca2b6b8428136d039af93cfd7"
 SOURCE_COMMIT_TIME = datetime(2026, 12, 12, 9, 2, 52, tzinfo=UTC)
 ADAPTER_VERSION = "bmstu-academic-core-05.1.1-v1"
@@ -423,13 +425,6 @@ def import_academic_slice(
         )
 
 
-def _release_worker(conn, lock_key: int) -> None:
-    if not conn.closed and not conn.execute(
-        "SELECT pg_catalog.pg_advisory_unlock(%s::bigint)", (lock_key,)
-    ).fetchone()[0]:
-        raise RuntimeError("ingestion lock lost")
-
-
 def _import_academic_slice(
     *, cleanup: ExitStack, product_root, importer_conn, importer_token, editor_conn,
     editor_token, reviewer_conn, reviewer_token, org_id, run_key, strict_git, activate_reader,
@@ -438,7 +433,7 @@ def _import_academic_slice(
     revision = SOURCE_REVISION
     payload_digest = hashlib.sha256(f"{ADAPTER_VERSION}:{bundle.bundle_digest}".encode()).hexdigest()
 
-    # Register source, artifacts, document editions and file observations.
+    # Stage immutable input artifacts before claiming this run.
     source_id = str(
         importer_conn.execute(
             """SELECT prv.register_source(p_token=>%s, p_organization_id=>%s::uuid,
@@ -470,24 +465,6 @@ def _import_academic_slice(
             ).fetchone()[0]
         )
         artifacts[family] = artifact_id
-        edition_id = str(
-            importer_conn.execute(
-                """SELECT prv.register_document_edition(p_token=>%s, p_organization_id=>%s::uuid,
-                    p_artifact_id=>%s::uuid, p_issuer_kind=>'organization', p_issuer_id=>%s::uuid,
-                    p_title=>%s, p_document_type=>'dataset', p_document_number=>%s,
-                    p_series=>NULL, p_language=>'ru', p_edition_label=>%s, p_publication_date=>'2026-12-12')""",
-                (
-                    importer_token,
-                    org_id,
-                    artifact_id,
-                    org_id,
-                    f"BMSTU 2026 {family} dataset",
-                    f"{revision}:{family}",
-                    revision,
-                ),
-            ).fetchone()[0]
-        )
-        editions[family] = edition_id
 
     taxonomy_artifacts: dict[str, str] = {}
     taxonomy_editions: dict[str, str] = {}
@@ -512,6 +489,58 @@ def _import_academic_slice(
             ).fetchone()[0]
         )
         taxonomy_artifacts[tax_key] = art
+
+    # All preceding commands have stable identities. Resume by replaying the
+    # same deterministic operations, including any committed quarantine rows.
+    run = cleanup.enter_context(claim_run(
+        importer_conn, importer_token, org_id, run_key, revision, payload_digest,
+        [*artifacts.values(), *taxonomy_artifacts.values()],
+    ))
+    run_id = run.run_id
+    if run.result is not None:
+        return {
+            "replayed": True,
+            "run_id": run_id,
+            "run_key": run_key,
+            "status": run.result.get("status"),
+            "counts": run.result.get("counts"),
+            "errors": run.result.get("errors", []),
+            "finish_result": run.result,
+            "bundle_digest": bundle.bundle_digest,
+            "source_revision": revision,
+            "organization_id": org_id,
+        }
+
+    # Source and files are staged independently. Everything derived from
+    # these inputs (including the first observation and decision) joins the
+    # run before its write. Leave the actual handoff outside this scope.
+    editor_session = editor_conn
+    importer_conn = run.writer(importer_conn, importer_token, "ingest")
+    editor_conn = run.writer(editor_session, editor_token, "edit")
+    reviewer_conn = run.writer(reviewer_conn, reviewer_token, "decide")
+    for family, artifact_id in artifacts.items():
+        edition_id = str(
+            importer_conn.execute(
+                """SELECT prv.register_document_edition(p_token=>%s, p_organization_id=>%s::uuid,
+                    p_artifact_id=>%s::uuid, p_issuer_kind=>'organization', p_issuer_id=>%s::uuid,
+                    p_title=>%s, p_document_type=>'dataset', p_document_number=>%s,
+                    p_series=>NULL, p_language=>'ru', p_edition_label=>%s, p_publication_date=>'2026-12-12')""",
+                (
+                    importer_token,
+                    org_id,
+                    artifact_id,
+                    org_id,
+                    f"BMSTU 2026 {family} dataset",
+                    f"{revision}:{family}",
+                    revision,
+                ),
+            ).fetchone()[0]
+        )
+        editions[family] = edition_id
+
+    for tax_key, rel in TAXONOMY_PATHS.items():
+        art = taxonomy_artifacts[tax_key]
+        data = bundle.file_bytes[rel]
         ed = str(
             importer_conn.execute(
                 """SELECT prv.register_document_edition(p_token=>%s, p_organization_id=>%s::uuid,
@@ -602,30 +631,6 @@ def _import_academic_slice(
             _idem(revision, "core", "organization", UNIVERSITY_EXTERNAL_KEY),
         ),
     ).fetchone()[0]
-
-    # All preceding commands have stable identities. Resume by replaying the
-    # same deterministic operations, including any committed quarantine rows.
-    run_info = importer_conn.execute(
-        "SELECT ing.claim_bound_run(%s,%s::uuid,%s,%s,%s,%s::uuid[])",
-        (importer_token, org_id, run_key, revision, payload_digest,
-         [*artifacts.values(), *taxonomy_artifacts.values()]),
-    ).fetchone()[0]
-    if "lock_key" in run_info:
-        cleanup.callback(_release_worker, importer_conn, run_info["lock_key"])
-    run_id = str(run_info["run_id"])
-    if run_info.get("replayed"):
-        return {
-            "replayed": True,
-            "run_id": run_id,
-            "run_key": run_key,
-            "status": run_info.get("status"),
-            "counts": run_info.get("counts"),
-            "errors": run_info.get("errors", []),
-            "finish_result": {k: v for k, v in run_info.items() if k != "replayed"},
-            "bundle_digest": bundle.bundle_digest,
-            "source_revision": revision,
-            "organization_id": org_id,
-        }
 
     provenance_counts = {"claims": 0, "evidence_links": 0, "accepted_facts": 0}
 
@@ -1369,21 +1374,10 @@ def _import_academic_slice(
         "adapter_version": ADAPTER_VERSION,
     }
     finish_status = "partial" if quarantine_ids else "succeeded"
-    with editor_conn.transaction():
-        editor_conn.execute(
-            "SELECT ing.prepare_finish(%s,%s::uuid,%s::uuid)",
-            (editor_token, org_id, run_id),
-        )
-        if importer_conn.closed:
-            raise RuntimeError("importer disconnected during handoff")
-        cleanup.close()
-        finished = editor_conn.execute(
-            "SELECT ing.finish_ingestion_run(%s,%s::uuid,%s::uuid,%s,%s::jsonb,%s::text[])",
-            (editor_token, org_id, run_id, finish_status, Jsonb(counts), []),
-        ).fetchone()[0]
+    finished = run.finish(editor_session, editor_token, finish_status, counts)
     return {
         "replayed": False,
-        "resumed": run_info.get("resumed", False),
+        "resumed": run.resumed,
         "run_id": run_id,
         "run_key": run_key,
         "status": finish_status,

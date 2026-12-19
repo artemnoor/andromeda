@@ -11,8 +11,6 @@ from datetime import timedelta
 
 import psycopg
 import pytest
-
-from andromeda_db2 import operations_publication as ops
 from remediation_helpers import add_full_dataset, make_org, publish_release
 from test_m1_foundation import insert_grant
 
@@ -206,6 +204,14 @@ def test_remediation_f08_validate_idempotency_payload_and_positive_retry(db):
         except psycopg.Error as err:
             exc = err
         assert exc is not None and "idempotency_conflict" in exc.diag.message_primary
+        # A different request key cannot repurpose an approval for a
+        # smaller manifest. Bind a new decision before retrying validation.
+        with pytest.raises(psycopg.errors.CheckViolation, match="release_decision_stale"):
+            rc.execute(
+                "SELECT pub.validate_release(%s,%s::uuid,'academic-core-05.1','1',%s::uuid,'val-key-2')",
+                (org["roles"]["reviewer"]["token"], release_id, decision),
+            )
+        decision = _decision(db, org, "publish", release_id)
         second = rc.execute(
             "SELECT pub.validate_release(%s,%s::uuid,'academic-core-05.1','1',%s::uuid,'val-key-2')",
             (org["roles"]["reviewer"]["token"], release_id, decision),

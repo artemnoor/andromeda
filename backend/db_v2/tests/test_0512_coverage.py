@@ -4,10 +4,10 @@ from __future__ import annotations
 import psycopg
 import pytest
 from psycopg.types.json import Jsonb
-
-from andromeda_db2 import operations_publication as ops
 from remediation_helpers import _facts, add_full_dataset, make_org, publish_release
 from test_remediation_publication import _decision, _grant_all
+
+from andromeda_db2 import operations_publication as ops
 
 
 def _set(conn, org, rid, criteria, kind="bounded"):
@@ -82,6 +82,15 @@ def test_nf01_nf08_exact_set_difference_replay_and_conflict(db):
         with pytest.raises(psycopg.errors.CheckViolation, match="idempotency_conflict"):
             validate("val:different")
         assert _snapshot(db, rid) == before
+        # A new command key cannot extend a prior editorial authorization
+        # to a different coverage definition, even when the entries match.
+        with pytest.raises(psycopg.errors.CheckViolation, match="release_decision_stale"):
+            validate("corrected")
+        assert _snapshot(db, rid) == before
+        result["decision_id"] = ops.create_decision(
+            rc, token, org["org_id"], "publish", "Approve the revised criteria", [rid],
+            idempotency_key="approve:corrected",
+        )
         passed = validate("corrected")
         assert passed["status"] == "passed"
         assert validate("corrected") == passed
@@ -111,9 +120,11 @@ def test_nf03_all_existing_and_declared_organizations_must_authorize(db):
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             _set(ec, a, rid, {}, "full")
         decision = _decision(db, a, "publish", "draft-authorization")
-        with db.connect("reviewer", autocommit=True) as rc:
-            with pytest.raises(psycopg.errors.InsufficientPrivilege):
-                ops.validate_release(rc, a["roles"]["reviewer"]["token"], rid, decision)
+        with (
+            db.connect("reviewer", autocommit=True) as rc,
+            pytest.raises(psycopg.errors.InsufficientPrivilege),
+        ):
+            ops.validate_release(rc, a["roles"]["reviewer"]["token"], rid, decision)
         assert _snapshot(db, rid) == before
         _set(ec, b, rid, {}, "full")
         ops.add_manifest_entries(ec, b["roles"]["editor"]["token"], rid, refs[1:])

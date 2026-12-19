@@ -1,0 +1,251 @@
+"""Preflight mixed typed data, resolve local references and replay three durable phases."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from uuid import UUID
+
+from psycopg.pq import TransactionStatus
+
+from andromeda_db2.intake import RunWriter
+
+from .client import accept_fields, put_revision, record_fields
+from .contract import Contract, ContractError
+
+
+@dataclass(frozen=True)
+class Ref:
+    """Reference an object's local key in this input, independent of row order."""
+
+    key: str
+
+
+@dataclass(frozen=True)
+class Item:
+    """One full assertion. A missing business boundary is unknown unless explicitly open."""
+
+    contract: Contract
+    key: str
+    fields: Mapping = field(repr=False)
+    observation_id: str | UUID
+    decision_id: str | UUID
+    valid_from: date | None = None
+    valid_to: date | None = None
+    valid_from_open: bool = False
+    valid_to_open: bool = False
+    partners: tuple = ()
+    entity_id: str | UUID | None = None
+    supersedes_version_id: str | UUID | None = None
+
+
+def _resolve(item, index, ids):
+    result, parents = {}, set()
+    rules = item.contract.spec()["fields"]
+
+    def convert(key, value, many):
+        if not isinstance(value, Ref):
+            return value
+        rule = rules.get(key, {})
+        typ = "references" if many else "reference"
+        if (
+            rule.get("type") != typ
+            or not isinstance(value.key, str)
+            or value.key not in index
+        ):
+            raise ContractError(f"record.{key} has an unresolved local reference")
+        if rule["target"] != index[value.key].contract.kind:
+            raise ContractError(f"record.{key} requires a {rule['target']} reference")
+        parents.add(value.key)
+        return ids[value.key]
+
+    for name, value in item.fields.items():
+        if isinstance(value, (tuple, list)):
+            result[name] = [convert(name, x, True) for x in value]
+        else:
+            result[name] = convert(name, value, False)
+    return item.contract.validate(result), parents
+
+
+def _check_envelope(item):
+    if not isinstance(item, Item) or not isinstance(item.contract, Contract):
+        raise ContractError("expected an Item with a Contract")
+    if not isinstance(item.key, str) or not item.key.strip():
+        raise ContractError("a nonempty key is required")
+    if not isinstance(item.fields, Mapping):
+        raise ContractError("fields must be a mapping")
+    if item.supersedes_version_id is not None and item.entity_id is None:
+        raise ContractError("corrections require entity_id")
+    if not isinstance(item.partners, (tuple, list)):
+        raise ContractError("partners must be a sequence")
+    ids = [item.observation_id, item.decision_id, *item.partners]
+    ids += [x for x in (item.entity_id, item.supersedes_version_id) if x is not None]
+    try:
+        for value in ids:
+            UUID(str(value))
+        if len({UUID(str(v)) for v in item.partners}) != len(item.partners):
+            raise ContractError("duplicate partner")
+    except ContractError:
+        raise
+    except ValueError as exc:
+        raise ContractError("invalid UUID in item metadata") from exc
+    for bound, opened in (
+        (item.valid_from, item.valid_from_open),
+        (item.valid_to, item.valid_to_open),
+    ):
+        if type(opened) is not bool or (
+            bound is not None
+            and (opened or isinstance(bound, datetime) or not isinstance(bound, date))
+        ):
+            raise ContractError("a dated boundary cannot also be open")
+    if item.valid_from and item.valid_to and item.valid_from >= item.valid_to:
+        raise ContractError("expected a nonempty half-open period")
+
+
+def prepare(items: Iterable[Item]) -> list[Item]:
+    """Collect local shape errors before the first database write."""
+    index, errors, positions = {}, [], {}
+    for number, item in enumerate(items, 1):
+        try:
+            _check_envelope(item)
+            if item.key in index:
+                raise ContractError(
+                    f"duplicate key, first seen at row {positions[item.key]}"
+                )
+            positions[item.key] = number
+            index[item.key] = item
+        except ContractError as exc:
+            errors.append(f"row {number} {exc}")
+    if not index and not errors:
+        raise ContractError("empty input")
+    dependencies = {}
+    placeholders = {key: UUID(int=i) for key, i in positions.items()}
+    for key, item in index.items():
+        try:
+            _, dependencies[key] = _resolve(item, index, placeholders)
+        except ContractError as exc:
+            errors.append(f"row {positions[key]} {exc}")
+    if errors:
+        raise ContractError("\n".join(errors))
+    children = {}
+    for key, parents in dependencies.items():
+        for parent in parents:
+            children.setdefault(parent, []).append(key)
+    ready = [key for key, parents in dependencies.items() if not parents]
+    for key in ready:
+        for child in children.get(key, ()):
+            dependencies[child].remove(key)
+            if not dependencies[child]:
+                ready.append(child)
+    if len(ready) != len(index):
+        blocked = [positions[k] for k, deps in dependencies.items() if deps]
+        raise ContractError(f"cyclic or blocked local references at rows {blocked}")
+    return [index[key] for key in ready]
+
+
+@contextmanager
+def _phase(endpoint):
+    if isinstance(endpoint, RunWriter):
+        with endpoint.transaction() as conn:
+            yield conn
+    else:
+        with endpoint.transaction():
+            yield endpoint
+
+
+@dataclass(frozen=True, repr=False)
+class Writer:
+    """Use independent application connections or two writers from one bound import.
+
+    Each phase commits once. If a later phase fails the previous phase stays
+    durable. Retrying the identical batch recovers the exact version, claim
+    and receipt IDs. Publication validates the completed evidence separately.
+    """
+
+    organization_id: str | UUID
+    editor: object
+    editor_token: str
+    importer: object
+    importer_token: str
+
+    def write(self, items: Iterable[Item]) -> dict[str, dict]:
+        ordered = prepare(items)
+        org = self.organization_id
+        for endpoint, operation in ((self.editor, "edit"), (self.importer, "ingest")):
+            conn = endpoint.connection if isinstance(endpoint, RunWriter) else endpoint
+            if (
+                not conn.autocommit
+                or conn.info.transaction_status != TransactionStatus.IDLE
+            ):
+                raise ValueError("batch needs idle autocommit connections")
+            if isinstance(endpoint, RunWriter) and (
+                str(endpoint.organization_id) != str(org)
+                or endpoint.operation != operation
+            ):
+                raise ValueError("run writer must match the organization and operation")
+        if isinstance(self.editor, RunWriter) != isinstance(
+            self.importer, RunWriter
+        ) or (
+            isinstance(self.editor, RunWriter)
+            and self.editor.run_id != self.importer.run_id
+        ):
+            raise ValueError("both writers must belong to the same run")
+
+        index = {x.key: x for x in ordered}
+        result, ids, fields = {}, {}, {}
+        phase = "revision"
+        try:
+            with _phase(self.editor) as conn:
+                for item in ordered:
+                    fields[item.key], _ = _resolve(item, index, ids)
+                    row = put_revision(
+                        conn,
+                        self.editor_token,
+                        org,
+                        item.contract.kind,
+                        fields[item.key],
+                        observation_id=item.observation_id,
+                        decision_id=item.decision_id,
+                        schema_version=item.contract.version,
+                        key=item.key,
+                        entity_id=item.entity_id,
+                        supersedes_version_id=item.supersedes_version_id,
+                        valid_from=item.valid_from,
+                        valid_to=item.valid_to,
+                        valid_from_open=item.valid_from_open,
+                        valid_to_open=item.valid_to_open,
+                        partners=item.partners,
+                    )
+                    ids[item.key], result[item.key] = row["entity_id"], row
+            phase = "observation"
+            with _phase(self.importer) as conn:
+                for item in ordered:
+                    row = result[item.key]
+                    row["claims"] = record_fields(
+                        conn,
+                        self.importer_token,
+                        org,
+                        row["version_id"],
+                        item.observation_id,
+                        fields[item.key],
+                    )
+            phase = "acceptance"
+            with _phase(self.editor) as conn:
+                for item in ordered:
+                    row = result[item.key]
+                    row["receipts"] = accept_fields(
+                        conn,
+                        self.editor_token,
+                        org,
+                        row["version_id"],
+                        item.decision_id,
+                        row["claims"],
+                    )
+        except Exception as exc:
+            exc.add_note(
+                f"Typed import phase {phase}. Resolve the error and replay the identical input."
+            )
+            raise
+        return result
