@@ -126,3 +126,67 @@ def test_refuse_shifted_duplicate_unknown_and_ambiguous_cells(tmp_path):
         with pytest.raises(ContractError, match=reason) as exc:
             bundle.read(path, **kwargs)
         assert "private-value" not in str(exc.value)
+
+
+def test_linked_inputs_can_have_different_headings(tmp_path, capsys):
+    package = Bundle.load(EXAMPLE)
+    instruments = tmp_path / "a.csv"
+    rooms = tmp_path / "b.csv"
+    instruments.write_text(
+        (EXAMPLE / "instruments.csv")
+        .read_text(encoding="utf-8")
+        .replace("fields.rooms", "Аудитории"),
+        encoding="utf-8",
+    )
+    rooms.write_text(
+        (EXAMPLE / "rooms.csv")
+        .read_text(encoding="utf-8")
+        .replace("fields.capacity", "Вместимость"),
+        encoding="utf-8",
+    )
+    mapping = {"Аудитории": "fields.rooms", "Вместимость": "fields.capacity"}
+    expected = package.read(EXAMPLE / "batch.jsonl")
+    assert package.read(instruments, rooms, columns=mapping) == expected
+    mapping_path = tmp_path / "columns.json"
+    mapping_path.write_text(json.dumps(mapping, ensure_ascii=False), encoding="utf-8")
+    assert (
+        main(
+            [
+                "plan",
+                str(instruments),
+                str(EXAMPLE),
+                "--include",
+                str(rooms),
+                "--columns",
+                str(mapping_path),
+            ]
+        )
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out) == package.plan(EXAMPLE / "batch.jsonl")
+    one = tmp_path / "instrument.jsonl"
+    one.write_text(
+        (EXAMPLE / "batch.jsonl").read_text(encoding="utf-8").splitlines()[0],
+        encoding="utf-8",
+    )
+    assert (
+        package.read(one, rooms, columns={"Вместимость": "fields.capacity"}) == expected
+    )
+    with pytest.raises(ContractError, match="missing input"):
+        package.read(one, rooms, columns=mapping)
+
+
+def test_placeholder_never_shadows_a_real_uuid():
+    from dataclasses import replace
+    from uuid import UUID
+
+    from andromeda_db2.extensions import Ref, prepare
+
+    room, instrument = Bundle.load(EXAMPLE).read(EXAMPLE / "batch.jsonl")
+    linked = replace(
+        instrument, fields=instrument.fields | {"rooms": [Ref(room.key), UUID(int=1)]}
+    )
+    assert prepare([room, linked]) == [room, linked]
+    # The same two references do collide when the local item names that exact entity.
+    with pytest.raises(ContractError, match="rooms"):
+        prepare([replace(room, entity_id=UUID(int=1)), linked])

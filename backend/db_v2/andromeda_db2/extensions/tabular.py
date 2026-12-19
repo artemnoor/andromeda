@@ -41,15 +41,18 @@ def template(contract, delimiter=",") -> str:
     return dest.getvalue()
 
 
-def _names(header, columns, allowed):
+def header_map(columns):
     if columns is None:
         columns = {}
     if not isinstance(columns, Mapping) or not all(
         isinstance(k, str) and isinstance(v, str) for k, v in columns.items()
     ):
         raise ContractError("columns must map input names to header names")
-    if set(columns) - set(header):
-        raise ContractError("column mapping mentions a missing input column")
+    return dict(columns)
+
+
+def _names(header, columns, allowed, unused):
+    unused.difference_update(header)
     names = [columns.get(name, name) for name in header]
     if not header or not all(header) or len(set(names)) != len(header):
         raise ContractError("missing or duplicate column")
@@ -67,7 +70,7 @@ def _cell(value, name, typ):
         raise ContractError(f"invalid {typ} in column {name}") from None
 
 
-def records(stream, contracts, resolve, delimiter=",", columns=None):
+def records(stream, contracts, resolve, delimiter, columns, unused):
     """Yield data or a row error. Never echo the original data in diagnostics."""
     allowed = set(COLUMNS)
     schema = {}
@@ -77,7 +80,7 @@ def records(stream, contracts, resolve, delimiter=",", columns=None):
         allowed.update("fields." + field for field in fields)
     reader = csv.reader(stream, delimiter=_delimiter(delimiter), strict=True)
     try:
-        names = _names(next(reader, []), columns, allowed)
+        names = _names(next(reader, []), columns, allowed, unused)
         for row in reader:
             if not row:
                 continue

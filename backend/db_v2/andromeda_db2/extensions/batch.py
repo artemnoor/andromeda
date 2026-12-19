@@ -95,6 +95,31 @@ def _check_envelope(item):
     BusinessPeriod.from_item(item)
 
 
+def _preview_ids(index):
+    """Distinguish future subjects from literal UUIDs during local preflight."""
+    known = {}
+    reserved = set()
+    for key, item in index.items():
+        if item.entity_id is not None:
+            known[key] = UUID(str(item.entity_id))
+            reserved.add(str(known[key]))
+        for raw in item.fields.values():
+            for value in raw if isinstance(raw, (list, tuple)) else (raw,):
+                if isinstance(value, (str, UUID)) and (
+                    isinstance(value, UUID) or len(value) == 36
+                ):
+                    reserved.add(str(value).lower())
+    number = 0
+    for key in index:
+        if key in known:
+            continue
+        number += 1
+        while str(UUID(int=number)) in reserved:
+            number += 1
+        known[key] = UUID(int=number)
+    return known
+
+
 def prepare(items: Iterable[Item]) -> list[Item]:
     """Collect local shape errors before the first database write."""
     index, errors, positions = {}, [], {}
@@ -117,7 +142,7 @@ def prepare(items: Iterable[Item]) -> list[Item]:
     if not index and not errors:
         raise ContractError("empty input")
     dependencies = {}
-    placeholders = {key: UUID(int=i) for key, i in positions.items()}
+    placeholders = _preview_ids(index)
     for key, item in index.items():
         try:
             _, dependencies[key] = _resolve(item, index, placeholders)

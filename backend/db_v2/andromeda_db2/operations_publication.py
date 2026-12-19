@@ -7,13 +7,13 @@ permission checks.
 """
 from __future__ import annotations
 
-import json
 import secrets
 from collections.abc import Iterable
 from datetime import date
-from decimal import Decimal
 
 from psycopg.types.json import Jsonb
+
+from andromeda_db2.json_codec import loads_exact
 
 
 def create_decision(
@@ -166,7 +166,7 @@ def _read_manifest(conn, query: str, params: tuple, exact: bool) -> dict:
     # exact values only changes this call, never the caller's connection.
     if exact:
         data = conn.execute(query + "::text", params).fetchone()[0]
-        return json.loads(data, parse_float=Decimal) if data is not None else None
+        return loads_exact(data) if data is not None else None
     return conn.execute(query, params).fetchone()[0]
 
 

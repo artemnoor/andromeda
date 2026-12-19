@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .batch import Item, Ref, prepare
 from .contract import Contract, ContractError, _unknown, install_order
-from .tabular import COLUMNS, json_lines, records
+from .tabular import COLUMNS, header_map, json_lines, records
 
 _ENVELOPE = frozenset(COLUMNS) | {"fields"}
 
@@ -133,10 +133,10 @@ class Bundle:
     ) -> list[Item]:
         """Resolve local references across JSONL, CSV and TSV files before any writes."""
         errors, items = [], []
+        columns = header_map(columns)
+        unused = set(columns)
         for source in map(Path, (path, *more)):
             tabular = source.suffix.lower() in (".csv", ".tsv")
-            if not tabular and columns is not None:
-                raise ContractError("column mapping requires CSV or TSV")
             with source.open(encoding="utf-8-sig", newline="") as src:
                 if tabular:
                     sep = (
@@ -145,7 +145,7 @@ class Bundle:
                         else ("\t" if source.suffix.lower() == ".tsv" else ",")
                     )
                     rows = records(
-                        src, self.contracts, self._table_contract, sep, columns
+                        src, self.contracts, self._table_contract, sep, columns, unused
                     )
                 else:
                     rows = json_lines(src)
@@ -159,6 +159,8 @@ class Bundle:
                         errors.append(f"{source.name} row {count} {exc}")
                 if not count:
                     errors.append(f"{source.name} empty input")
+        if unused:
+            errors.append("column mapping mentions a missing input column")
         if errors:
             raise ContractError("\n".join(errors))
         return prepare(items)

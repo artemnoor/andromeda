@@ -89,9 +89,12 @@ compares the database identities, versions, claims and receipts.
 * Provide a kind on each line when the package contains multiple kinds.
   Use `fields.key` for an application field called key. Unknown or
   repeated columns and rows of the wrong width are errors.
-* For headers in another language, pass a JSON object with `--columns`,
-  for example `{"Код":"key","Название":"fields.name"}`. Unmapped columns
-  must already use the declared names. In Python the same mapping is
+* For headers in another language, put a JSON object in a separate
+  file outside the schema directory. For example, save
+  `{"Код":"key","Название":"fields.name"}` as `mapping.json` and add
+  `--columns mapping.json` to `plan`. Unmapped columns must already
+  use declared names. Each mapping must be used by at least one table.
+  Linked JSONL files keep their normal keys. In Python the same mapping is
   `columns=` and the separator is `delimiter=` on `bundle.read`.
   To read linked files pass `bundle.read("instruments.csv", "rooms.csv")`.
   For simple imports you may pass existing `observation_id=` and
@@ -147,6 +150,9 @@ constraints retain their exact digits. Supply Python `Decimal` for fractional
 constraints. `render_json(contract.json_schema())` preserves their precision
 when exporting a schema. Decimal inputs must fit the
 [PostgreSQL 16 numeric limits](https://www.postgresql.org/docs/16/datatype-numeric.html).
+Use `exact=True` on publication reads when these values matter. It returns
+fractions and integral values wider than 19 digits as Decimal. Normal reads
+keep the caller's JSON decoder, including its rounding and integer limits.
 `after` requires a
 strictly greater value of the same numeric, date or instant type. If the
 dependent field is present its prerequisite must also be present. The

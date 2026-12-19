@@ -336,3 +336,54 @@ def test_writer_rejects_mismatched_declaration_before_persisting(db):
         found = Contract.from_installed(e, et, org["org_id"], ASSET.kind, 1)
         assert found.spec() == installed.spec()
         assert writer.write([correct])["asset-2"]["receipts"] == {}
+
+
+def test_wide_decimal_schema_import_and_exact_publication(db):
+    from andromeda_db2.extensions import render_json, value_at
+    from andromeda_db2.extensions.codec import parse_json
+
+    org = make_org(db, "wide")
+    oid = org["org_id"]
+    huge = Decimal("1e4300")
+    spec = {
+        "kind": "ext_wide",
+        "channel": "archive",
+        "version": 1,
+        "fields": {"amount": {"type": "decimal", "min": huge}},
+    }
+    contract = Contract(spec)
+    _install(db, contract)
+    et, it, _, reader = _roles(org)
+    with (
+        db.connect("editor", autocommit=True) as e,
+        db.connect("importer", autocommit=True) as i,
+        db.connect("reviewer", autocommit=True) as r,
+        db.connect("reader", autocommit=True) as rd,
+    ):
+        assert Contract.from_installed(e, et, oid, contract.kind).spec() == spec
+        assert (
+            parse_json(render_json(contract.json_schema()))["properties"]["amount"][
+                "x-min"
+            ]
+            == huge
+        )
+        writer = Writer(oid, e, et, i, it)
+        data = writer.write([_forever(org, contract, "wide", {"amount": huge})])
+        assert (
+            writer.write([_forever(org, contract, "wide", {"amount": 10**4300})])
+            == data
+        )
+        released = _publish(e, r, org, contract, "wide", date(2026, 1, 1))
+        doc = pub.read_release(rd, reader, released["release_id"], exact=True)
+        amount = doc["entries"][0]["canonical"]["fields"]["amount"]
+        assert isinstance(amount, Decimal) and amount == huge
+        now = rd.execute("select clock_timestamp()").fetchone()[0]
+        hist = value_at(
+            rd,
+            reader,
+            contract.kind,
+            data["wide"]["entity_id"],
+            valid_on=date(2026, 1, 1),
+            known_at=now,
+        )
+        assert hist["canonical_json"]["fields"]["amount"] == huge

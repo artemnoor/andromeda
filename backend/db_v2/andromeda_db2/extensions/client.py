@@ -23,6 +23,8 @@ def wire(value):
         return value.isoformat()
     if isinstance(value, UUID):
         return str(value)
+    if type(value) is int and not -(2**63) <= value < 2**63:
+        return decimal_text(Decimal(value))
     if isinstance(value, Decimal):
         return decimal_text(value)
     if isinstance(value, float):

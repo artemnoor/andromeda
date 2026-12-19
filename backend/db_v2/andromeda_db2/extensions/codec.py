@@ -5,6 +5,12 @@ from __future__ import annotations
 import json
 from decimal import Decimal
 
+from andromeda_db2.json_codec import (
+    MAX_FRACTION_DIGITS,
+    MAX_INTEGER_DIGITS,
+    loads_exact,
+)
+
 
 class ContractError(ValueError):
     """Diagnostic includes a field path without echoing the observed record."""
@@ -14,8 +20,8 @@ def decimal_text(value: Decimal) -> str:
     """Check PostgreSQL numeric bounds before expanding an exponent."""
     if (
         not value.is_finite()
-        or value.adjusted() >= 131072
-        or value.as_tuple().exponent < -16383
+        or value.adjusted() >= MAX_INTEGER_DIGITS
+        or value.as_tuple().exponent < -MAX_FRACTION_DIGITS
     ):
         raise ContractError("expected a finite PostgreSQL numeric")
     return format(value, "f")
@@ -35,11 +41,8 @@ def _invalid_constant(_):
 
 
 def parse_json(source: str):
-    return json.loads(
-        source,
-        object_pairs_hook=_pairs,
-        parse_constant=_invalid_constant,
-        parse_float=Decimal,
+    return loads_exact(
+        source, object_pairs_hook=_pairs, parse_constant=_invalid_constant
     )
 
 
@@ -51,6 +54,8 @@ def render_json(value) -> str:
     """
 
     def encode(v, spaces):
+        if type(v) is int and v.bit_length() > 63:
+            return decimal_text(Decimal(v))
         if isinstance(v, Decimal):
             return decimal_text(v)
         if isinstance(v, dict) and v:
