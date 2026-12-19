@@ -1,0 +1,20 @@
+{
+  "shelves.csv": {
+    "kind": "ext_shelf",
+    "version": 1,
+    "separator": "semicolon",
+    "columns": {"Код": "key", "Название": "fields.label"}
+  },
+  "volumes.tsv": {
+    "kind": "ext_volume",
+    "version": 1,
+    "local": ["shelf"],
+    "columns": {
+      "Код": "key",
+      "Название": "fields.title",
+      "Полка": "fields.shelf",
+      "Экземпляров": "fields.copies",
+      "Цена": "fields.price"
+    }
+  }
+}

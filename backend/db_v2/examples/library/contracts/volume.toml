@@ -1,0 +1,19 @@
+kind = "ext_volume"
+channel = "library"
+version = 1
+
+[fields.title]
+type = "text"
+
+[fields.shelf]
+type = "reference"
+target = "ext_shelf"
+
+[fields.copies]
+type = "integer"
+min = 1
+
+[fields.price]
+type = "decimal"
+min = 0
+required = false

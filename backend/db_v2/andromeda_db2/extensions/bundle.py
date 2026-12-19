@@ -3,15 +3,37 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import date
 from pathlib import Path
 
-from .batch import Item, Ref, prepare
+from .batch import Item, Ref, _ordered
 from .contract import Contract, ContractError, _unknown, install_order
-from .tabular import COLUMNS, header_map, json_lines, records
+from .layout import Sources
+from .tabular import COLUMNS
 
 _ENVELOPE = frozenset(COLUMNS) | {"fields"}
+
+
+_EVIDENCE = ("observation_id", "decision_id")
+
+
+def _bind(data, evidence, defaults, preview):
+    if evidence is not None:
+        key = data.get("key")
+        if not isinstance(key, str) or key not in evidence:
+            raise ContractError("missing evidence for input key")
+        pair = evidence[key]
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            raise ContractError("expected an observation and decision pair")
+        if any(name in data for name in _EVIDENCE):
+            raise ContractError("evidence conflicts with identifiers in input")
+        data.update(zip(_EVIDENCE, pair, strict=True))
+    for name, value in zip(_EVIDENCE, defaults, strict=True):
+        if name in data and data[name] is None:
+            raise ContractError(f"{name} cannot be null")
+        if preview or value is not None:
+            data.setdefault(name, value)
 
 
 def _unpack(value):
@@ -65,18 +87,12 @@ class Bundle:
                 (c.kind, c.version): c.install(owner_connection) for c in self.contracts
             }
 
-    def _item(self, data, observation_id, decision_id) -> Item:
+    def _item(self, data) -> Item:
         if not isinstance(data, dict):
             raise ContractError("expected an object")
         extra = list(_unknown(data, _ENVELOPE, "item"))
         if extra:
             raise ContractError(", ".join(extra))
-        for name, value in (
-            ("observation_id", observation_id),
-            ("decision_id", decision_id),
-        ):
-            if value is not None:
-                data.setdefault(name, value)
         missing = sorted(
             {"key", "kind", "fields", "observation_id", "decision_id"} - data.keys()
         )
@@ -122,58 +138,109 @@ class Bundle:
             data["kind"] = next(iter(self._latest))
         return self._resolve(data)
 
+    def _scan(
+        self,
+        paths,
+        *,
+        preview,
+        observation_id=None,
+        decision_id=None,
+        evidence=None,
+        delimiter=None,
+        columns=None,
+        layout=None,
+    ):
+        sources = Sources(paths, layout=layout, delimiter=delimiter, columns=columns)
+        if evidence is not None and (
+            not isinstance(evidence, Mapping)
+            or observation_id is not None
+            or decision_id is not None
+        ):
+            raise ContractError("use an evidence mapping by key without default IDs")
+        errors, items, locations = [], [], []
+        for source in sources.paths:
+            count = 0
+            try:
+                with source.open(encoding="utf-8-sig", newline="") as src:
+                    rows = sources.rows(
+                        source, src, self.contracts, self._table_contract
+                    )
+                    for count, data in enumerate(rows, 1):
+                        loc = f"{source.name} row {count}"
+                        try:
+                            if isinstance(data, ContractError):
+                                raise data
+                            if isinstance(data, dict):
+                                _bind(
+                                    data,
+                                    evidence,
+                                    (observation_id, decision_id),
+                                    preview,
+                                )
+                            items.append(self._item(data))
+                            locations.append(loc)
+                        except (ValueError, TypeError) as exc:
+                            errors.append(f"{loc} {exc}")
+                    if not count:
+                        errors.append(f"{source.name} empty input")
+            except ContractError as exc:
+                errors.append(f"{source.name} {exc}")
+        if sources.unused:
+            errors.append("column mapping mentions a missing input column")
+        if (
+            evidence is not None
+            and not errors
+            and set(evidence)
+            != {item.key for item in items if isinstance(item.key, str)}
+        ):
+            errors.append("evidence must match the input keys exactly")
+        if errors:
+            raise ContractError("\n".join(errors))
+        return _ordered(items, preview=preview, locations=locations)
+
     def read(
         self,
         path: str | Path,
         *more,
         observation_id=None,
         decision_id=None,
+        evidence=None,
         delimiter: str | None = None,
         columns=None,
+        layout=None,
     ) -> list[Item]:
-        """Resolve local references across JSONL, CSV and TSV files before any writes."""
-        errors, items = [], []
-        columns = header_map(columns)
-        unused = set(columns)
-        for source in map(Path, (path, *more)):
-            tabular = source.suffix.lower() in (".csv", ".tsv")
-            with source.open(encoding="utf-8-sig", newline="") as src:
-                if tabular:
-                    sep = (
-                        delimiter
-                        if delimiter is not None
-                        else ("\t" if source.suffix.lower() == ".tsv" else ",")
-                    )
-                    rows = records(
-                        src, self.contracts, self._table_contract, sep, columns, unused
-                    )
-                else:
-                    rows = json_lines(src)
-                count = 0
-                for count, data in enumerate(rows, 1):
-                    try:
-                        if isinstance(data, ContractError):
-                            raise data
-                        items.append(self._item(data, observation_id, decision_id))
-                    except (ValueError, TypeError) as exc:
-                        errors.append(f"{source.name} row {count} {exc}")
-                if not count:
-                    errors.append(f"{source.name} empty input")
-        if unused:
-            errors.append("column mapping mentions a missing input column")
-        if errors:
-            raise ContractError("\n".join(errors))
-        return prepare(items)
+        """Resolve input rows and bind all evidence before any writes.
 
-    def plan(self, path: str | Path, *more, **options) -> dict:
-        """Return counts only. Avoid copying any observed values or object IDs to logs."""
-        rows = self.read(path, *more, **options)
+        evidence maps the exact input keys to pairs (observation_id, decision_id).
+        A layout pins each table to a kind and a version and namespaces its keys.
+        """
+        return self._scan(
+            (path, *more),
+            preview=False,
+            layout=layout,
+            evidence=evidence,
+            observation_id=observation_id,
+            decision_id=decision_id,
+            delimiter=delimiter,
+            columns=columns,
+        )
+
+    def plan(self, path: str | Path, *more, preview=False, **options) -> dict:
+        """Check shapes and links. Only a preview permits absent evidence and never returns rows."""
+        rows = self._scan((path, *more), preview=preview, **options)
         versions = Counter(
             f"{item.contract.kind}@{item.contract.version}" for item in rows
         )
-        return {
+        result = {
             "rows": len(rows),
             "versions": dict(sorted(versions.items())),
             "channels": sorted({item.contract.channel for item in rows}),
             "prerequisites": self.prerequisites(),
         }
+        if preview:
+            result["preview"] = True
+            result["missing"] = {
+                name: sum(getattr(item, name) is None for item in rows)
+                for name in _EVIDENCE
+            }
+        return result

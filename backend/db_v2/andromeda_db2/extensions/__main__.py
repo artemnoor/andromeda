@@ -10,9 +10,8 @@ from pathlib import Path
 from .bundle import Bundle
 from .codec import render_json
 from .contract import Contract, ContractError, builtin_kinds, parse_json
+from .layout import SEPARATORS, scaffold
 from .tabular import template
-
-SEPARATORS = {"comma": ",", "semicolon": ";", "tab": "\t"}
 
 
 def _output(path, content):
@@ -47,7 +46,7 @@ def main(argv=None):
     commands = cli.add_subparsers(dest="action", required=True)
     commands.add_parser("targets", help="List built-in kinds for reference fields")
     plan = commands.add_parser(
-        "plan", help="Check a mixed JSONL batch, including references and dates"
+        "plan", help="Check JSONL and delimited tables, including references and dates"
     )
     plan.add_argument("records", type=Path)
     plan.add_argument("paths", nargs="+", type=Path)
@@ -61,6 +60,25 @@ def main(argv=None):
     plan.add_argument("--separator", choices=SEPARATORS)
     plan.add_argument(
         "--columns", type=Path, help="JSON mapping of source to canonical column names"
+    )
+    plan.add_argument(
+        "--layout", type=Path, help="JSON file describing each source table"
+    )
+    plan.add_argument(
+        "--preview",
+        action="store_true",
+        help="Report missing observations and decisions without supplying IDs",
+    )
+    draft = commands.add_parser(
+        "scaffold", help="Draft a contract and mapping from a CSV or TSV header"
+    )
+    draft.add_argument("table", type=Path)
+    draft.add_argument("--kind", required=True)
+    draft.add_argument("--channel", required=True)
+    draft.add_argument("--key-column", required=True)
+    draft.add_argument("--separator", choices=SEPARATORS)
+    draft.add_argument(
+        "-o", "--output", type=Path, required=True, help="New directory for the drafts"
     )
     sheet = commands.add_parser(
         "template", help="Create a flat CSV or TSV input from a declaration"
@@ -116,8 +134,19 @@ def main(argv=None):
                 *args.include,
                 delimiter=SEPARATORS.get(args.separator),
                 columns=columns,
+                layout=args.layout,
+                preview=args.preview,
             )
             print(json.dumps(result, indent=2))
+        elif args.action == "scaffold":
+            scaffold(
+                args.table,
+                args.kind,
+                args.channel,
+                args.key_column,
+                args.output,
+                args.separator,
+            )
         elif args.action == "template":
             default = (
                 "tab"

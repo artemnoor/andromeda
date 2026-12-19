@@ -58,6 +58,78 @@ these example identifiers in a disposable database and replays the batch.
   DDL as part of a migration. Use `--transaction` only for standalone SQL
   in an isolated marked database under the owner with stop-on-error.
 
+## Start from a table you already have
+
+The synthetic library sample uses [shelves.csv](examples/library/shelves.csv)
+and [volumes.tsv](examples/library/volumes.tsv) as supplied. Both use codes
+such as `001`, both have a column named `Название`, and the two tables
+use different separators. There are no observation IDs in the source files.
+
+To start a new type with your own headers, use a fresh destination folder.
+The following example works with the shelf file alone.
+
+```powershell
+python -m andromeda_db2.extensions scaffold examples/library/shelves.csv --kind ext_shelf --channel library --separator semicolon --key-column "Код" -o draft
+python -m andromeda_db2.extensions plan examples/library/shelves.csv draft/contracts --layout draft/layout.json --preview
+```
+
+`scaffold` reads only the UTF-8 header and produces an editable JSON
+contract under `draft/contracts` plus a separate input mapping. The initial
+fields are required text. Review their types, names, descriptions, evidence
+and optionality. If you rename a field, update its mapping too. The selected
+key is used for idempotency. To retain a business code in the payload, also
+provide it as a declared field. Keep the mapping file outside the contracts
+directory. Review any source headings before sharing these drafts.
+
+For a linked example, use the [reviewed contracts](examples/library/contracts)
+and [layout](examples/library/layout.json) already in the repository.
+
+```powershell
+python -m andromeda_db2.extensions plan examples/library/volumes.tsv examples/library/contracts --include examples/library/shelves.csv --layout examples/library/layout.json --preview
+```
+
+Expect four rows, four missing observations and four missing decisions.
+Preview checks fields, links and periods, including linked rows that come
+later. It reports counts only and allows absent evidence. Explicit nulls and
+malformed identifiers still fail. Remove `--preview` to require evidence.
+A successful offline check cannot establish database permissions, ownership
+or the contents of an observation.
+
+* Each filename in the layout must match an explicitly supplied input.
+  Each entry fixes `kind`, `version` and every column, including `key`.
+  CSV uses a comma by default and TSV uses a tab. An optional `separator`
+  can be `semicolon`, `comma` or `tab`. Use the layout on its own without
+  global `--columns` or `--separator`.
+* A layout prefixes keys with the kind, for example `ext_shelf:002`.
+  List reference field names under `local` to interpret a cell as a raw
+  key of the target kind. A list uses a JSON array of strings. Keep leading
+  zeros. An initial @ is literal in these fields. An ordinary reference
+  outside `local` accepts a UUID or an explicit link like `@ext_shelf:002`.
+* Keep command keys stable for an exact retry. Use a fresh input key for
+  a correction and bind it to the entity, prior version and new evidence.
+  Switching from a layout to a generic table changes keys unless you
+  supply their full, prefixed form.
+
+An adapter can supply evidence without editing either table. In this example
+`evidence_by_key` is a dictionary from each of the four prefixed keys to
+its actual pair `(observation_id, decision_id)`. Missing and extra keys,
+and attempts to mix the dictionary with inline or default IDs, fail.
+
+```python
+from pathlib import Path
+from andromeda_db2.extensions import Bundle
+
+folder = Path("examples/library")
+bundle = Bundle.load(folder / "contracts")
+items = bundle.read(folder / "volumes.tsv", folder / "shelves.csv",
+                    layout=folder / "layout.json", evidence=evidence_by_key)
+result = writer.write(items)
+```
+
+See the [end-to-end test](tests/test_0513_layout.py) for installation,
+role connections, distinct evidence per row, reversed replay, publication,
+exact decimal reads and verification.
+
 ## Import a spreadsheet export
 
 Start with a UTF-8 table. The header includes the input key, business

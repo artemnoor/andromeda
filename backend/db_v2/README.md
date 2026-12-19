@@ -12,6 +12,9 @@ upgrading a schema and publication of a new type. The current head is
 `0012_extension`. See [the upgrade checklist](#stage-0513--upgrade-checklist)
 before applying it to an isolated database with existing rows.
 
+For existing CSV or TSV files, [draft a type from the headers and preview
+linked tables](EXTENSIONS.md#start-from-a-table-you-already-have) offline.
+
 ## Layout
 
 - `andromeda_db2/config.py` — isolated target guard. Migrations require:

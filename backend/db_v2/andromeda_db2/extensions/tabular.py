@@ -70,9 +70,11 @@ def _cell(value, name, typ):
         raise ContractError(f"invalid {typ} in column {name}") from None
 
 
-def records(stream, contracts, resolve, delimiter, columns, unused):
+def records(stream, contracts, resolve, delimiter, columns, unused, *, sheet=None):
     """Yield data or a row error. Never echo the original data in diagnostics."""
     allowed = set(COLUMNS)
+    if sheet is not None:
+        allowed.difference_update({"kind", "version"})
     schema = {}
     for c in contracts:
         fields = c.spec()["fields"]
@@ -80,7 +82,10 @@ def records(stream, contracts, resolve, delimiter, columns, unused):
         allowed.update("fields." + field for field in fields)
     reader = csv.reader(stream, delimiter=_delimiter(delimiter), strict=True)
     try:
-        names = _names(next(reader, []), columns, allowed, unused)
+        header = next(reader, [])
+        names = _names(header, columns, allowed, unused)
+        if sheet is not None and set(header) != set(columns):
+            raise ContractError("layout must bind every input column exactly once")
         for row in reader:
             if not row:
                 continue
@@ -105,7 +110,10 @@ def records(stream, contracts, resolve, delimiter, columns, unused):
                         raise ContractError(
                             f"column {name} is absent from {contract.kind} v{contract.version}"
                         )
-                    fields[key] = _cell(value, name, rules[key]["type"])
+                    if sheet is not None and key in sheet.local:
+                        fields[key] = sheet.link(value, rules[key])
+                    else:
+                        fields[key] = _cell(value, name, rules[key]["type"])
                 data["fields"] = fields
                 yield data
             except ContractError as exc:

@@ -70,7 +70,7 @@ def _resolve(item, index, ids):
     return item.contract.validate(result), parents
 
 
-def _check_envelope(item):
+def _check_envelope(item, *, preview):
     if not isinstance(item, Item) or not isinstance(item.contract, Contract):
         raise ContractError("expected an Item with a Contract")
     if not isinstance(item.key, str) or not item.key.strip():
@@ -81,7 +81,10 @@ def _check_envelope(item):
         raise ContractError("corrections require entity_id")
     if not isinstance(item.partners, (tuple, list)):
         raise ContractError("partners must be a sequence")
-    ids = [item.observation_id, item.decision_id, *item.partners]
+    ids = list(item.partners)
+    for value in (item.observation_id, item.decision_id):
+        if value is not None or not preview:
+            ids.append(value)
     ids += [x for x in (item.entity_id, item.supersedes_version_id) if x is not None]
     try:
         for value in ids:
@@ -122,23 +125,29 @@ def _preview_ids(index):
 
 def prepare(items: Iterable[Item]) -> list[Item]:
     """Collect local shape errors before the first database write."""
+    return _ordered(items)
+
+
+def _ordered(items, *, preview=False, locations=None):
+    """Only a count-only preview may have an unbound observation or decision."""
     index, errors, positions = {}, [], {}
     declarations = {}
     for number, item in enumerate(items, 1):
+        loc = locations[number - 1] if locations else f"row {number}"
         try:
-            _check_envelope(item)
+            _check_envelope(item, preview=preview)
             if item.key in index:
                 raise ContractError(
-                    f"duplicate key, first seen at row {positions[item.key]}"
+                    f"duplicate key, first seen at {positions[item.key]}"
                 )
             contract_key = item.contract.kind, item.contract.version
             first = declarations.setdefault(contract_key, item.contract)
             if first is not item.contract and first.spec() != item.contract.spec():
                 raise ContractError(f"conflicting declarations for {contract_key}")
-            positions[item.key] = number
+            positions[item.key] = loc
             index[item.key] = item
         except ContractError as exc:
-            errors.append(f"row {number} {exc}")
+            errors.append(f"{loc} {exc}")
     if not index and not errors:
         raise ContractError("empty input")
     dependencies = {}
@@ -147,7 +156,7 @@ def prepare(items: Iterable[Item]) -> list[Item]:
         try:
             _, dependencies[key] = _resolve(item, index, placeholders)
         except ContractError as exc:
-            errors.append(f"row {positions[key]} {exc}")
+            errors.append(f"{positions[key]} {exc}")
     if errors:
         raise ContractError("\n".join(errors))
     children = {}
