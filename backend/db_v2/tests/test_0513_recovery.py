@@ -3,6 +3,7 @@
 import psycopg
 import pytest
 from auth_helpers import seed_provenance, setup_org_roles
+from psycopg.pq import TransactionStatus
 from test_0512_legacy import _upgrade
 from test_0512_legacy import legacy as legacy  # noqa: PLC0414
 from test_0513_ingest import Intake
@@ -138,9 +139,22 @@ def test_pinned_resume_after_committed_quarantine(db):
             autocommit = True
             closed = False
             info = i.info
+            transaction = i.transaction
+
+            def __init__(self, *, break_window=False):
+                self.break_window = break_window
+                self.window_observations = 0
 
             def execute(self, sql, params):
                 cursor = i.execute(sql, params)
+                if (
+                    self.break_window
+                    and "prv.record_observation" in sql
+                    and self.info.transaction_status == TransactionStatus.INTRANS
+                ):
+                    self.window_observations += 1
+                    if self.window_observations == 65:
+                        raise RuntimeError("interrupted inside window")
                 if "ing.quarantine_row" in sql:
                     raise RuntimeError("interrupted after commit")
                 return cursor
@@ -165,6 +179,23 @@ def test_pinned_resume_after_committed_quarantine(db):
         r.autocommit = True
         with pytest.raises(ValueError, match="dedicated"):
             run(e)
+        with pytest.raises(RuntimeError, match="interrupted inside window"):
+            run(Interrupted(break_window=True))
+        assert i.info.transaction_status == TransactionStatus.IDLE
+        with db.admin() as c:
+            # One university line and 64 later rows committed. Row 65 was
+            # executed but neither its value nor its capture may survive.
+            assert c.execute(
+                """SELECT count(*), count(*) FILTER (WHERE locator_type='line')
+                     FROM prv.observation o JOIN prv.document_fragment f ON f.id=o.fragment_id"""
+            ).fetchone() == (67, 65)
+            assert c.execute(
+                """SELECT count(*) FROM ing.run_effect
+                    WHERE relation_name='prv.observation' AND action='INSERT'"""
+            ).fetchone() == (67,)
+            assert c.execute("SELECT status FROM ing.ingestion_run").fetchall() == [
+                ("running",)
+            ]
         with pytest.raises(RuntimeError, match="interrupted after commit"):
             run(Interrupted())
         assert not i.execute(

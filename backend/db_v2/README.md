@@ -269,6 +269,14 @@ in the research repository under evolution-03/campus.
   elapsed time. The editor locks the row with ing.prepare_finish in its own
   transaction before importer unlock and editor finish. Follow the BMSTU
   adapter for cleanup, deterministic evidence and replay. No transaction pooling.
+* On 0012 the pinned adapter commits at most 64 commands in one role before
+  starting another window. Observations precede component writes. Claims
+  and evidence links precede acceptance. A failure rolls back the open
+  window. Replay the same input and key to resume. Quarantine keeps its
+  single-row commit boundary. The original source adapter version identifies
+  the mapping, which is unchanged. The effect receipt records the new
+  transaction boundaries. An individual window is atomic. The full import
+  is resumable and finalization verifies its effects across all windows.
 * Identity splits reserve IDs. Materialize organization and non-joint program
   targets using core.materialize_split_organization or prg.materialize_split_program
   with the exact change and source IDs, new evidence and explicit typed data.

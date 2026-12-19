@@ -25,7 +25,7 @@ from typing import Any
 from psycopg.pq import TransactionStatus
 from psycopg.types.json import Jsonb
 
-from andromeda_db2.intake import claim_run
+from andromeda_db2.intake import RunWriter, claim_run
 
 SOURCE_REVISION = "70d780f3d0c59f3ca2b6b8428136d039af93cfd7"
 SOURCE_COMMIT_TIME = datetime(2026, 12, 12, 9, 2, 52, tzinfo=UTC)
@@ -320,11 +320,36 @@ SUPPORTED_PREDICATES: dict[str, list[tuple[str, str, str]]] = {
 }
 
 
-def _record_version_facts(
+class _CommandWindow:
+    """Bound transaction size, preserving every SQL command and its receipt.
+
+    One role at a time holds the run row. Flush before handing work to
+    another role. On exception ExitStack rolls back just the open window.
+    The preceding windows are durable and replayable with the original keys.
+    """
+
+    def __init__(self, cleanup: ExitStack, writer: RunWriter):
+        self._writer = writer
+        self._pending = cleanup.enter_context(ExitStack())
+        self._used = 0
+
+    def execute(self, query, params):
+        if self._used == 64:
+            self.flush()
+        if not self._used:
+            self._connection = self._pending.enter_context(self._writer.transaction())
+        self._used += 1
+        return self._connection.execute(query, params)
+
+    def flush(self):
+        self._pending.close()
+        self._used = 0
+
+
+def _claim_version_facts(
     *,
     importer_conn,
     importer_token: str,
-    editor_conn,
     editor_token: str,
     org_id: str,
     decision_id: str,
@@ -335,9 +360,8 @@ def _record_version_facts(
     fields: dict[str, Any],
     key: str,
     resumable: bool = False,
-) -> dict[str, int]:
-    """Create observation-bound claims, evidence links and accepted_fact receipts."""
-    counts = {"claims": 0, "evidence_links": 0, "accepted_facts": 0}
+):
+    """Yield receipt arguments after creating each observation-bound claim and link."""
     for predicate, value_type, field_name in SUPPORTED_PREDICATES.get(kind, []):
         value = fields.get(field_name)
         if value is None:
@@ -371,24 +395,33 @@ def _record_version_facts(
                     %s,%s::uuid,%s::uuid,%s::uuid,NULL,'supports','primary',NULL,'available')""",
                 (importer_token, org_id, claim_id, observation_id),
             )
-        counts["claims"] += 1
-        counts["evidence_links"] += 1
-        editor_conn.execute(
-            """SELECT prv.accept_fact(
-                p_token=>%s, p_organization_id=>%s::uuid,
-                p_canonical_target_kind=>%s, p_canonical_target_id=>%s::uuid,
-                p_canonical_version_id=>%s::uuid, p_predicate=>%s,
-                p_claim_ids=>ARRAY[%s::uuid], p_scope_kind=>'organization',
-                p_scope_id=>%s::uuid, p_decision_id=>%s::uuid,
-                p_policy_ref=>%s, p_idempotency_key=>%s)""",
-            (
-                editor_token, org_id, kind, entity_id, version_id, predicate,
-                claim_id, org_id, decision_id, f"{ADAPTER_VERSION}:{key}",
-                f"{key}:{predicate}",
-            ),
+        yield (
+            editor_token, org_id, kind, entity_id, version_id, predicate,
+            claim_id, org_id, decision_id, f"{ADAPTER_VERSION}:{key}",
+            f"{key}:{predicate}",
         )
-        counts["accepted_facts"] += 1
-    return counts
+
+
+def _accept_fact(editor_conn, params):
+    editor_conn.execute(
+        """SELECT prv.accept_fact(
+            p_token=>%s, p_organization_id=>%s::uuid,
+            p_canonical_target_kind=>%s, p_canonical_target_id=>%s::uuid,
+            p_canonical_version_id=>%s::uuid, p_predicate=>%s,
+            p_claim_ids=>ARRAY[%s::uuid], p_scope_kind=>'organization',
+            p_scope_id=>%s::uuid, p_decision_id=>%s::uuid,
+            p_policy_ref=>%s, p_idempotency_key=>%s)""",
+        params,
+    )
+
+
+def _record_version_facts(*, editor_conn, **version) -> dict[str, int]:
+    """Standalone single-version adapter, also used with pre-0012 schemas."""
+    count = 0
+    for args in _claim_version_facts(**version):
+        _accept_fact(editor_conn, args)
+        count += 1
+    return {"claims": count, "evidence_links": count, "accepted_facts": count}
 
 
 def import_academic_slice(
@@ -632,21 +665,10 @@ def _import_academic_slice(
         ),
     ).fetchone()[0]
 
-    provenance_counts = {"claims": 0, "evidence_links": 0, "accepted_facts": 0}
+    versions = []
 
-    def record_facts(**kwargs) -> None:
-        got = _record_version_facts(
-            resumable=True,
-            importer_conn=importer_conn,
-            importer_token=importer_token,
-            editor_conn=editor_conn,
-            editor_token=editor_token,
-            org_id=org_id,
-            decision_id=decision_id,
-            **kwargs,
-        )
-        for k, v in got.items():
-            provenance_counts[k] += v
+    def record_facts(**version) -> None:
+        versions.append(version)
 
     record_facts(
         observation_id=uni_obs,
@@ -658,6 +680,7 @@ def _import_academic_slice(
     )
 
     # Record observations for all remaining rows with explicit quarantine status.
+    intake = _CommandWindow(cleanup, importer_conn)
     observations: dict[str, dict[str, str]] = {family: {} for family in DATA_PATHS}
     for family, rel in DATA_PATHS.items():
         obs_map = observations[family]
@@ -670,7 +693,7 @@ def _import_academic_slice(
             status = "quarantined" if reason else "ok"
             epistemic = "unverified" if reason else "known"
             obs_id = str(
-                importer_conn.execute(
+                intake.execute(
                     """SELECT prv.record_observation(p_token=>%s, p_organization_id=>%s::uuid,
                         p_artifact_id=>%s::uuid, p_edition_id=>%s::uuid, p_locator_type=>'line',
                         p_locator_value=>%s, p_raw_value=>%s, p_dataset_name=>%s,
@@ -694,6 +717,8 @@ def _import_academic_slice(
             )
             obs_map[row["external_key"]] = obs_id
 
+    intake.flush()
+    editor_conn = _CommandWindow(cleanup, editor_conn)
     components: list[dict[str, str]] = []
     relations_count = 0
     ext_ids_count = 0
@@ -1298,6 +1323,27 @@ def _import_academic_slice(
         tax_key: {"taxonomy_id": str(info["taxonomy_id"]), "version_id": str(info["version_id"]),
                   "version": info["version"], "category_count": info["category_count"]}
         for tax_key, info in taxonomies_report.items()
+    }
+
+    # Do not let a role read uncommitted results from another session.
+    # This pinned slice fits in memory. Keep the claim order and the
+    # original stable keys, including across a crash between these phases.
+    editor_conn.flush()
+    receipts = [
+        params
+        for version in versions
+        for params in _claim_version_facts(
+            resumable=True, importer_conn=intake, importer_token=importer_token,
+            editor_token=editor_token, org_id=org_id, decision_id=decision_id,
+            **version,
+        )
+    ]
+    intake.flush()
+    for params in receipts:
+        _accept_fact(editor_conn, params)
+    editor_conn.flush()
+    provenance_counts = {
+        "claims": len(receipts), "evidence_links": len(receipts), "accepted_facts": len(receipts)
     }
 
     # Quarantine items (preserve raw observations)

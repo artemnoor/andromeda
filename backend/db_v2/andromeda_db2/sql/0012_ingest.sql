@@ -348,6 +348,20 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION ing._replay_key(text,jsonb) FROM PUBLIC;
 
+-- Initialize the capture at reservation time. Avoid a second update of
+-- every key and keep failed -> in_progress retries in their new transaction.
+CREATE FUNCTION ing._begin_capture() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+    PERFORM pg_current_xact_id();
+    NEW.capture_tx:=ing._transaction_key();
+    NEW.effect_refs:='[]';
+    RETURN NEW;
+END $$;
+CREATE TRIGGER begin_capture BEFORE INSERT OR UPDATE OF state ON ing.idempotency_record
+   FOR EACH ROW WHEN (NEW.state='in_progress') EXECUTE FUNCTION ing._begin_capture();
+REVOKE ALL ON FUNCTION ing._begin_capture() FROM PUBLIC;
+
 ALTER FUNCTION ing.idempotent_lookup(text,text,text) RENAME TO _lookup_v11;
 CREATE FUNCTION ing.idempotent_lookup(p_scope text,p_key text,p_digest text) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
@@ -360,13 +374,8 @@ DECLARE
     tx text;
 BEGIN
     stored := ing._lookup_v11(p_scope,p_key,p_digest);
-    IF nullif(btrim(p_key),'') IS NULL THEN RETURN stored; END IF;
+    IF stored IS NULL THEN RETURN NULL; END IF;
     tx:=ing._transaction_key();
-    IF stored IS NULL THEN
-        UPDATE ing.idempotency_record SET capture_tx=tx,effect_refs='[]'
-         WHERE scope=p_scope AND idempotency_key=p_key AND state='in_progress';
-        RETURN NULL;
-    END IF;
     SELECT effect_refs INTO refs FROM ing.idempotency_record
         WHERE scope=p_scope AND idempotency_key=p_key;
     -- A nested replay can contribute evidence to an enclosing operation,
