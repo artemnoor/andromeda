@@ -14,6 +14,7 @@ from andromeda_db2.intake import RunWriter
 
 from .client import accept_fields, put_revision, record_fields
 from .contract import Contract, ContractError
+from .fields import TYPES, nonempty
 from .period import BusinessPeriod
 
 
@@ -73,7 +74,7 @@ def _resolve(item, index, ids):
 def _check_envelope(item, *, preview):
     if not isinstance(item, Item) or not isinstance(item.contract, Contract):
         raise ContractError("expected an Item with a Contract")
-    if not isinstance(item.key, str) or not item.key.strip():
+    if not nonempty(item.key):
         raise ContractError("a nonempty key is required")
     if not isinstance(item.fields, Mapping):
         raise ContractError("fields must be a mapping")
@@ -87,8 +88,8 @@ def _check_envelope(item, *, preview):
             ids.append(value)
     ids += [x for x in (item.entity_id, item.supersedes_version_id) if x is not None]
     try:
-        for value in ids:
-            UUID(str(value))
+        if not all(TYPES["uuid"].valid(value, {}) for value in ids):
+            raise ContractError("invalid UUID in item metadata")
         if len({UUID(str(v)) for v in item.partners}) != len(item.partners):
             raise ContractError("duplicate partner")
     except ContractError:

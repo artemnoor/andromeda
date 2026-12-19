@@ -10,7 +10,7 @@ from pathlib import Path
 from .bundle import Bundle
 from .codec import render_json
 from .contract import Contract, ContractError, builtin_kinds, parse_json
-from .layout import SEPARATORS, scaffold
+from .layout import SEPARATORS, default_separator, scaffold
 from .tabular import template
 
 
@@ -76,6 +76,9 @@ def main(argv=None):
     draft.add_argument("--kind", required=True)
     draft.add_argument("--channel", required=True)
     draft.add_argument("--key-column", required=True)
+    draft.add_argument(
+        "--key-field", help="Keep a separate text field with the source key"
+    )
     draft.add_argument("--separator", choices=SEPARATORS)
     draft.add_argument(
         "-o", "--output", type=Path, required=True, help="New directory for the drafts"
@@ -146,13 +149,10 @@ def main(argv=None):
                 args.key_column,
                 args.output,
                 args.separator,
+                key_field=args.key_field,
             )
         elif args.action == "template":
-            default = (
-                "tab"
-                if args.output and args.output.suffix.lower() == ".tsv"
-                else "comma"
-            )
+            default = default_separator(args.output)
             _output(
                 args.output,
                 template(

@@ -60,13 +60,17 @@ def builtin_kinds() -> tuple[str, ...]:
     return tuple(sorted(set(json.loads(source.read_text(encoding="utf-8")).values())))
 
 
+def valid_field_name(name):
+    return (
+        isinstance(name, str)
+        and name not in RESERVED
+        and re.fullmatch("[a-z][a-z0-9_]{0,47}", name) is not None
+    )
+
+
 def _field(name, field):
     path = f"fields.{name}"
-    if (
-        not isinstance(name, str)
-        or not re.fullmatch("[a-z][a-z0-9_]{0,47}", name)
-        or name in RESERVED
-    ):
+    if not valid_field_name(name):
         raise ContractError(f"{path} is reserved or invalid")
     if (
         not isinstance(field, dict)

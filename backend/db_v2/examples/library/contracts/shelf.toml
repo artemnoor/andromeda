@@ -2,6 +2,9 @@ kind = "ext_shelf"
 channel = "library"
 version = 1
 
+[fields.code]
+type = "text"
+
 [fields.label]
 type = "text"
 max_length = 80

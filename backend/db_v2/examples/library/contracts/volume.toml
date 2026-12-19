@@ -2,6 +2,9 @@ kind = "ext_volume"
 channel = "library"
 version = 1
 
+[fields.code]
+type = "text"
+
 [fields.title]
 type = "text"
 

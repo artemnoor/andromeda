@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import csv
 import json
-import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from itertools import count
 from pathlib import Path
 
 from .codec import ContractError, parse_json
-from .contract import RESERVED, Contract
+from .contract import Contract, valid_field_name
 from .fields import nonempty
 from .tabular import header_map, json_lines, records
 
@@ -18,7 +18,7 @@ SEPARATORS = {"comma": ",", "semicolon": ";", "tab": "\t"}
 
 
 def default_separator(path):
-    return "tab" if path.suffix.lower() == ".tsv" else "comma"
+    return "tab" if path and path.suffix.lower() == ".tsv" else "comma"
 
 
 def layouts(value, paths):
@@ -78,16 +78,17 @@ class Sheet:
     columns: dict
     delimiter: str
     local: frozenset[str]
+    key_field: str | None
 
     @classmethod
     def from_spec(cls, path, spec, resolve):
         if not isinstance(spec, Mapping) or not (
             {"version", "kind", "columns"}
             <= spec.keys()
-            <= {"version", "kind", "columns", "separator", "local"}
+            <= {"version", "kind", "columns", "separator", "local", "key_field"}
         ):
             raise ContractError(
-                "use kind, version, columns and optional separator and local in layout"
+                "use kind, version and columns in layout, with optional separator, local and key_field"
             )
         contract = resolve(spec)
         columns = header_map(spec["columns"])
@@ -109,7 +110,14 @@ class Sheet:
             or len(set(links)) != len(links)
         ):
             raise ContractError("local must list distinct mapped reference fields")
-        return cls(contract, columns, SEPARATORS[sep], frozenset(links))
+        key_field = spec.get("key_field")
+        if "key_field" in spec and (
+            not valid_field_name(key_field)
+            or fields.get(key_field, {}).get("type") != "text"
+            or "fields." + key_field in columns.values()
+        ):
+            raise ContractError("key_field requires an otherwise unmapped text field")
+        return cls(contract, columns, SEPARATORS[sep], frozenset(links), key_field)
 
     def resolve(self, data):
         if not nonempty(data.get("key")):
@@ -135,7 +143,9 @@ class Sheet:
         return [key(v) for v in values]
 
 
-def scaffold(path, kind, channel, key_column, output, separator=None):
+def scaffold(
+    path, kind, channel, key_column, output, separator=None, *, key_field=None
+):
     """Draft an editable schema using the header alone. Never infer types from data."""
     path, output = Path(path), Path(output)
     if path.suffix.lower() not in (".csv", ".tsv"):
@@ -154,19 +164,25 @@ def scaffold(path, kind, channel, key_column, output, separator=None):
         raise ContractError("key column not found")
     columns = {key_column: "key"}
     fields = {}
-    for i, label in enumerate(header, 1):
+    if key_field is not None:
+        if not valid_field_name(key_field):
+            raise ContractError("key_field requires a valid field name")
+        fields[key_field] = {"type": "text", "description": key_column}
+    reserved = set(header)
+    generated = (f"column_{i}" for i in count(1))
+    for label in header:
         if label == key_column:
             continue
-        name = label if re.fullmatch("[a-z][a-z0-9_]{0,47}", label) else None
-        if not name or name in RESERVED or name in fields:
-            name = f"column_{i}"
-            while name in fields or name in header:
-                name += "_"
+        name = label
+        if not valid_field_name(name) or name in fields:
+            name = next(k for k in generated if k not in fields and k not in reserved)
         fields[name] = {"type": "text", "description": label}
         columns[label] = "fields." + name
     schema = {"kind": kind, "version": 1}
     contract = Contract({**schema, "channel": channel, "fields": fields})
     mapping = {path.name: {**schema, "columns": columns, "separator": separator}}
+    if key_field is not None:
+        mapping[path.name]["key_field"] = key_field
     output.mkdir()
     folder = output / "contracts"
     folder.mkdir()

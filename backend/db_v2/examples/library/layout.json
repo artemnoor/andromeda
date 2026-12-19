@@ -3,11 +3,13 @@
     "kind": "ext_shelf",
     "version": 1,
     "separator": "semicolon",
+    "key_field": "code",
     "columns": {"Код": "key", "Название": "fields.label"}
   },
   "volumes.tsv": {
     "kind": "ext_volume",
     "version": 1,
+    "key_field": "code",
     "local": ["shelf"],
     "columns": {
       "Код": "key",

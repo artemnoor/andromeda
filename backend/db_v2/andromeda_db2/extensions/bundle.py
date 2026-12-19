@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
+from uuid import UUID
 
 from .batch import Item, Ref, _ordered
 from .contract import Contract, ContractError, _unknown, install_order
@@ -18,22 +20,43 @@ _ENVELOPE = frozenset(COLUMNS) | {"fields"}
 _EVIDENCE = ("observation_id", "decision_id")
 
 
-def _bind(data, evidence, defaults, preview):
-    if evidence is not None:
-        key = data.get("key")
-        if not isinstance(key, str) or key not in evidence:
-            raise ContractError("missing evidence for input key")
-        pair = evidence[key]
-        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
-            raise ContractError("expected an observation and decision pair")
-        if any(name in data for name in _EVIDENCE):
-            raise ContractError("evidence conflicts with identifiers in input")
-        data.update(zip(_EVIDENCE, pair, strict=True))
-    for name, value in zip(_EVIDENCE, defaults, strict=True):
-        if name in data and data[name] is None:
-            raise ContractError(f"{name} cannot be null")
-        if preview or value is not None:
-            data.setdefault(name, value)
+@dataclass(frozen=True, repr=False)
+class _Evidence:
+    observation_id: str | UUID | None = None
+    decision_id: str | UUID | None = None
+    evidence: Mapping | None = None
+
+    def __post_init__(self):
+        if self.evidence is not None and (
+            not isinstance(self.evidence, Mapping)
+            or self.observation_id is not None
+            or self.decision_id is not None
+        ):
+            raise ContractError("use an evidence mapping by key without default IDs")
+
+    def bind(self, data, preview):
+        if self.evidence is not None:
+            key = data.get("key")
+            if not isinstance(key, str) or key not in self.evidence:
+                raise ContractError("missing evidence for input key")
+            pair = self.evidence[key]
+            if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+                raise ContractError("expected an observation and decision pair")
+            if any(name in data for name in _EVIDENCE):
+                raise ContractError("evidence conflicts with identifiers in input")
+            data.update(zip(_EVIDENCE, pair, strict=True))
+        for name in _EVIDENCE:
+            if name in data and data[name] is None:
+                raise ContractError(f"{name} cannot be null")
+            value = getattr(self, name)
+            if preview or value is not None:
+                data.setdefault(name, value)
+
+    def verify(self, rows):
+        if self.evidence is not None and set(self.evidence) != {
+            item.key for item in rows
+        }:
+            raise ContractError("evidence must match the input keys exactly")
 
 
 def _unpack(value):
@@ -139,24 +162,10 @@ class Bundle:
         return self._resolve(data)
 
     def _scan(
-        self,
-        paths,
-        *,
-        preview,
-        observation_id=None,
-        decision_id=None,
-        evidence=None,
-        delimiter=None,
-        columns=None,
-        layout=None,
+        self, paths, *, preview, delimiter=None, columns=None, layout=None, **bindings
     ):
         sources = Sources(paths, layout=layout, delimiter=delimiter, columns=columns)
-        if evidence is not None and (
-            not isinstance(evidence, Mapping)
-            or observation_id is not None
-            or decision_id is not None
-        ):
-            raise ContractError("use an evidence mapping by key without default IDs")
+        evidence = _Evidence(**bindings)
         errors, items, locations = [], [], []
         for source in sources.paths:
             count = 0
@@ -171,12 +180,7 @@ class Bundle:
                             if isinstance(data, ContractError):
                                 raise data
                             if isinstance(data, dict):
-                                _bind(
-                                    data,
-                                    evidence,
-                                    (observation_id, decision_id),
-                                    preview,
-                                )
+                                evidence.bind(data, preview)
                             items.append(self._item(data))
                             locations.append(loc)
                         except (ValueError, TypeError) as exc:
@@ -187,16 +191,11 @@ class Bundle:
                 errors.append(f"{source.name} {exc}")
         if sources.unused:
             errors.append("column mapping mentions a missing input column")
-        if (
-            evidence is not None
-            and not errors
-            and set(evidence)
-            != {item.key for item in items if isinstance(item.key, str)}
-        ):
-            errors.append("evidence must match the input keys exactly")
         if errors:
             raise ContractError("\n".join(errors))
-        return _ordered(items, preview=preview, locations=locations)
+        ordered = _ordered(items, preview=preview, locations=locations)
+        evidence.verify(ordered)
+        return ordered
 
     def read(
         self,

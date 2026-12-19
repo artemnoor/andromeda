@@ -114,6 +114,8 @@ def records(stream, contracts, resolve, delimiter, columns, unused, *, sheet=Non
                         fields[key] = sheet.link(value, rules[key])
                     else:
                         fields[key] = _cell(value, name, rules[key]["type"])
+                if sheet is not None and sheet.key_field is not None:
+                    fields[sheet.key_field] = raw["key"]
                 data["fields"] = fields
                 yield data
             except ContractError as exc:

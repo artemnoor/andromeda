@@ -33,6 +33,8 @@ def test_scaffold_only_needs_a_header(tmp_path, capsys):
         str(source),
         "--key-column",
         "Код",
+        "--key-field",
+        "code",
         "--kind",
         "ext_room",
         "--channel",
@@ -50,11 +52,11 @@ def test_scaffold_only_needs_a_header(tmp_path, capsys):
     bundle = Bundle.load(schema)
     contract = bundle.contracts[0]
     assert all(v["type"] == "text" for v in contract.spec()["fields"].values())
-    assert len(contract.spec()["fields"]) == 4
+    assert len(contract.spec()["fields"]) == 5
     (first,) = bundle.read(
         source, layout=mapping, observation_id=uuid4(), decision_id=uuid4()
     )
-    assert first.key == "ext_room:0001"
+    assert first.key == "ext_room:0001" and first.fields["code"] == "0001"
     assert first.fields["column_2"] == "007" and first.fields["price"] == "0.005"
     mapping.write_text("custom", encoding="utf-8")
     with pytest.raises(SystemExit) as exc:
@@ -130,10 +132,19 @@ def test_preview_requires_all_real_ids_or_no_id(tmp_path):
     source = tmp_path / "shelf.jsonl"
     row = {"kind": "ext_shelf", "key": "x", "fields": {"label": "A"}}
     bundle = Bundle.load(SCHEMA)
-    for value in (None, "bad", False, {}):
+    for value in (
+        None,
+        "bad",
+        False,
+        {},
+        "1234-5678123456781234567812345678",
+        12345678901234567890123456789012,
+    ):
         source.write_text(json.dumps({**row, "decision_id": value}), encoding="utf-8")
         with pytest.raises(ContractError):
             bundle.plan(source, preview=True)
+        with pytest.raises(ContractError):
+            bundle.read(source, observation_id=uuid4())
     source.write_text(
         json.dumps({**row, "observation_id": str(uuid4())}), encoding="utf8"
     )
@@ -174,6 +185,53 @@ def test_exact_layout_and_source_diagnostics(tmp_path):
     wrong.write_text(text.replace("\t3\t", "\t-1\t"), encoding="utf-8")
     with pytest.raises(ContractError, match=r"volumes.tsv row 1.*copies"):
         bundle.plan(wrong, DATA[1], layout=LAYOUT, preview=True)
+
+
+def test_layout_preserves_source_key_and_rejects_noncanonical_ids(tmp_path):
+    kind = "ext_collection"
+    bundle = Bundle(
+        [
+            Contract(
+                {
+                    "kind": kind,
+                    "version": 1,
+                    "channel": "library",
+                    "fields": {"code": {"type": "text"}, "year": {"type": "integer"}},
+                }
+            )
+        ]
+    )
+    path = tmp_path / "source.csv"
+    spec = {
+        "kind": kind,
+        "version": 1,
+        "key_field": "code",
+        "columns": {"Код": "key", "Год": "fields.year", "Решение": "decision_id"},
+    }
+    mapping = {path.name: spec}
+
+    def source(decision):
+        path.write_text(f"Код,Год,Решение\n0003,2026,{decision}\n", encoding="utf-8")
+
+    source(uuid4())
+    (row,) = bundle.read(path, layout=mapping, observation_id=uuid4())
+    assert row.key == "ext_collection:0003" and row.fields == {
+        "year": 2026,
+        "code": "0003",
+    }
+    source("1234-5678123456781234567812345678")
+    with pytest.raises(ContractError, match="UUID"):
+        bundle.plan(path, layout=mapping, preview=True)
+    with pytest.raises(ContractError, match="UUID"):
+        bundle.read(path, layout=mapping, observation_id=uuid4())
+    duplicate = {**spec, "columns": {**spec["columns"], "Год": "fields.code"}}
+    with pytest.raises(ContractError, match="key_field"):
+        bundle.plan(path, layout={path.name: duplicate}, preview=True)
+    for name in ("year", None, "missing"):
+        with pytest.raises(ContractError, match="key_field"):
+            bundle.plan(
+                path, layout={path.name: {**spec, "key_field": name}}, preview=True
+            )
 
 
 def test_self_links_and_lists_use_literal_codes(tmp_path):
@@ -249,7 +307,7 @@ def test_compose_ordinary_tables_then_publish_and_replay(db):
             writer.write(bundle.read(*reversed(DATA), layout=LAYOUT, evidence=evidence))
             == result
         )
-        assert sum(len(v["receipts"]) for v in result.values()) == 9
+        assert sum(len(v["receipts"]) for v in result.values()) == 13
         contract = next(c for c in bundle.contracts if c.kind == "ext_volume")
         release = _publish(e, r, org, contract, "books", date(2026, 12, 1))
         assert release["entry_counts"] == {"ext_shelf": 2, "ext_volume": 2}
@@ -260,5 +318,6 @@ def test_compose_ordinary_tables_then_publish_and_replay(db):
         values = [entry["canonical"]["fields"] for entry in active["entries"]]
         atlas = next(v for v in values if "price" in v)
         assert atlas["price"] == Decimal("0.010000000000000001")
+        assert atlas["code"] == "001"
         assert atlas["shelf"] == result["ext_shelf:002"]["entity_id"]
         assert pub.verify_release(reader, rd, active["id"])["valid"]

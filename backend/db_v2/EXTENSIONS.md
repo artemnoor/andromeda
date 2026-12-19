@@ -69,7 +69,7 @@ To start a new type with your own headers, use a fresh destination folder.
 The following example works with the shelf file alone.
 
 ```powershell
-python -m andromeda_db2.extensions scaffold examples/library/shelves.csv --kind ext_shelf --channel library --separator semicolon --key-column "Код" -o draft
+python -m andromeda_db2.extensions scaffold examples/library/shelves.csv --kind ext_shelf --channel library --separator semicolon --key-column "Код" --key-field code -o draft
 python -m andromeda_db2.extensions plan examples/library/shelves.csv draft/contracts --layout draft/layout.json --preview
 ```
 
@@ -77,8 +77,10 @@ python -m andromeda_db2.extensions plan examples/library/shelves.csv draft/contr
 contract under `draft/contracts` plus a separate input mapping. The initial
 fields are required text. Review their types, names, descriptions, evidence
 and optionality. If you rename a field, update its mapping too. The selected
-key is used for idempotency. To retain a business code in the payload, also
-provide it as a declared field. Keep the mapping file outside the contracts
+key is used for idempotency. The optional `--key-field code` also preserves
+it as a text field without a kind prefix. In a hand-written layout set
+`"key_field": "code"` and declare that text field without mapping a second
+column to it. Keep the mapping file outside the contracts
 directory. Review any source headings before sharing these drafts.
 
 For a linked example, use the [reviewed contracts](examples/library/contracts)
@@ -91,7 +93,8 @@ python -m andromeda_db2.extensions plan examples/library/volumes.tsv examples/li
 Expect four rows, four missing observations and four missing decisions.
 Preview checks fields, links and periods, including linked rows that come
 later. It reports counts only and allows absent evidence. Explicit nulls and
-malformed identifiers still fail. Remove `--preview` to require evidence.
+malformed identifiers still fail. Use standard hyphenated UUID strings or
+Python UUID objects for metadata and references. Remove `--preview` to require evidence.
 A successful offline check cannot establish database permissions, ownership
 or the contents of an observation.
 
