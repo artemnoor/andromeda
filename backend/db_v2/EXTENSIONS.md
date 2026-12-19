@@ -6,6 +6,18 @@ file drives input checks, PostgreSQL DDL, provenance, dependency traversal,
 publication policy and the SQLAlchemy table for that schema version. The
 declaration contains no SQL expressions.
 
+## Use the SDK outside the checkout
+
+From `backend/db_v2` in a dedicated Python 3.11+ environment, run
+`python -m pip install .`. The console command `andromeda-types` accepts
+the arguments shown below after `python -m andromeda_db2.extensions`.
+To build a local wheel with preinstalled setuptools 68+ and wheel, run
+`python -m pip wheel --no-build-isolation --no-deps --no-index . -w dist`.
+The development build includes SQL migrations, Alembic scripts and the
+built-in identity map. Example data and pinned source files stay with the
+source repository. Pass its path as `product_root` when calling the
+BMSTU adapter from a separate environment.
+
 ## Try it without a database
 
 Use Python 3.11+ with [the DB 2.0 dependencies](pyproject.toml). From
