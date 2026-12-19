@@ -6,6 +6,7 @@ from .client import accept_fields, describe, put_revision, record_fields, value_
 from .codec import render_json
 from .contract import Contract, ContractError, builtin_kinds, install_order
 from .period import BusinessPeriod
+from .tabular import template
 
 __all__ = [
     "Bundle",
@@ -23,5 +24,6 @@ __all__ = [
     "put_revision",
     "record_fields",
     "render_json",
+    "template",
     "value_at",
 ]

@@ -14,7 +14,7 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 
 from .client import wire
-from .codec import decimal_text
+from .codec import decimal_text, parse_json
 
 _INSTANT = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]"
@@ -106,6 +106,25 @@ def _instant(value, _):
     )
 
 
+def _literal(cell):
+    if cell not in ("true", "false") and not re.fullmatch(r"-?(?:0|[1-9][0-9]*)", cell):
+        raise ValueError()
+    return parse_json(cell)
+
+
+def _array(cell):
+    values = parse_json(cell)
+    if not isinstance(values, list):
+        raise TypeError()
+    return values
+
+
+def _reference(cell):
+    return (
+        {"$ref": cell[1:]} if isinstance(cell, str) and cell.startswith("@") else cell
+    )
+
+
 @dataclass(frozen=True)
 class FieldType:
     column: Callable
@@ -114,6 +133,7 @@ class FieldType:
     order: Callable | None = None
     options: tuple[str, ...] = ()
     hint: str = ""
+    cell: Callable = str
 
 
 TYPES = {
@@ -130,6 +150,7 @@ TYPES = {
             "uniqueItems": False,
         },
         options=("max_length",),
+        cell=_array,
     ),
     "enum": FieldType(
         Text,
@@ -147,6 +168,7 @@ TYPES = {
         },
         int,
         ("min", "max"),
+        cell=_literal,
     ),
     "decimal": FieldType(
         Numeric,
@@ -157,7 +179,10 @@ TYPES = {
         " as Decimal, integer or exact decimal string",
     ),
     "boolean": FieldType(
-        Boolean, lambda v, _: type(v) is bool, lambda _: {"type": "boolean"}
+        Boolean,
+        lambda v, _: type(v) is bool,
+        lambda _: {"type": "boolean"},
+        cell=_literal,
     ),
     "date": FieldType(
         Date, _date, lambda _: {"type": "string", "format": "date"}, date.fromisoformat
@@ -174,7 +199,9 @@ TYPES = {
         hint=" with UTC offset",
     ),
     "uuid": FieldType(PG_UUID, _uuid, _uuid_schema),
-    "reference": FieldType(PG_UUID, _uuid, _uuid_schema, options=("target",)),
+    "reference": FieldType(
+        PG_UUID, _uuid, _uuid_schema, options=("target",), cell=_reference
+    ),
     "references": FieldType(
         lambda: ARRAY(PG_UUID()),
         _references,
@@ -185,5 +212,6 @@ TYPES = {
             "uniqueItems": True,
         },
         options=("target",),
+        cell=lambda cell: [_reference(value) for value in _array(cell)],
     ),
 }

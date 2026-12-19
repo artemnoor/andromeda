@@ -1,0 +1,2 @@
+kind,version,key,observation_id,decision_id,valid_from,valid_to_open,fields.name,fields.rooms,fields.state,fields.last_inspection
+ext_instrument,1,analyzer,00000000-0000-4000-8000-000000000003,00000000-0000-4000-8000-000000000004,2026-04-01,true,Optical analyzer,"[""@room-a""]",available,2026-03-26

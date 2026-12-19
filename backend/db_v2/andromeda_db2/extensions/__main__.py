@@ -10,6 +10,9 @@ from pathlib import Path
 from .bundle import Bundle
 from .codec import render_json
 from .contract import Contract, ContractError, builtin_kinds, parse_json
+from .tabular import template
+
+SEPARATORS = {"comma": ",", "semicolon": ";", "tab": "\t"}
 
 
 def _output(path, content):
@@ -48,6 +51,23 @@ def main(argv=None):
     )
     plan.add_argument("records", type=Path)
     plan.add_argument("paths", nargs="+", type=Path)
+    plan.add_argument(
+        "--include",
+        type=Path,
+        action="append",
+        default=[],
+        help="Additional linked input",
+    )
+    plan.add_argument("--separator", choices=SEPARATORS)
+    plan.add_argument(
+        "--columns", type=Path, help="JSON mapping of source to canonical column names"
+    )
+    sheet = commands.add_parser(
+        "template", help="Create a flat CSV or TSV input from a declaration"
+    )
+    sheet.add_argument("path", type=Path)
+    sheet.add_argument("--separator", choices=SEPARATORS)
+    sheet.add_argument("-o", "--output", type=Path)
     init = commands.add_parser("init", help="Write a starter TOML file for a new type")
     init.add_argument("kind")
     init.add_argument("--channel", required=True)
@@ -88,7 +108,28 @@ def main(argv=None):
         if args.action == "targets":
             print("\n".join(builtin_kinds()))
         elif args.action == "plan":
-            print(json.dumps(Bundle.load(*args.paths).plan(args.records), indent=2))
+            columns = None
+            if args.columns:
+                columns = parse_json(args.columns.read_text(encoding="utf-8-sig"))
+            result = Bundle.load(*args.paths).plan(
+                args.records,
+                *args.include,
+                delimiter=SEPARATORS.get(args.separator),
+                columns=columns,
+            )
+            print(json.dumps(result, indent=2))
+        elif args.action == "template":
+            default = (
+                "tab"
+                if args.output and args.output.suffix.lower() == ".tsv"
+                else "comma"
+            )
+            _output(
+                args.output,
+                template(
+                    Contract.load(args.path), SEPARATORS[args.separator or default]
+                ),
+            )
         elif args.action == "init":
             contract = Contract(
                 {

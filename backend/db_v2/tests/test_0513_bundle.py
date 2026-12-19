@@ -122,6 +122,25 @@ def test_atomic_install_and_mixed_file_import(db, tmp_path):
         writer = Writer(org["org_id"], e, et, i, it)
         result = writer.write(rows)
         assert writer.write(rows) == result
+        csv_inputs = []
+        for name in ("instruments.csv", "rooms.csv"):
+            text = (EXAMPLE / name).read_text(encoding="utf8")
+            for n, value in enumerate(
+                (
+                    org["org_id"],
+                    org["prov"]["observation_id"],
+                    org["prov"]["observation_id"],
+                    org["prov"]["decision_id"],
+                ),
+                1,
+            ):
+                text = text.replace(
+                    f"00000000-0000-4000-8000-00000000000{n}", str(value)
+                )
+            target = tmp_path / name
+            target.write_text(text, encoding="utf8")
+            csv_inputs.append(target)
+        assert writer.write(bundle.read(*csv_inputs)) == result
         assert (
             len(result["room-a"]["receipts"]) == 2
             and len(result["analyzer"]["receipts"]) == 4

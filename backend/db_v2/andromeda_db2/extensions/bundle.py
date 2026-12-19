@@ -8,25 +8,10 @@ from datetime import date
 from pathlib import Path
 
 from .batch import Item, Ref, prepare
-from .contract import Contract, ContractError, _unknown, install_order, parse_json
+from .contract import Contract, ContractError, _unknown, install_order
+from .tabular import COLUMNS, json_lines, records
 
-_ENVELOPE = frozenset(
-    {
-        "kind",
-        "version",
-        "key",
-        "fields",
-        "observation_id",
-        "decision_id",
-        "valid_from",
-        "valid_to",
-        "valid_from_open",
-        "valid_to_open",
-        "entity_id",
-        "supersedes_version_id",
-        "partners",
-    }
-)
+_ENVELOPE = frozenset(COLUMNS) | {"fields"}
 
 
 def _unpack(value):
@@ -97,12 +82,9 @@ class Bundle:
         )
         if missing:
             raise ContractError("missing " + ", ".join(missing))
-        kind = data.pop("kind")
-        if not isinstance(kind, str) or kind not in self._latest:
-            raise ContractError("kind is missing from this bundle")
-        version = data.pop("version", self._latest[kind])
-        if type(version) is not int or (kind, version) not in self._index:
-            raise ContractError(f"unknown version of {kind}")
+        contract = self._resolve(data)
+        del data["kind"]
+        data.pop("version", None)
         fields = data.pop("fields")
         if not isinstance(fields, dict):
             raise ContractError("fields must be an object")
@@ -121,31 +103,69 @@ class Bundle:
                 raise ContractError("partners must be a list of UUIDs")
             data["partners"] = tuple(data["partners"])
         return Item(
-            self._index[kind, version],
+            contract,
             fields={k: _unpack(v) for k, v in fields.items()},
             **data,
         )
 
+    def _resolve(self, data):
+        kind = data.get("kind")
+        if not isinstance(kind, str) or kind not in self._latest:
+            raise ContractError("kind is missing from this bundle")
+        version = data.get("version", self._latest[kind])
+        if type(version) is not int or (kind, version) not in self._index:
+            raise ContractError(f"unknown version of {kind}")
+        return self._index[kind, version]
+
+    def _table_contract(self, data):
+        if "kind" not in data and len(self._latest) == 1:
+            data["kind"] = next(iter(self._latest))
+        return self._resolve(data)
+
     def read(
-        self, path: str | Path, *, observation_id=None, decision_id=None
+        self,
+        path: str | Path,
+        *more,
+        observation_id=None,
+        decision_id=None,
+        delimiter: str | None = None,
+        columns=None,
     ) -> list[Item]:
-        """Read a mixed JSONL file without touching the database. Row numbers skip blank lines."""
+        """Resolve local references across JSONL, CSV and TSV files before any writes."""
         errors, items = [], []
-        with Path(path).open(encoding="utf-8-sig") as src:
-            for number, line in enumerate((v for v in src if v.strip()), 1):
-                try:
-                    items.append(
-                        self._item(parse_json(line), observation_id, decision_id)
+        for source in map(Path, (path, *more)):
+            tabular = source.suffix.lower() in (".csv", ".tsv")
+            if not tabular and columns is not None:
+                raise ContractError("column mapping requires CSV or TSV")
+            with source.open(encoding="utf-8-sig", newline="") as src:
+                if tabular:
+                    sep = (
+                        delimiter
+                        if delimiter is not None
+                        else ("\t" if source.suffix.lower() == ".tsv" else ",")
                     )
-                except (ValueError, TypeError) as exc:
-                    errors.append(f"row {number} {exc}")
+                    rows = records(
+                        src, self.contracts, self._table_contract, sep, columns
+                    )
+                else:
+                    rows = json_lines(src)
+                count = 0
+                for count, data in enumerate(rows, 1):
+                    try:
+                        if isinstance(data, ContractError):
+                            raise data
+                        items.append(self._item(data, observation_id, decision_id))
+                    except (ValueError, TypeError) as exc:
+                        errors.append(f"{source.name} row {count} {exc}")
+                if not count:
+                    errors.append(f"{source.name} empty input")
         if errors:
             raise ContractError("\n".join(errors))
         return prepare(items)
 
-    def plan(self, path: str | Path) -> dict:
+    def plan(self, path: str | Path, *more, **options) -> dict:
         """Return counts only. Avoid copying any observed values or object IDs to logs."""
-        rows = self.read(path)
+        rows = self.read(path, *more, **options)
         versions = Counter(
             f"{item.contract.kind}@{item.contract.version}" for item in rows
         )

@@ -46,6 +46,48 @@ these example identifiers in a disposable database and replays the batch.
   DDL as part of a migration. Use `--transaction` only for standalone SQL
   in an isolated marked database under the owner with stop-on-error.
 
+## Import a spreadsheet export
+
+Start with a UTF-8 table. The header includes the input key, business
+interval, evidence, optional identifiers and a column per declared field.
+The second line already names the kind and schema version. Fill in the
+remaining columns before importing. A file ending in `.tsv` uses tabs.
+Use `--separator semicolon` for semicolon-separated exports.
+
+```powershell
+python -m andromeda_db2.extensions template examples/typed/room.toml -o rooms.tsv
+python -m andromeda_db2.extensions plan examples/typed/instruments.csv examples/typed --include examples/typed/rooms.csv
+```
+
+The [instruments](examples/typed/instruments.csv) file refers to the later
+[rooms](examples/typed/rooms.csv) file. The result is identical to
+[batch.jsonl](examples/typed/batch.jsonl), including idempotency keys.
+The [integration test](tests/test_0513_bundle.py) submits both formats and
+compares the database identities, versions, claims and receipts.
+
+* Use one unique input key across files. The key stays text, including
+  leading zeros. Use `@room-a` for a local reference or a UUID for an
+  existing record. Only reference columns interpret the at sign.
+* Use JSON arrays for lists and partners. Within a list of references
+  use values like `["@room-a","@room-b"]`. Follow CSV quoting rules.
+* Use `true` or `false` for flags and a dot for decimals. Empty cells
+  omit optional values. A blank date leaves an unknown bound unless
+  the matching open flag is set. Keep identifier and high precision
+  columns as text when exporting from spreadsheet software.
+* Provide a kind on each line when the package contains multiple kinds.
+  Use `fields.key` for an application field called key. Unknown or
+  repeated columns and rows of the wrong width are errors.
+* For headers in another language, pass a JSON object with `--columns`,
+  for example `{"Код":"key","Название":"fields.name"}`. Unmapped columns
+  must already use the declared names. In Python the same mapping is
+  `columns=` and the separator is `delimiter=` on `bundle.read`.
+  To read linked files pass `bundle.read("instruments.csv", "rooms.csv")`.
+  For simple imports you may pass existing `observation_id=` and
+  `decision_id=` as defaults. Preserve a row's actual evidence.
+* Use the source adapter when the export uses domain-specific terms,
+  new units or inferred identifiers. No implicit conversions or
+  automatic evidence approvals are performed by the table reader.
+
 ## Declare a type
 
 ```toml

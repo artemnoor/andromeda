@@ -1,0 +1,2 @@
+kind,version,key,observation_id,decision_id,valid_from,valid_to_open,fields.name,fields.capacity,fields.organization
+ext_room,1,room-a,00000000-0000-4000-8000-000000000002,00000000-0000-4000-8000-000000000004,2026-01-01,true,Room A,24,00000000-0000-4000-8000-000000000001
