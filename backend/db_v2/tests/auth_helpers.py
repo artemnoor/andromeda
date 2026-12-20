@@ -68,6 +68,9 @@ def seed_provenance(
 ) -> dict:
     """Register an immutable source/artifact/edition/observation and a reviewer decision."""
     label = label or secrets.token_hex(4)
+    # Supplier labels and document numbers may repeat at different schools.
+    # Keep the original payload and bind the issuer to this school's source.
+    source_key = f"fixture-{organization_id}-{label}"
     payload = payload if payload is not None else f'{{"fixture":"{label}"}}\n'.encode()
     raw_value = raw_value if raw_value is not None else payload.decode("utf-8").strip()
     importer = roles["importer"]["token"]
@@ -75,7 +78,7 @@ def seed_provenance(
     with db.connect("importer", autocommit=True) as conn:
         source_id = conn.execute(
             "SELECT prv.register_source(%s,%s::uuid,%s,%s,'document_repository','official_primary','unknown',NULL)",
-            (importer, organization_id, f"fixture-{label}", f"Fixture source {label}"),
+            (importer, organization_id, source_key, f"Fixture source {label}"),
         ).fetchone()[0]
         artifact_id = conn.execute(
             """SELECT prv.ingest_artifact(%s,%s::uuid,%s::uuid,%s,%s,%s::timestamptz,
@@ -86,8 +89,8 @@ def seed_provenance(
         ).fetchone()[0]
         edition_id = conn.execute(
             """SELECT prv.register_document_edition(%s,%s::uuid,%s::uuid,
-                'source',NULL,%s,'fixture',%s,NULL,NULL,%s,'2026-12-12')""",
-            (importer, organization_id, artifact_id,
+                'source',%s::uuid,%s,'fixture',%s,NULL,NULL,%s,'2026-12-12')""",
+            (importer, organization_id, artifact_id, source_id,
              f"Fixture document {label}", f"fixture-{label}", label),
         ).fetchone()[0]
         observation_id = conn.execute(

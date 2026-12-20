@@ -1,8 +1,10 @@
 """Onboard a completely new input beside installed schemas and immutable releases."""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from decimal import Decimal
+from threading import Barrier
 from uuid import uuid4
 
 import pytest
@@ -238,7 +240,7 @@ def test_add_rejects_source_collision_and_repeated_cli_flags(tmp_path):
     assert not out.exists()
 
 
-def test_add_table_after_publication_keeps_original_bindings(db, tmp_path):
+def _publish_library(db, tmp_path):
     org = make_org(db, "linked")
     eid, iid, _, rid = _roles(org)
     oid = org["org_id"]
@@ -307,6 +309,71 @@ def test_add_table_after_publication_keeps_original_bindings(db, tmp_path):
             "001": prior["ext_volume:002"]["entity_id"],
             "002": prior["ext_volume:001"]["entity_id"],
         }
+        return oid, {
+            (row["version_id"], predicate, receipt)
+            for row in (prior | result).values()
+            for predicate, receipt in row["receipts"].items()
+        }
+
+
+def test_add_table_after_publication_keeps_original_bindings(db, tmp_path):
+    _publish_library(db, tmp_path)
+
+
+def test_same_source_label_has_distinct_evidence(db):
+    first, second = (make_org(db, "linked") for _ in range(2))
+    assert first["prov"].keys() == second["prov"].keys()
+    assert set(first["prov"].values()).isdisjoint(second["prov"].values())
+    for org in (first, second):
+        replay = seed_provenance(db, org["org_id"], org["roles"], label="linked")
+        assert replay == org["prov"]
+
+
+@pytest.mark.parametrize("schools", [2, 5, 10])
+def test_shared_library(db, tmp_path, schools):
+    """Same package, source labels, bytes, foreign keys and channel in one database."""
+    start = Barrier(schools)
+
+    def publish(i):
+        folder = tmp_path / str(i)
+        folder.mkdir()
+        start.wait(timeout=60)
+        return _publish_library(db, folder)
+
+    with ThreadPoolExecutor(schools) as pool:
+        by_owner = dict(pool.map(publish, range(schools)))
+    assert len(by_owner) == schools
+    expected = {(oid, *row) for oid, facts in by_owner.items() for row in facts}
+    with db.admin() as c:
+        assert c.execute("""
+            SELECT count(*), count(DISTINCT organization_id), count(DISTINCT entity_id)
+            FROM ext.revision
+        """).fetchone() == (6 * schools, schools, 6 * schools)
+        assert c.execute("""
+            SELECT count(*), count(*) FILTER (WHERE a.organization_id = b.organization_id)
+            FROM ext.edge e JOIN ext.revision a USING(version_id)
+            LEFT JOIN ext.subject b ON (b.kind,b.id) = (e.ref_kind,e.ref_id)
+        """).fetchone() == (4 * schools, 4 * schools)
+        assert c.execute("""
+            SELECT count(*), count(*) FILTER (WHERE status='active'), count(DISTINCT scope_org_id)
+            FROM pub.release_activation WHERE channel='library'
+        """).fetchone() == (2 * schools, schools, schools)
+        actual = c.execute("""
+            SELECT r.organization_id::text, r.version_id::text, f.predicate, f.id::text
+              FROM ext.revision r
+              JOIN prv.accepted_fact f ON f.canonical_version_id=r.version_id
+              JOIN prv.accepted_fact_claim fc ON fc.accepted_fact_id=f.id
+              JOIN prv.claim k ON k.id=fc.claim_id AND k.predicate=f.predicate
+              JOIN prv.observation o ON o.id=k.observation_id AND o.id=r.observation_id
+              JOIN prv.source_artifact a ON a.id=o.artifact_id
+              JOIN prv.source s ON s.id=a.source_id
+             WHERE r.organization_id=f.organization_id
+               AND r.organization_id=k.organization_id
+               AND r.organization_id=o.organization_id
+               AND r.organization_id=a.organization_id
+               AND r.organization_id=s.organization_id
+        """).fetchall()
+        assert len(actual) == len(expected) and set(actual) == expected
 
 
 def test_key_plus_an_absent_optional_link_needs_explicit_field(tmp_path):
