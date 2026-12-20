@@ -51,14 +51,14 @@ def header_map(columns):
     return dict(columns)
 
 
-def _names(header, columns, allowed, unused):
+def _names(header, columns, allowed, unused, *, composite=False):
     unused.difference_update(header)
     names = [columns.get(name, name) for name in header]
     if not header or not all(header) or len(set(names)) != len(header):
         raise ContractError("missing or duplicate column")
     if unknown := set(names) - allowed:
         raise ContractError("unknown columns: " + ", ".join(sorted(unknown)))
-    if "key" not in names:
+    if not composite and "key" not in names:
         raise ContractError("missing key column")
     return names
 
@@ -72,14 +72,23 @@ def _allowed(schema, pinned):
     return allowed
 
 
-def check_bindings(columns, contract, key_field):
+def check_bindings(columns, contract, key_field, keys):
     """Check a pinned layout without opening or reading any data rows."""
     fields = contract.spec()["fields"]
-    names = _names(list(columns), columns, _allowed({contract: fields}, True), set())
+    names = _names(
+        list(columns),
+        columns,
+        _allowed({contract: fields}, True),
+        set(),
+        composite=bool(keys.primary),
+    )
     missing = [
         k
         for k, rule in fields.items()
-        if rule.get("required", True) and k != key_field and "fields." + k not in names
+        if rule.get("required", True)
+        and k != key_field
+        and k not in keys.groups
+        and "fields." + k not in names
     ]
     if missing:
         raise ContractError("unmapped required fields: " + ", ".join(sorted(missing)))
@@ -99,21 +108,32 @@ def records(stream, contracts, resolve, delimiter, columns, unused, *, sheet=Non
     reader = csv.reader(stream, delimiter=_delimiter(delimiter), strict=True)
     try:
         header = next(reader, [])
-        names = _names(header, columns, allowed, unused)
-        if sheet is not None and set(header) != set(columns):
+        if sheet is None:
+            names = _names(header, columns, allowed, unused)
+        elif len(set(header)) != len(header) or set(header) != sheet.headers:
             raise ContractError("layout must bind every input column exactly once")
         for row in reader:
             if not row:
                 continue
-            if len(row) != len(names):
-                yield ContractError(f"expected {len(names)} columns, got {len(row)}")
+            if len(row) != len(header):
+                yield ContractError(f"expected {len(header)} columns, got {len(row)}")
                 continue
             try:
-                raw = {k: v for k, v in zip(names, row, strict=True) if v != ""}
+                if sheet is not None:
+                    cells = dict(zip(header, row, strict=True))
+                    raw = {
+                        dest: cells[src]
+                        for src, dest in columns.items()
+                        if cells[src] != ""
+                    }
+                else:
+                    raw = {k: v for k, v in zip(names, row, strict=True) if v != ""}
                 data = {
                     k: _cell(v, k, COLUMNS[k]) for k, v in raw.items() if k in COLUMNS
                 }
-                contract = resolve(data)
+                contract = (
+                    sheet.resolve(data, cells) if sheet is not None else resolve(data)
+                )
                 rules = schema[contract]
                 data["kind"] = contract.kind
                 data["version"] = contract.version
@@ -130,6 +150,8 @@ def records(stream, contracts, resolve, delimiter, columns, unused, *, sheet=Non
                         fields[key] = sheet.link(key, value, rules[key])
                     else:
                         fields[key] = _cell(value, name, rules[key]["type"])
+                if sheet is not None and sheet.keys.groups:
+                    fields.update(sheet.grouped_links(cells, rules))
                 if sheet is not None and sheet.key_field is not None:
                     fields[sheet.key_field] = raw["key"]
                 if sheet is not None and not fields:

@@ -10,8 +10,8 @@ from functools import partial
 from pathlib import Path
 from uuid import UUID
 
-from ..sources import CapturedFile
-from .batch import Item, Ref, _ordered
+from ..sources import CapturedFile, FileEvidence, delivery_inputs
+from .batch import Item, Ref, _ordered, _partition
 from .codec import render_json
 from .columns import Column
 from .contract import Contract, ContractError, _unknown, install_order
@@ -38,8 +38,16 @@ class _Evidence:
     observation_id: str | UUID | None = None
     decision_id: str | UUID | None = None
     evidence: Mapping | None = None
+    by_file: Mapping | None = None
 
     def __post_init__(self):
+        if self.by_file is not None and any(
+            x is not None
+            for x in (self.observation_id, self.decision_id, self.evidence)
+        ):
+            raise ContractError(
+                "file evidence cannot be combined with row or default evidence"
+            )
         if self.evidence is not None and (
             not isinstance(self.evidence, Mapping)
             or self.observation_id is not None
@@ -47,12 +55,15 @@ class _Evidence:
         ):
             raise ContractError("use an evidence mapping by key without default IDs")
 
-    def bind(self, data, preview):
-        if self.evidence is not None:
-            key = data.get("key")
-            if not isinstance(key, str) or key not in self.evidence:
-                raise ContractError("missing evidence for input key")
-            pair = self.evidence[key]
+    def bind(self, data, preview, source):
+        if self.evidence is not None or self.by_file is not None:
+            if self.by_file is not None:
+                pair = self.by_file[source]
+            else:
+                key = data.get("key")
+                if not isinstance(key, str) or key not in self.evidence:
+                    raise ContractError("missing evidence for input key")
+                pair = self.evidence[key]
             if not isinstance(pair, (list, tuple)) or len(pair) != 2:
                 raise ContractError("expected an observation and decision pair")
             if any(name in data for name in _EVIDENCE):
@@ -117,11 +128,11 @@ class Bundle:
         output: str | Path,
         kind: str,
         channel: str,
-        key_column: str,
+        key_column: str | tuple[str, ...] | list[str],
         separator: str | None = None,
         key_field: str | None = None,
         namespace: str | None = None,
-        bindings: Mapping[str, Column | str] | None = None,
+        bindings: Mapping[str | tuple[str, ...], Column | str] | None = None,
     ) -> Contract:
         """Draft a linked type alongside every prior contract, preserving all inputs."""
         table = NewTable(
@@ -141,7 +152,7 @@ class Bundle:
         *,
         layout,
         output: str | Path,
-        bindings: Mapping[str, Column] | None = None,
+        bindings: Mapping[str | tuple[str, ...], Column] | None = None,
     ) -> Contract:
         """Draft a successor with optional fields for newly supplied columns."""
         return evolve(
@@ -224,6 +235,7 @@ class Bundle:
         partial=False,
         namespace=None,
         known=None,
+        prior=None,
         **bindings,
     ):
         if type(partial) is not bool:
@@ -250,7 +262,7 @@ class Bundle:
                             if isinstance(data, ContractError):
                                 raise data
                             if isinstance(data, dict):
-                                evidence.bind(data, preview)
+                                evidence.bind(data, preview, source.name)
                             items.append(self._item(data))
                             locations.append(loc)
                         except (ValueError, TypeError) as exc:
@@ -263,6 +275,10 @@ class Bundle:
             errors.append("column mapping mentions a missing input column")
         if errors:
             raise ContractError("\n".join(errors))
+        if prior is not None:
+            if known is not None:
+                raise ContractError("choose known external targets or prior bindings")
+            _, known = _partition(items, prior)
         ordered = _ordered(items, preview=preview, locations=locations, known=known)
         evidence.verify(ordered)
         return ordered
@@ -280,6 +296,7 @@ class Bundle:
         partial: bool = False,
         namespace: str | None = None,
         known: Mapping | None = None,
+        prior: Mapping | None = None,
     ) -> list[Item]:
         """Resolve input rows and bind all evidence before any writes.
 
@@ -288,6 +305,8 @@ class Bundle:
         A namespace distinguishes multiple suppliers using the same layout.
         With partial=True only the named input tables are required. Supply previously
         reviewed receipts in known to link existing subjects without writing them.
+        Alternatively supply prior to separate incoming keys from external links.
+        Corrections still need previous_for and an explicit call to Writer.revise.
         """
         return self._scan(
             (path, *more),
@@ -296,11 +315,69 @@ class Bundle:
             partial=partial,
             namespace=namespace,
             known=known,
+            prior=prior,
             evidence=evidence,
             observation_id=observation_id,
             decision_id=decision_id,
             delimiter=delimiter,
             columns=columns,
+        )
+
+    def read_delivery(
+        self,
+        files: Mapping[str, CapturedFile],
+        *,
+        evidence: Mapping[str, FileEvidence],
+        decisions: Mapping[str, str | UUID],
+        layout=None,
+        partial=False,
+        namespace=None,
+        known=None,
+        prior=None,
+    ) -> list[Item]:
+        """Attach one reviewed observation per file, keyed by claim_files labels.
+
+        Recheck the whole delivery before parsing. This path is appropriate
+        only when the reviewer approved each full file. Use read(evidence=...)
+        for individual rows or documents requiring separate decisions.
+        """
+        try:
+            ordered, digest = delivery_inputs(files)
+        except (ValueError, TypeError) as exc:
+            raise ContractError(str(exc)) from exc
+        if any(
+            not isinstance(m, Mapping) or m.keys() != ordered.keys()
+            for m in (evidence, decisions)
+        ):
+            raise ContractError("match every file label to an observation and decision")
+        by_file = {}
+        run_ids = set()
+        for label, file in ordered.items():
+            ref = evidence[label]
+            if (
+                not isinstance(ref, FileEvidence)
+                or not ref.run_id
+                or ref.label != label
+                or ref.delivery_digest != digest
+            ):
+                raise ContractError(
+                    "file evidence does not match the captured delivery"
+                )
+            if file.name in by_file:
+                raise ContractError("each delivery table needs a distinct filename")
+            run_ids.add(ref.run_id)
+            by_file[file.name] = (ref.observation_id, decisions[label])
+        if len(run_ids) != 1:
+            raise ContractError("file evidence must belong to one run")
+        return self._scan(
+            tuple(ordered.values()),
+            preview=False,
+            layout=layout,
+            partial=partial,
+            namespace=namespace,
+            known=known,
+            prior=prior,
+            by_file=by_file,
         )
 
     def plan(
@@ -328,6 +405,14 @@ class Bundle:
             "channels": sorted({item.contract.channel for item in rows}),
             "prerequisites": self.prerequisites(),
         }
+        prior = options.get("prior")
+        if prior is not None:
+            matched = sum(item.key in prior for item in rows)
+            result["bindings"] = {
+                "matched": matched,
+                "new": len(rows) - matched,
+                "outside_input": len(prior) - matched,
+            }
         if preview:
             result["preview"] = True
             result["missing"] = {

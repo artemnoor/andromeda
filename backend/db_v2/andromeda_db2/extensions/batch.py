@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import date
@@ -14,6 +14,7 @@ from psycopg.pq import TransactionStatus
 
 from andromeda_db2.intake import RunWriter
 
+from .bindings import _check_receipt, _compact, _matches
 from .client import accept_fields, put_revision, record_fields
 from .contract import Contract, ContractError
 from .fields import TYPES, nonempty
@@ -139,26 +140,39 @@ def _preview_ids(index):
     return known
 
 
-def _check_receipt(key, prior, loc):
-    """Check the adapter's typed binding. The database checks the target itself."""
-    if isinstance(prior, Mapping) and prior.get("source_key") != key:
-        raise ContractError(f"{loc} requires its original source key")
-    try:
-        valid = (
-            nonempty(key)
-            and isinstance(prior, Mapping)
-            and nonempty(prior.get("kind"))
-            and type(prior.get("schema_version")) is int
-            and 1 <= prior["schema_version"] < 10**9
-            and all(
-                TYPES["uuid"].valid(prior.get(k), {})
-                for k in ("entity_id", "version_id")
+def _partition(items, prior):
+    external = _compact(prior)
+    subset = {}
+
+    for number, item in enumerate(items, 1):
+        if not isinstance(item, Item) or not isinstance(item.contract, Contract):
+            raise ContractError(f"row {number} requires a typed item")
+        if not nonempty(item.key) or item.key in subset:
+            raise ContractError(f"row {number} requires a distinct source key")
+        if item.entity_id is not None or item.supersedes_version_id is not None:
+            raise ContractError(f"row {number} already specifies a target")
+        binding = external.pop(item.key, None)
+        if binding is not None:
+            _matches(
+                binding, item.contract.kind, item.contract.version, f"row {number}"
             )
-        )
-    except ValueError:
-        valid = False
-    if not valid:
-        raise ContractError(f"{loc} requires a matching typed receipt")
+        subset[item.key] = binding
+    return subset, external
+
+
+def previous_for(items: Sequence, prior: Mapping, *, additions=()) -> dict:
+    """Select the previous bindings for Writer.revise. Approve new keys explicitly."""
+    if not isinstance(items, Sequence) or isinstance(items, (bytes, str)) or not items:
+        raise ContractError("provide a nonempty sequence of input items")
+    if not isinstance(additions, (set, frozenset, list, tuple)) or not all(
+        map(nonempty, additions)
+    ):
+        raise ContractError("additions must be a collection of distinct source keys")
+    subset, _ = _partition(items, prior)
+    new = {key for key, old in subset.items() if old is None}
+    if set(additions) != new or len(additions) != len(new):
+        raise ContractError("approve exactly the new source keys in additions")
+    return subset
 
 
 def _bind_known(item, known):
@@ -266,12 +280,9 @@ def _bind_previous(items, previous):
         prior = previous[item.key]
         if prior is not None:
             _check_receipt(item.key, prior, f"row {number}")
-            if (
-                not isinstance(item.contract, Contract)
-                or prior["kind"] != item.contract.kind
-                or prior["schema_version"] > item.contract.version
-            ):
+            if not isinstance(item.contract, Contract):
                 raise ContractError(f"row {number} requires a matching typed receipt")
+            _matches(prior, item.contract.kind, item.contract.version, f"row {number}")
             item = replace(
                 item,
                 entity_id=prior["entity_id"],

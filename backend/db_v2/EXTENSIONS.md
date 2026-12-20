@@ -197,6 +197,64 @@ with `evolve`. New columns in that path are optional. An existing field or
 row-level metadata cannot be remapped this way. Preserve all earlier
 versions of the supplied package when reviewing changes.
 
+## Use a composite key and a multi-column reference
+
+[These two tables](examples/reading_rooms) use the same room number in two
+buildings. Their headers and values remain unchanged. The order of the key
+parts is an explicit mapping decision. A consuming table can use different
+headers, a different field order and a different supplier namespace.
+
+```python
+from pathlib import Path
+from andromeda_db2.extensions import Bundle, Column, scaffold
+
+src = Path("examples/reading_rooms")
+room_key = ("Корпус", "Аудитория")
+scaffold(
+    src / "rooms.csv", "ext_room", "reading", room_key, "spaces",
+    separator="semicolon",
+    bindings={
+        "Корпус": Column("building", {"type": "text"}),
+        "Аудитория": Column("number", {"type": "text"}),
+        "Название": Column("name", {"type": "text"}),
+    },
+)
+base = Bundle.load("spaces/contracts")
+base.add_table(
+    src / "visits.tsv", layout="spaces/layout.json", output="visits",
+    kind="ext_visit", channel="reading", key_column="Код", key_field="code",
+    bindings={
+        room_key: Column.link("room", "rooms.csv"),
+        "Читателей": Column("visitors", {"type": "integer", "min": 0}),
+    },
+)
+package = Bundle.load("visits/contracts")
+layout = "visits/layout.json"
+preview = package.plan(src / "visits.tsv", src / "rooms.csv",
+                       layout=layout, preview=True)
+assert preview["versions"] == {"ext_room@1": 3, "ext_visit@1": 2}
+```
+
+* For a composite key, `key_columns` pins the ordered headings. Each cell
+  must contain text. Leading zeroes, delimiters, case and Unicode survive.
+  Identity uses original cell text even when a separate field converts it
+  to a date or integer. A one-column key retains the old `kind:value` label.
+  A composite label uses `kind#["a","b"]`. Obtain these labels through
+  `plan(..., evidence_template=...)` or the writer's receipts.
+* A tuple mapped to `Column.link` produces `link_columns`, a single local
+  reference. Shared key and link columns work. A heading used only to look
+  up a target produces no extra field unless explicitly bound. Set
+  `required=False` on the link or use `add --optional-link-key` to allow
+  all its cells to be empty. All
+  other rows must supply every part.
+* For a single cell, `Column.link` and `Column.link(..., many=True)` derive
+  `link_widths` from the target. Supply a JSON array of strings for one
+  composite key or an array of arrays for multiple keys. Empty, repeated or
+  missing key headings fail before writing the draft.
+* Review, install and publish as usual. Key composition belongs to the source
+  adapter. All resolved links are typed subject UUIDs in PostgreSQL. Reordering
+  a key in the mapping requires a reviewed remap of previous bindings.
+
 ## Keep overlapping supplier codes distinct
 
 Use `namespace="east"` with `bundle.read` or `bundle.plan` when independent
@@ -257,6 +315,41 @@ For offline preview use `plan --partial --known` with the original layout
 and an existing bindings file. The [example](examples/library/shelves.example.json)
 has fictitious identifiers for offline use only. The [integration test](tests/test_0513_incremental.py)
 loads the two files separately, corrects one book and checks both releases.
+
+### Keep a private binding map across deliveries
+
+`save_bindings(path, written, prior=earlier)` stores only the source key, kind,
+schema version, entity UUID and version UUID. The optional prior map retains
+keys absent from this delivery. A key cannot silently change kind, lose a
+schema version or point to a different subject. `load_bindings(path)` checks
+the entire map, including duplicate JSON keys, before use. Protect this
+local file and retain the original receipts and source material separately.
+Use one map per owner and supplier namespace. Source maps are trusted
+adapter data. They cannot establish provenance or the latest committed version.
+
+Use `plan --prior saved.json --preview` for a mixed delivery. Read the
+counts in `bindings` before submitting corrections. Matching keys are
+candidates for review, even when the new payload looks identical. Use
+`read(..., prior=prior)` or `read_delivery(..., prior=prior)` to resolve
+only the targets outside the file. The stricter `known=` still rejects
+an incoming key from the known set. Choose one argument.
+
+```python
+from andromeda_db2.extensions import load_bindings, previous_for, save_bindings
+
+prior = load_bindings("first.json")
+items = bundle.read(volumes, layout=layout, partial=True, prior=prior, evidence=proofs)
+previous = previous_for(items, prior, additions={"ext_volume:003"})
+written = writer.revise(items, previous=previous, edition="release-02")
+save_bindings("second.json", written, prior=prior)
+```
+
+Only keys explicitly reviewed as new go in `additions`. Omit the argument
+when correcting existing subjects only. After an interrupted attempt, retry
+with the same previous map and edition. A new complete map is published by a
+local hard link, so use a private directory on a filesystem that supports it.
+Identical bytes can be retried. A different existing file is never replaced.
+For remote storage use the adapter's own durable conditional write instead.
 
 ## Add columns and correct existing subjects
 
@@ -517,6 +610,54 @@ all take space. For large deliveries or decisions per row, use the
 [source adapter pattern](andromeda_db2/adapters/bmstu.py) with individual
 locators and the evidence map. The original source, its meaning and the
 review remain the adapter's responsibility.
+
+## Apply one reviewed decision per captured file
+
+Use `Bundle.read_delivery` when each file is one observation. The keys
+`rooms` and `visits` are delivery labels. Filenames still select the layout.
+Use the package from the composite example after installing it as owner.
+Supply the actual observation instant, source, edition and reviewed decisions.
+In the following adapter `i` and `e` are dedicated idle autocommit connections.
+
+```python
+from andromeda_db2.extensions import Writer, save_bindings
+from andromeda_db2.sources import CapturedFile, claim_files
+
+def import_visits(i, it, e, et, oid, decisions, observed_at, edition, attempt, map_path):
+    files = {
+        label: CapturedFile.read(
+            src / name, supplier="reading", dataset="visits",
+            edition=edition, observed_at=observed_at,
+        )
+        for label, name in (("rooms", "rooms.csv"), ("visits", "visits.tsv"))
+    }
+    package.plan(*files.values(), layout=layout, preview=True)
+    with claim_files(i, it, oid, attempt, "mapping-v1", files) as (run, evidence):
+        if run.result is not None:
+            return run.result
+        rows = package.read_delivery(files, layout=layout, evidence=evidence,
+                                     decisions=decisions)
+        writer = Writer(oid, run.writer(e, et, "edit"), et,
+                        run.writer(i, it, "ingest"), it)
+        bindings = writer.write(rows)
+        # Persist bindings in the adapter's own durable input log before finish.
+        save_bindings(map_path, bindings)
+        return run.finish(e, et, "succeeded", {"canonical_total": len(files)})
+```
+
+Choose a fresh private `map_path` for each delivery. A retry of
+a closed attempt returns the stored result. It cannot regenerate a lost local
+map. Two files here supply two canonical input observations for five versions.
+Use per-row evidence when a decision does not apply to a whole document.
+The SDK compares the exact batch, labels and run before parsing. It never
+infers that a reviewer approved any input. The [delivery tests](tests/test_0513_composite_keys.py)
+include mismatched files and prior subject lookup with `partial=True`.
+
+Finish or change roles only after leaving the previous writer's context.
+The bound worker rejects nested operations before they can wait on their
+own row. Separate workers remain subject to PostgreSQL coordination.
+Internal SDK result cursors read tuples even if the application's connection
+returns mappings. The connection keeps its original row factory.
 
 ## Install, write, correct and publish
 

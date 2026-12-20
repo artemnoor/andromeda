@@ -13,6 +13,7 @@ from .codec import ContractError, parse_json, render_json
 from .columns import bind_columns
 from .contract import Contract, install_order, valid_field_name
 from .fields import nonempty
+from .keys import KeyLayout, key_columns, link_value, source_key
 from .tabular import check_bindings, header_map, json_lines, records
 
 SEPARATORS = {"comma": ",", "semicolon": ";", "tab": "\t"}
@@ -43,12 +44,6 @@ def scoped_layout(layout, namespace):
     if any(not isinstance(s, Mapping) or "namespace" in s for s in layout.values()):
         raise ContractError("specify namespace on the layout or the input, not both")
     return {path: {**sheet, "namespace": name} for path, sheet in layout.items()}
-
-
-def _source_key(namespace, kind, value):
-    # A kind cannot contain a dot. The opaque source value never needs parsing.
-    prefix = f"{namespace}." if namespace else ""
-    return f"{prefix}{kind}:{value}"
 
 
 def layouts(value, paths):
@@ -110,6 +105,11 @@ class Sheet:
     key_field: str | None
     namespace: str | None
     link_namespaces: dict[str, str | None]
+    keys: KeyLayout
+
+    @property
+    def headers(self):
+        return set(self.columns).union(*self.keys.groups.values())
 
     @classmethod
     def from_spec(cls, path, spec, resolve):
@@ -125,14 +125,17 @@ class Sheet:
                 "key_field",
                 "namespace",
                 "link_namespaces",
+                "key_columns",
+                "link_columns",
+                "link_widths",
             }
         ):
             raise ContractError(
-                "use kind, version and columns in layout, with optional separator, local, key_field, namespace and link_namespaces"
+                "use kind, version and columns in layout with supported mapping options"
             )
         contract = resolve(spec)
         columns = header_map(spec["columns"])
-        if not columns or "key" not in columns.values():
+        if not columns:
             raise ContractError("layout must map the source key")
         sep = spec.get("separator", default_separator(path))
         if not isinstance(sep, str) or sep not in SEPARATORS:
@@ -144,10 +147,15 @@ class Sheet:
             or not all(
                 isinstance(k, str)
                 and fields.get(k, {}).get("type") in ("reference", "references")
-                and "fields." + k in columns.values()
                 for k in links
             )
             or len(set(links)) != len(links)
+        ):
+            raise ContractError("local must list distinct mapped reference fields")
+        keys = KeyLayout.from_spec(spec, columns, fields, links)
+        if any(
+            f not in keys.groups and "fields." + f not in columns.values()
+            for f in links
         ):
             raise ContractError("local must list distinct mapped reference fields")
         key_field = spec.get("key_field")
@@ -157,7 +165,7 @@ class Sheet:
             or "fields." + key_field in columns.values()
         ):
             raise ContractError("key_field requires an otherwise unmapped text field")
-        check_bindings(columns, contract, key_field)
+        check_bindings(columns, contract, key_field, keys)
         name = _namespace(spec["namespace"]) if "namespace" in spec else None
         targets = spec.get("link_namespaces", {})
         if not isinstance(targets, Mapping) or not set(targets) <= set(links):
@@ -175,31 +183,41 @@ class Sheet:
             key_field,
             name,
             overrides,
+            keys,
         )
 
-    def resolve(self, data):
-        if not nonempty(data.get("key")):
-            raise ContractError("missing key")
-        data["key"] = _source_key(self.namespace, self.contract.kind, data["key"])
+    def resolve(self, data, cells):
+        if self.keys.primary:
+            value = [cells[label] for label in self.keys.primary]
+            data["key"] = source_key(
+                self.namespace, self.contract.kind, value, len(value)
+            )
+        else:
+            if not nonempty(data.get("key")):
+                raise ContractError("missing key")
+            data["key"] = source_key(self.namespace, self.contract.kind, data["key"])
         return self.contract
 
     def link(self, field, raw, rule):
-        namespace = self.link_namespaces.get(field, self.namespace)
+        return link_value(
+            self.link_namespaces.get(field, self.namespace),
+            rule["target"],
+            raw,
+            many=rule["type"] == "references",
+            width=self.keys.widths.get(field, 1),
+        )
 
-        def key(v):
-            if not nonempty(v):
-                raise ContractError("local reference requires a nonblank text key")
-            return {"$ref": _source_key(namespace, rule["target"], v)}
-
-        if rule["type"] == "reference":
-            return key(raw)
-        try:
-            values = parse_json(raw)
-        except (ValueError, ArithmeticError):
-            raise ContractError("local references require a JSON array") from None
-        if not isinstance(values, list):
-            raise ContractError("local references require a JSON array")
-        return [key(v) for v in values]
+    def grouped_links(self, cells, rules):
+        for name, parts in self.keys.grouped(cells):
+            namespace = self.link_namespaces.get(name, self.namespace)
+            yield (
+                name,
+                {
+                    "$ref": source_key(
+                        namespace, rules[name]["target"], parts, len(parts)
+                    )
+                },
+            )
 
 
 def _header(path, delimiter):
@@ -235,7 +253,7 @@ class NewTable:
 
     kind: str
     channel: str
-    key_column: str
+    key_column: str | tuple[str, ...] | list[str]
     key_field: str | None = None
     separator: str | None = None
     namespace: str | None = None
@@ -248,15 +266,24 @@ class NewTable:
         if not isinstance(separator, str) or separator not in SEPARATORS:
             raise ContractError("expected comma, semicolon or tab")
         header = _header(path, SEPARATORS[separator])
-        if not isinstance(self.key_column, str) or self.key_column not in header:
-            raise ContractError("key column not found")
         fields = {}
         sheet = {
             "kind": self.kind,
             "version": 1,
-            "columns": {self.key_column: "key"},
+            "columns": {},
             "separator": separator,
         }
+        if isinstance(self.key_column, str):
+            if self.key_column not in header:
+                raise ContractError("key column not found")
+            sheet["columns"][self.key_column] = "key"
+        else:
+            parts = key_columns(self.key_column)
+            if not set(parts) <= set(header):
+                raise ContractError("key column not found")
+            if self.key_field is not None:
+                raise ContractError("name composite key fields separately with --field")
+            sheet["key_columns"] = list(parts)
         if self.key_field is not None:
             if not valid_field_name(self.key_field):
                 raise ContractError("key_field requires a valid field name")
@@ -361,9 +388,11 @@ def evolve(path, layout, output, contracts, resolve, *, bindings=None):
             "all sheets of this type must use the latest version in the bundle"
         )
     header = _header(path, target.delimiter)
-    if not target.columns.keys() <= set(header):
+    if not target.headers <= set(header):
         raise ContractError("missing previous columns, review renames explicitly")
-    if target.columns.keys() == set(header):
+    if target.headers == set(header) and not (
+        isinstance(bindings, Mapping) and any(isinstance(k, tuple) for k in bindings)
+    ):
         raise ContractError("no new columns")
     spec = parent.spec()
     spec["version"] += 1

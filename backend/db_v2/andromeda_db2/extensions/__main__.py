@@ -85,6 +85,13 @@ def _draft_commands(commands):
     for command in (add, change):
         command.add_argument("paths", nargs="+", type=Path)
         command.add_argument("--layout", type=Path, required=True)
+        command.add_argument(
+            "--link-key",
+            nargs="+",
+            action="append",
+            metavar="PART",
+            help="Link by several columns in order: NAME TABLE HEADER HEADER [HEADER ...]",
+        )
         for option, description in (
             ("--link", "Link a source key to an earlier table"),
             ("--link-list", "Link a JSON array of keys to an earlier table"),
@@ -96,10 +103,22 @@ def _draft_commands(commands):
                 metavar=("HEADER", "NAME", "TABLE"),
                 help=description,
             )
+    add.add_argument(
+        "--optional-link-key",
+        nargs="+",
+        action="append",
+        metavar="PART",
+        help="Like --link-key but allow all parts to be absent",
+    )
     for command in (draft, add):
         command.add_argument("--kind", required=True)
         command.add_argument("--channel", required=True)
-        command.add_argument("--key-column", required=True)
+        command.add_argument(
+            "--key-column",
+            required=True,
+            action="append",
+            help="Repeat in key order for a composite identity",
+        )
         command.add_argument(
             "--key-field", help="Keep a separate text field with the source key"
         )
@@ -141,6 +160,15 @@ def _bindings(args):
     for flag in ("link", "link_list"):
         for header, name, table in getattr(args, flag, None) or ():
             bind(header, Column.link(name, table, many=flag == "link_list"))
+    for flag in ("link_key", "optional_link_key"):
+        for group in getattr(args, flag, None) or ():
+            if len(group) < 4:
+                raise ContractError(
+                    "a composite link requires NAME TABLE and two or more headers"
+                )
+            name, table, *headings = group
+            options = {"required": False} if flag == "optional_link_key" else {}
+            bind(tuple(headings), Column.link(name, table, **options))
     for header, attribute in getattr(args, "metadata", None) or ():
         bind(header, attribute)
     if optional:
@@ -164,7 +192,9 @@ def _draft(args):
     options.update(
         kind=args.kind,
         channel=args.channel,
-        key_column=args.key_column,
+        key_column=args.key_column[0]
+        if len(args.key_column) == 1
+        else tuple(args.key_column),
         separator=args.separator,
         key_field=args.key_field,
         namespace=args.namespace,
@@ -210,6 +240,11 @@ def main(argv=None):
     )
     plan.add_argument(
         "--known", type=Path, help="JSON object of typed receipts for existing links"
+    )
+    plan.add_argument(
+        "--prior",
+        type=Path,
+        help="Compare source keys and resolve earlier links from a saved bindings map",
     )
     bindings = plan.add_mutually_exclusive_group()
     bindings.add_argument(
@@ -287,6 +322,7 @@ def main(argv=None):
                 partial=args.partial,
                 namespace=args.namespace,
                 known=_mapping(args.known, "known receipts"),
+                prior=_mapping(args.prior, "previous bindings"),
                 evidence=_mapping(args.evidence, "evidence bindings"),
                 evidence_template=args.evidence_template,
             )

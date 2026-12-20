@@ -9,6 +9,7 @@ from itertools import count
 
 from .codec import ContractError
 from .contract import valid_field_name
+from .keys import key_columns
 from .tabular import COLUMNS
 
 
@@ -30,7 +31,7 @@ class Column:
         )
 
 
-def _reference(sheet, targets, binding, rule):
+def _reference(sheet, targets, binding, rule, label):
     name, source = binding.name, binding.source
     if not isinstance(source, str) or source not in targets:
         raise ContractError(f"unknown source table {source!r} for {name}")
@@ -39,6 +40,15 @@ def _reference(sheet, targets, binding, rule):
         raise ContractError(f"{name} must be a reference to link to a table")
     if rule.setdefault("target", target.contract.kind) != target.contract.kind:
         raise ContractError(f"{name} target does not match {source!r}")
+    width = len(target.keys.primary) or 1
+    if isinstance(label, tuple):
+        if rule["type"] != "reference" or len(label) != width:
+            raise ContractError(
+                f"{name} requires a single reference to {width} key columns"
+            )
+        sheet.setdefault("link_columns", {})[name] = list(label)
+    elif width > 1:
+        sheet.setdefault("link_widths", {})[name] = width
     sheet.setdefault("local", []).append(name)
     if target.namespace != sheet.get("namespace"):
         sheet.setdefault("link_namespaces", {})[name] = target.namespace
@@ -56,13 +66,26 @@ def bind_columns(header, sheet, fields, targets, bindings, *, additive):
         if additive and rule.setdefault("required", False) is not False:
             raise ContractError(f"new field {name} must be optional")
         if choice is not None and choice.source is not None:
-            _reference(sheet, targets, choice, rule)
-        rule.setdefault("description", label)
+            _reference(sheet, targets, choice, rule, label)
+        if isinstance(label, tuple):
+            rule.setdefault("description", ", ".join(label))
+        else:
+            rule.setdefault("description", label)
+            columns[label] = "fields." + name
         fields[name] = rule
-        columns[label] = "fields." + name
 
     for label, choice in bindings.items():
-        if label not in header or label in columns:
+        if isinstance(label, tuple):
+            key_columns(label)
+            if (
+                not set(label) <= set(header)
+                or not isinstance(choice, Column)
+                or choice.source is None
+            ):
+                raise ContractError(
+                    "a column group must link existing headings to a source table"
+                )
+        elif label not in header or label in columns:
             raise ContractError(f"expected a new, unmapped column {label!r}")
         if isinstance(choice, str):
             if (
@@ -84,8 +107,11 @@ def bind_columns(header, sheet, fields, targets, bindings, *, additive):
 
     reserved = set(header)
     generated = (f"column_{i}" for i in count(1))
+    link_only = set().union(*sheet.get("link_columns", {}).values()) - set(
+        sheet.get("key_columns", ())
+    )
     for label in header:
-        if label in columns:
+        if label in columns or label in link_only:
             continue
         name = label
         if not valid_field_name(name) or name in fields:

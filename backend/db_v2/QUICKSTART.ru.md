@@ -93,6 +93,51 @@ andromeda-types compile library-events/contracts --complete --transaction -o lib
 
 Если книги уже записаны, передайте `plan` только файл встреч с `--partial --known` и квитанциями книг. [Сквозной тест](tests/test_0513_add_table.py) проверяет этот путь, сохранность старого выпуска и повторную публикацию.
 
+## Когда номер повторяется в разных корпусах
+
+В [первой таблице](examples/reading_rooms/rooms.csv) есть три аудитории. Номер `001` встречается в корпусах А и Б. [Во второй таблице](examples/reading_rooms/visits.tsv) указаны посещения. Для такой поставки не нужно добавлять служебный столбец. Повторите `--key-column` для каждой части ключа по порядку. В `--link-key` укажите имя ссылки, файл назначения и собственные колонки в том же порядке.
+
+```powershell
+andromeda-types scaffold examples/reading_rooms/rooms.csv --kind ext_room --channel reading --separator semicolon --key-column "Корпус" --key-column "Аудитория" --field "Корпус" building text --field "Аудитория" number text --field "Название" name text -o rooms
+andromeda-types add examples/reading_rooms/visits.tsv rooms/contracts --layout rooms/layout.json --kind ext_visit --channel reading --key-column "Код" --key-field code --link-key room rooms.csv "Корпус" "Аудитория" --field "Читателей" visitors integer -o rooms-visits
+andromeda-types plan examples/reading_rooms/visits.tsv rooms-visits/contracts --include examples/reading_rooms/rooms.csv --layout rooms-visits/layout.json --preview --evidence-template rooms-visits/keys.json
+andromeda-types compile rooms-visits/contracts --complete --transaction -o rooms-visits/install.sql
+```
+
+В результате предварительной проверки будет три аудитории и два посещения. Колонки исходного ключа сохраняются как поля `building` и `number`. Ссылка `room` использует два значения, которые в таблице посещений нужны только для поиска аудитории. Чтобы сохранить их также отдельными полями, явно добавьте `--field` для нужных колонок.
+
+Порядок частей закреплён в `layout.json`. Можно менять порядок строк и колонок в самом файле. Перестановка частей ключа **в карте** меняет идентичность записей. Сверьте ключи в `rooms-visits/keys.json` и сохраните исходную карту с поставкой. Формат прежних одиночных ключей сохранён. Для необязательной ссылки при добавлении таблицы используйте `--optional-link-key` вместо `--link-key`. В такой ссылке можно оставить пустыми все части. Если указана только часть ключа, исправьте строку в источнике. Для одной ячейки с составной ссылкой передайте JSON-массив строк, например `["Б","001"]`, для списка ссылок передайте массив таких массивов.
+
+Если рецензент подтвердил каждый файл целиком, используйте `package.read_delivery(files, evidence=evidence, decisions=decisions, layout=...)` внутри `claim_files`. Ключи в `decisions` совпадают с метками файлов. Проверяются редакция, исходные байты, время наблюдения и привязка всех ответов к одному запуску. [Сквозной пример](tests/test_0513_composite_keys.py) показывает первую публикацию, повтор закрытого импорта и догрузку без повторной записи аудиторий.
+
+## Сверить очередную поставку с предыдущей
+
+В этой учебной карте сохранены две полки. В новом файле есть ещё две книги.
+
+```powershell
+andromeda-types plan examples/library/volumes.tsv examples/library/contracts --include examples/library/shelves.csv --layout examples/library/layout.json --prior examples/library/shelves.example.json --preview
+```
+
+Счётчик `matched` равен 2, `new` равен 2, `outside_input` равен 0. Совпадение исходного ключа ничего не говорит об изменениях полей. Пропущенные объекты остаются в истории. Для своей поставки подставьте карту, полученную из настоящего результата записи.
+
+В адаптере сохраните привязки **до** завершения операции. На каждую поставку выделите собственное имя в закрытом каталоге. В примере `received` содержит результат `writer.write(items)`, `files` и `evidence` получены при следующей загрузке, `decisions` задаёт решения по каждому файлу.
+
+```python
+from andromeda_db2.extensions import load_bindings, previous_for, save_bindings
+
+save_bindings("delivery-01.json", received)
+prior = load_bindings("delivery-01.json")
+rows = package.read_delivery(
+    files, evidence=evidence, decisions=decisions,
+    layout=layout, partial=True, prior=prior,
+)
+selected = previous_for(rows, prior, additions={"ext_volume:003"})
+written = writer.revise(rows, previous=selected, edition="release-02")
+save_bindings("delivery-02.json", written, prior=prior)
+```
+
+Здесь пользователь проверил и подтвердил единственный новый ключ `ext_volume:003`. Если новых строк нет, опустите `additions`. Опечатка в известном ключе потребует отдельного подтверждения. Снимок сохраняет привязки пропущенных объектов. Полные квитанции, исходные файлы и решения сохраняйте отдельно. Для каждого владельца и пространства имён поставщика используйте свою карту. Пример требует файловой системы с жёсткими ссылками. При повторном сохранении допустимо только полное совпадение байтов.
+
 ## Как записывать и исправлять
 
 Владелец устанавливает пакет одной транзакцией через `Bundle.install` либо проверенную миграцию. Для повторяющейся загрузки нужны роли редактора и импортёра. Пакет связывает каждую строку с наблюдением и решением по её ключу. Для завершённого импорта используйте `RunWriter` в обеих ролях, сохраняйте ключи и повторяйте неизменённые команды при восстановлении.
@@ -106,7 +151,7 @@ andromeda-types compile library-events/contracts --complete --transaction -o lib
 Подробные примеры работы с соединениями есть в [руководстве SDK](EXTENSIONS.md) и [сквозном тесте](tests/test_0513_evolve.py). Для проверки от первого импорта до повторной верификации обоих выпусков выполните в подготовленной [изолированной среде PostgreSQL 16.12](README.md#tests) следующую команду.
 
 ```powershell
-python -m pytest -q tests/test_0513_evolve.py tests/test_0513_layout.py tests/test_0513_names.py tests/test_0513_incremental.py tests/test_0513_source_names.py tests/test_0513_add_table.py
+python -m pytest -q tests/test_0513_evolve.py tests/test_0513_layout.py tests/test_0513_names.py tests/test_0513_incremental.py tests/test_0513_source_names.py tests/test_0513_add_table.py tests/test_0513_bindings.py tests/test_0513_composite_keys.py
 ```
 
 Универсальная декларация покрывает перечисленные типы и правила. Для нового физического типа, собственной процедуры согласования, циклического создания связанных сущностей или нового бизнес-инварианта понадобится отдельная проверяемая реализация. Историю уже опубликованных данных сохраняйте вместе с исходными свидетельствами.
