@@ -1,8 +1,6 @@
 """M5/M6 publication tests on real BMSTU data and controlled second release."""
 from __future__ import annotations
 
-import secrets
-import uuid
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 

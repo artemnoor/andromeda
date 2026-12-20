@@ -1,13 +1,11 @@
 """M3 academic core tests."""
 from __future__ import annotations
 
-import hashlib
 import secrets
 import uuid
 
 import psycopg
 import pytest
-
 from auth_helpers import create_org_with_provenance
 from test_m1_foundation import insert_grant
 
@@ -149,6 +147,7 @@ def test_taxonomy_classifier_and_unknown_education_values(db):
     child = create_category(db, org_id, roles, prov, version_id=v16, code="01.1", ordinal=2, parent_id=parent)
     c22 = create_category(db, org_id, roles, prov, version_id=v22, code="01", ordinal=1)
     assert parent != c22
+    assert child not in (parent, c22)
     # Category parent from another version is rejected; self-parent is rejected.
     with db.connect("editor", autocommit=True) as conn:
         with pytest.raises(psycopg.Error) as exc:
@@ -248,6 +247,7 @@ def test_programs_codes_unknowns_multiple_implementations_and_relations(db):
                                   form_status="not_stated", language=None, language_status="not_stated",
                                   duration_months=None, duration_text=None, campus_state="unverified",
                                   standard_state="unverified")
+    assert impl3["entity_id"] not in (impl1["entity_id"], impl2["entity_id"])
     with db.connect("editor", autocommit=True) as conn:
         with pytest.raises(psycopg.Error) as exc:
             conn.execute(

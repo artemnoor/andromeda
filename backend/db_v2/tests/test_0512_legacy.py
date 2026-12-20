@@ -10,14 +10,15 @@ from pathlib import Path
 
 import psycopg
 import pytest
-
-from andromeda_db2 import operations_publication as pub
 from auth_helpers import create_org_with_provenance, seed_provenance, setup_org_roles
-from helpers import TestDatabase as _TestDatabase, run_migrations
+from helpers import TestDatabase as _TestDatabase
+from helpers import run_migrations
 from remediation_helpers import _facts, add_full_dataset, publish_release
 from test_m1_foundation import insert_grant
 from test_m6_deployment import schema_fingerprint
 from test_remediation_migration_upgrade import _upgrade
+
+from andromeda_db2 import operations_publication as pub
 
 
 @pytest.fixture
@@ -268,9 +269,11 @@ def test_nf04_nf05_0005_bmstu_legacy_history(legacy, db, tmp_path):
         broken = pub.verify_release(rd, reader, ids["validated"])
         assert not broken["integrity_verified"] and "manifest_digest_mismatch" in broken["errors"]
         assert any(e.startswith("entry_digest_mismatch:") for e in broken["errors"])
-    with legacy.connect("editor", autocommit=True) as ec:
-        with pytest.raises(psycopg.Error, match="manifest_digest_mismatch"):
-            _successor(ec, ed, ids["validated"], "bad-source")
+    with (
+        legacy.connect("editor", autocommit=True) as ec,
+        pytest.raises(psycopg.Error, match="manifest_digest_mismatch"),
+    ):
+        _successor(ec, ed, ids["validated"], "bad-source")
     with legacy.admin() as c:
         assert not c.execute("SELECT 1 FROM pub.release WHERE release_key='bad-source'").fetchone()
     _resolve_claim(legacy, roles, oid, program, partner, claim)
@@ -280,9 +283,11 @@ def _resolve_claim(db, roles, oid, program, partner, claim):
     obs = seed_provenance(db, oid, roles, raw_value="Fixture", payload=b"Fixture")["observation_id"]
     token = roles["importer"]["token"]
     replacement, evidence = _claim(db, token, oid, program, obs)
-    with db.connect("importer", autocommit=True) as imp:
-        with pytest.raises(psycopg.Error, match="scope_mismatch"):
-            imp.execute("SELECT prv.link_evidence(%s,%s,%s,%s,NULL,'supports')", (token, oid, claim, obs))
+    with (
+        db.connect("importer", autocommit=True) as imp,
+        pytest.raises(psycopg.Error, match="scope_mismatch"),
+    ):
+        imp.execute("SELECT prv.link_evidence(%s,%s,%s,%s,NULL,'supports')", (token, oid, claim, obs))
     with db.connect("reviewer", autocommit=True) as rc:
         rv = roles["reviewer"]["token"]
         dec = pub.create_decision(rc, rv, oid, "resolve", "review new source",

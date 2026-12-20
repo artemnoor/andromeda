@@ -14,17 +14,16 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from andromeda_db2.bootstrap import create_test_login
-
 from helpers import (
-    LOGIN_ROLES,
     GROUP_FOR_ROLE,
+    LOGIN_ROLES,
     DisposableCluster,
     TestDatabase,
     clone_from_template,
-    pg_bin_dir,
     run_migrations,
 )
+
+from andromeda_db2.bootstrap import create_test_login
 
 
 def _dsn(port: int, user: str, password: str, database: str) -> str:
@@ -63,7 +62,7 @@ def template_cluster(pg_cluster):
         )
     logins: dict[str, tuple[str, str]] = {}
     for key, login_role in LOGIN_ROLES.items():
-        dsn, password = create_test_login(
+        _dsn_unused, password = create_test_login(
             admin_postgres, "postgres", login_role, GROUP_FOR_ROLE[key], secrets.token_urlsafe(24)
         )
         logins[key] = (login_role, password)
@@ -121,12 +120,13 @@ def db(template_cluster):
 @pytest.fixture(scope="session")
 def imported_base(template_cluster):
     """Session template with real BMSTU academic slice imported once via app roles."""
+    from auth_helpers import setup_org_roles
+
     from andromeda_db2.adapters.bmstu import (
         BMSTU_ORGANIZATION_ID,
         SOURCE_REVISION,
         import_academic_slice,
     )
-    from auth_helpers import setup_org_roles
 
     cluster: DisposableCluster = template_cluster["cluster"]
     admin_postgres = cluster.admin_dsn("postgres")

@@ -1,8 +1,20 @@
 """SQLAlchemy models for cls and prg academic tables."""
 from __future__ import annotations
 
-from sqlalchemy import Boolean, CHAR, Column, Date, ForeignKey, Integer, Text, UniqueConstraint, text
-from sqlalchemy.dialects.postgresql import UUID, TIMESTAMP
+from typing import ClassVar
+
+from sqlalchemy import (
+    CHAR,
+    Boolean,
+    Column,
+    Date,
+    ForeignKey,
+    Integer,
+    Text,
+    UniqueConstraint,
+    text,
+)
+from sqlalchemy.dialects.postgresql import TIMESTAMP, UUID
 
 from .base import Base
 
@@ -11,7 +23,7 @@ TS = TIMESTAMP(timezone=True)
 
 class EducationLevel(Base):
     __tablename__ = "education_level"
-    __table_args__ = {"schema": "prg"}
+    __table_args__: ClassVar[dict] = {"schema": "prg"}
     code = Column(Text, primary_key=True)
     name = Column(Text, nullable=False)
     description = Column(Text, nullable=False, server_default=text("''"))
@@ -19,14 +31,14 @@ class EducationLevel(Base):
 
 class StudyForm(Base):
     __tablename__ = "study_form"
-    __table_args__ = {"schema": "prg"}
+    __table_args__: ClassVar[dict] = {"schema": "prg"}
     code = Column(Text, primary_key=True)
     name = Column(Text, nullable=False)
 
 
 class Taxonomy(Base):
     __tablename__ = "taxonomy"
-    __table_args__ = {"schema": "cls"}
+    __table_args__: ClassVar[dict] = {"schema": "cls"}
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     organization_id = Column(UUID(as_uuid=True), ForeignKey("core.organization.id"), nullable=False)
     taxonomy_key = Column(Text, nullable=False, unique=True)
@@ -45,7 +57,7 @@ class Taxonomy(Base):
 
 class TaxonomyVersion(Base):
     __tablename__ = "taxonomy_version"
-    __table_args__ = {"schema": "cls"}
+    __table_args__: ClassVar[dict] = {"schema": "cls"}
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     taxonomy_id = Column(UUID(as_uuid=True), ForeignKey("cls.taxonomy.id"), nullable=False)
     organization_id = Column(UUID(as_uuid=True), ForeignKey("core.organization.id"), nullable=False)
@@ -65,7 +77,7 @@ class TaxonomyVersion(Base):
 
 class TaxonomyCategory(Base):
     __tablename__ = "taxonomy_category"
-    __table_args__ = {"schema": "cls"}
+    __table_args__: ClassVar[dict] = {"schema": "cls"}
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     taxonomy_version_id = Column(UUID(as_uuid=True), ForeignKey("cls.taxonomy_version.id"), nullable=False)
     organization_id = Column(UUID(as_uuid=True), ForeignKey("core.organization.id"), nullable=False)
@@ -85,7 +97,7 @@ class TaxonomyCategory(Base):
 
 class ClassifierEntry(Base):
     __tablename__ = "classifier_entry"
-    __table_args__ = {"schema": "prg"}
+    __table_args__: ClassVar[dict] = {"schema": "prg"}
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     organization_id = Column(UUID(as_uuid=True), ForeignKey("core.organization.id"), nullable=False)
     classifier_key = Column(Text, nullable=False)
@@ -115,7 +127,7 @@ class EducationStandard(Base):
 
 class EducationStandardVersion(Base):
     __tablename__ = "education_standard_version"
-    __table_args__ = {"schema": "prg"}
+    __table_args__: ClassVar[dict] = {"schema": "prg"}
     version_id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     entity_id = Column(UUID(as_uuid=True), ForeignKey("prg.education_standard.id"), nullable=False)
     organization_id = Column(UUID(as_uuid=True), ForeignKey("core.organization.id"), nullable=False)
@@ -137,7 +149,7 @@ class EducationStandardVersion(Base):
 
 class Direction(Base):
     __tablename__ = "direction"
-    __table_args__ = {"schema": "prg"}
+    __table_args__: ClassVar[dict] = {"schema": "prg"}
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     organization_id = Column(UUID(as_uuid=True), ForeignKey("core.organization.id"), nullable=False)
     created_at = Column(TS, nullable=False, server_default=text("clock_timestamp()"))
@@ -145,7 +157,7 @@ class Direction(Base):
 
 class DirectionVersion(Base):
     __tablename__ = "direction_version"
-    __table_args__ = {"schema": "prg"}
+    __table_args__: ClassVar[dict] = {"schema": "prg"}
     version_id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     entity_id = Column(UUID(as_uuid=True), nullable=False)
     organization_id = Column(UUID(as_uuid=True), nullable=False)
@@ -167,7 +179,7 @@ class DirectionVersion(Base):
 
 class Program(Base):
     __tablename__ = "program"
-    __table_args__ = {"schema": "prg"}
+    __table_args__: ClassVar[dict] = {"schema": "prg"}
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     direction_id = Column(UUID(as_uuid=True), ForeignKey("prg.direction.id"), nullable=False)
     created_at = Column(TS, nullable=False, server_default=text("clock_timestamp()"))
@@ -175,7 +187,7 @@ class Program(Base):
 
 class ProgramVersion(Base):
     __tablename__ = "program_version"
-    __table_args__ = {"schema": "prg"}
+    __table_args__: ClassVar[dict] = {"schema": "prg"}
     version_id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     entity_id = Column(UUID(as_uuid=True), ForeignKey("prg.program.id"), nullable=False)
     organization_id = Column(UUID(as_uuid=True), ForeignKey("core.organization.id"), nullable=False)
@@ -196,7 +208,7 @@ class ProgramVersion(Base):
 
 class ProgramOwner(Base):
     __tablename__ = "program_owner"
-    __table_args__ = {"schema": "prg"}
+    __table_args__: ClassVar[dict] = {"schema": "prg"}
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     program_id = Column(UUID(as_uuid=True), ForeignKey("prg.program.id"), nullable=False)
     organization_id = Column(UUID(as_uuid=True), ForeignKey("core.organization.id"), nullable=False)
@@ -213,7 +225,7 @@ class ProgramOwner(Base):
 
 class Profile(Base):
     __tablename__ = "profile"
-    __table_args__ = {"schema": "prg"}
+    __table_args__: ClassVar[dict] = {"schema": "prg"}
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     program_id = Column(UUID(as_uuid=True), ForeignKey("prg.program.id"), nullable=False)
     created_at = Column(TS, nullable=False, server_default=text("clock_timestamp()"))
@@ -221,7 +233,7 @@ class Profile(Base):
 
 class ProfileVersion(Base):
     __tablename__ = "profile_version"
-    __table_args__ = {"schema": "prg"}
+    __table_args__: ClassVar[dict] = {"schema": "prg"}
     version_id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     entity_id = Column(UUID(as_uuid=True), nullable=False)
     program_id = Column(UUID(as_uuid=True), nullable=False)
@@ -243,7 +255,7 @@ class ProfileVersion(Base):
 
 class Implementation(Base):
     __tablename__ = "implementation"
-    __table_args__ = {"schema": "prg"}
+    __table_args__: ClassVar[dict] = {"schema": "prg"}
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     program_id = Column(UUID(as_uuid=True), ForeignKey("prg.program.id"), nullable=False)
     created_at = Column(TS, nullable=False, server_default=text("clock_timestamp()"))
@@ -251,7 +263,7 @@ class Implementation(Base):
 
 class ImplementationVersion(Base):
     __tablename__ = "implementation_version"
-    __table_args__ = {"schema": "prg"}
+    __table_args__: ClassVar[dict] = {"schema": "prg"}
     version_id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     entity_id = Column(UUID(as_uuid=True), nullable=False)
     program_id = Column(UUID(as_uuid=True), nullable=False)
@@ -282,7 +294,7 @@ class ImplementationVersion(Base):
 
 class ProgramUnit(Base):
     __tablename__ = "program_unit"
-    __table_args__ = {"schema": "prg"}
+    __table_args__: ClassVar[dict] = {"schema": "prg"}
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     program_id = Column(UUID(as_uuid=True), ForeignKey("prg.program.id"), nullable=False)
     org_unit_id = Column(UUID(as_uuid=True), ForeignKey("core.org_unit.id"), nullable=False)
@@ -299,7 +311,7 @@ class ProgramUnit(Base):
 
 class ImplementationUnit(Base):
     __tablename__ = "implementation_unit"
-    __table_args__ = {"schema": "prg"}
+    __table_args__: ClassVar[dict] = {"schema": "prg"}
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     implementation_id = Column(UUID(as_uuid=True), ForeignKey("prg.implementation.id"), nullable=False)
     org_unit_id = Column(UUID(as_uuid=True), ForeignKey("core.org_unit.id"), nullable=False)
@@ -316,7 +328,7 @@ class ImplementationUnit(Base):
 
 class ImplementationCampus(Base):
     __tablename__ = "implementation_campus"
-    __table_args__ = {"schema": "prg"}
+    __table_args__: ClassVar[dict] = {"schema": "prg"}
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     implementation_id = Column(UUID(as_uuid=True), ForeignKey("prg.implementation.id"), nullable=False)
     campus_id = Column(UUID(as_uuid=True), ForeignKey("core.campus.id"), nullable=False)
@@ -333,7 +345,7 @@ class ImplementationCampus(Base):
 
 class ImplementationParticipant(Base):
     __tablename__ = "implementation_participant"
-    __table_args__ = {"schema": "prg"}
+    __table_args__: ClassVar[dict] = {"schema": "prg"}
     agreement_participant_id = Column(UUID(as_uuid=True), ForeignKey("core.joint_agreement_participant.id"))
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     implementation_id = Column(UUID(as_uuid=True), ForeignKey("prg.implementation.id"), nullable=False)
@@ -352,7 +364,7 @@ class ImplementationParticipant(Base):
 
 class ProgramRelation(Base):
     __tablename__ = "program_relation"
-    __table_args__ = {"schema": "prg"}
+    __table_args__: ClassVar[dict] = {"schema": "prg"}
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     organization_id = Column(UUID(as_uuid=True), ForeignKey("core.organization.id"), nullable=False)
     source_program_id = Column(UUID(as_uuid=True), ForeignKey("prg.program.id"), nullable=False)

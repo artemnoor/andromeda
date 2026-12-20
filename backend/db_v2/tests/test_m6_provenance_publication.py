@@ -5,11 +5,11 @@ import uuid
 
 import psycopg
 import pytest
-
-from andromeda_db2 import operations_publication as ops
-from auth_helpers import create_org_with_provenance, setup_org_roles
+from auth_helpers import create_org_with_provenance
 from test_m3_academic import create_direction, create_program
 from test_m4_identity_provenance import make_decision
+
+from andromeda_db2 import operations_publication as ops
 
 
 def test_receipt_scope_mismatch_and_idempotency_conflict(db):
@@ -101,7 +101,7 @@ def test_temporal_contradiction_invalid_intervals_and_no_universal_fact_store(db
     p1 = create_program(db, org_id, roles, prov, direction_id=d["entity_id"], name="Overlap A")
     with db.connect("editor", autocommit=True) as conn:
         # overlap without supersedes is retained and reported as contradictory on a valid_at query
-        p2 = conn.execute(
+        conn.execute(
             """SELECT prg.add_program_version(p_token=>%s,p_organization_id=>%s::uuid,
                 p_program_id=>%s::uuid,p_name=>'Overlap B',p_status=>'active',
                 p_valid_from=>'2026-06-01'::date,p_valid_to=>'2027-01-01'::date,

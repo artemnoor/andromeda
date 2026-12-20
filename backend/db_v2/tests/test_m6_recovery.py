@@ -8,10 +8,9 @@ import tempfile
 from pathlib import Path
 
 import psycopg
+from helpers import pg_bin_dir
 
 from andromeda_db2 import operations_publication as ops
-
-from helpers import pg_bin_dir
 
 
 def _bin(name: str) -> str:
@@ -60,7 +59,7 @@ def test_pg_dump_restore_preserves_release_verification(imported_db, imported_ba
         )
         assert dump_path.exists() and dump_path.stat().st_size > 10000
         # Bootstrap a clean database in the same isolated cluster, then restore full dump.
-        migrated = cluster.bootstrap(restored_name)
+        cluster.bootstrap(restored_name)
         restored_admin_dsn = cluster.admin_dsn(restored_name)
         try:
             # Drop marker schema created by bootstrap so pg_restore can recreate it cleanly.
@@ -68,6 +67,7 @@ def test_pg_dump_restore_preserves_release_verification(imported_db, imported_ba
                 admin.execute("DROP SCHEMA db2_meta CASCADE")
             restore = subprocess.run(
                 [_bin("pg_restore"), "--dbname", restored_admin_dsn, "--clean", "--if-exists", str(dump_path)],
+                check=False,
                 capture_output=True, timeout=300, env=env, text=True, encoding="utf-8", errors="replace",
             )
             # pg_restore may report harmless notices/exit code 1 for missing ownership on clean; require no fatal errors.

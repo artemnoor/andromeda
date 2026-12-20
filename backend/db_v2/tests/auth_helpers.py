@@ -1,12 +1,8 @@
 """Reusable trusted setup helpers for integration tests (actors, grants, sessions, provenance)."""
 from __future__ import annotations
 
-import hashlib
 import secrets
 import uuid
-from datetime import date, timedelta
-
-import psycopg
 
 from test_m1_foundation import insert_grant
 
@@ -72,7 +68,7 @@ def seed_provenance(
 ) -> dict:
     """Register an immutable source/artifact/edition/observation and a reviewer decision."""
     label = label or secrets.token_hex(4)
-    payload = payload if payload is not None else f'{{"fixture":"{label}"}}\n'.encode("utf-8")
+    payload = payload if payload is not None else f'{{"fixture":"{label}"}}\n'.encode()
     raw_value = raw_value if raw_value is not None else payload.decode("utf-8").strip()
     importer = roles["importer"]["token"]
     reviewer = roles["reviewer"]["token"]

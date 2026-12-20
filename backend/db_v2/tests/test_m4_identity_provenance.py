@@ -1,17 +1,14 @@
 """M4 identity, lineage, canonical receipts and temporal semantics tests."""
 from __future__ import annotations
 
-import hashlib
 import secrets
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
 from threading import Barrier
 
 import psycopg
 import pytest
-
-from auth_helpers import create_org_with_provenance, seed_provenance, setup_org_roles
+from auth_helpers import create_org_with_provenance
 from test_m1_foundation import insert_grant
 
 
@@ -130,7 +127,7 @@ def test_external_identifier_classification_reuse_overlap_unknown(db):
 def test_match_merge_unmerge_split_rename_recode_and_concurrency(db):
     a = create_org_with_provenance(db, label="m-a")
     b = create_org_with_provenance(db, label="m-b")
-    c = create_org_with_provenance(db, label="m-c")
+    create_org_with_provenance(db, label="m-c")
     org_id, roles, prov = a["org_id"], a["roles"], a["prov"]
     # Cross-organization identity merge requires authority in both affected organizations.
     with db.admin() as admin:

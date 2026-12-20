@@ -29,3 +29,13 @@ andromeda_db2 = ["sql/*.sql", "sql/*.json", "models/*.json", "migrations/script.
 testpaths = ["tests"]
 addopts = "-ra"
 pythonpath = ["."]
+
+# These six published Alembic files are byte-pinned by the upgrade audit.
+# Only their historical import diagnostics are exempt. New revisions are checked.
+[tool.ruff.lint.per-file-ignores]
+"andromeda_db2/migrations/versions/0001_foundation.py" = ["F401"]
+"andromeda_db2/migrations/versions/0002_org_core.py" = ["F401"]
+"andromeda_db2/migrations/versions/0003_academic.py" = ["F401"]
+"andromeda_db2/migrations/versions/0004_identity_provenance.py" = ["F401"]
+"andromeda_db2/migrations/versions/0005_publication.py" = ["F401"]
+"andromeda_db2/migrations/versions/0006_remediation.py" = ["F401"]

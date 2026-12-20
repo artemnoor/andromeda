@@ -4,12 +4,11 @@ from __future__ import annotations
 import secrets
 import uuid
 
-import psycopg
+from auth_helpers import seed_provenance, setup_org_roles
 from psycopg.types.json import Jsonb
 
-from andromeda_db2.adapters.bmstu import _record_version_facts
 from andromeda_db2 import operations_publication as ops
-from auth_helpers import seed_provenance, setup_org_roles
+from andromeda_db2.adapters.bmstu import _record_version_facts
 
 
 def make_org(db, label: str = "org", *, extra_roles: bool = True) -> dict:

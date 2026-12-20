@@ -4,13 +4,11 @@ from __future__ import annotations
 import secrets
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
 from threading import Barrier
 
 import psycopg
 import pytest
-
-from auth_helpers import create_org_with_provenance, seed_provenance, setup_org_roles
+from auth_helpers import create_org_with_provenance
 from test_m1_foundation import insert_grant
 
 
@@ -103,6 +101,7 @@ def test_organization_identity_rename_and_versions(db):
             (a["roles"]["editor"]["token"], a["org_id"], a["org_id"], "New official name",
              d1, a["prov"]["observation_id"], a["prov"]["decision_id"], "desig-new"),
         ).fetchone()[0]
+        assert d2 != d1
         v2 = conn.execute(
             """SELECT core.add_organization_version(
                 p_token => %s, p_organization_id => %s::uuid, p_entity_id => %s::uuid,
@@ -264,6 +263,7 @@ def test_units_campuses_typed_relations_unknown_and_retraction(db):
         kinds = {r[1] for r in rows}
         assert {"legal_membership", "site_location", "cooperation", "administrative_subordination"} <= kinds
         assert len(kinds) == 4
+        assert len({legal, site, coop, unknown_admin}) == 4
         unk = next(r for r in rows if r[1] == "administrative_subordination")
         assert unk[2] is None and unk[3] is None and unk[4] is True and unk[5] == "unverified"
     # target_unknown is forbidden for non-administrative relations.
@@ -312,6 +312,7 @@ def test_administrative_cycles_temporal_and_concurrent(db):
     a = create_unit(db, org_id, roles, prov, name="A", code="A")["entity_id"]
     b = create_unit(db, org_id, roles, prov, name="B", code="B")["entity_id"]
     c = create_unit(db, org_id, roles, prov, name="C", code="C")["entity_id"]
+    assert len({a, b, c}) == 3
     # Self-loop rejected.
     with db.connect("editor", autocommit=True) as conn:
         with pytest.raises(psycopg.Error) as exc:

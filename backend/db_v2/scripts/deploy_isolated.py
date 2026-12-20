@@ -56,6 +56,7 @@ def main() -> int:
     )
     result = subprocess.run(
         [sys.executable, "-m", "alembic", "-c", str(DB_V2_ROOT / "alembic.ini"), "upgrade", "head"],
+        check=False,
         cwd=str(DB_V2_ROOT),
         env=env,
         capture_output=True,

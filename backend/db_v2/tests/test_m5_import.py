@@ -1,19 +1,14 @@
 """M5 real BMSTU import and release tests."""
 from __future__ import annotations
 
-import hashlib
-import json
 import shutil
-import uuid
 from pathlib import Path
 
 import psycopg
 import pytest
 
 from andromeda_db2.adapters.bmstu import (
-    BMSTU_ORGANIZATION_ID,
     PINNED_FILES,
-    SOURCE_COMMIT_TIME,
     SOURCE_REVISION,
     SourceIntegrityError,
     import_academic_slice,

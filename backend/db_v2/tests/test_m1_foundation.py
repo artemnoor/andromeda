@@ -1,19 +1,17 @@
 """M1 foundation tests: deployment guard, temporal/provenance/auth primitives on PG 16.12."""
 from __future__ import annotations
 
-import hashlib
 import os
 import secrets
 import uuid
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import psycopg
 import pytest
+from helpers import run_migrations
 
 from andromeda_db2.config import ROLE_OWNER, UnsafeMigrationTarget, target_from_env
 from andromeda_db2.models import Base
-
-from helpers import run_migrations
 
 
 def descriptor(desc: str) -> tuple[str, str | None]:
@@ -57,7 +55,7 @@ def insert_grant(
     if granted_by is None:
         granted_by = actor_id
     if valid_from is None:
-        valid_from = date.today() - timedelta(days=1)
+        valid_from = datetime.now(UTC).date() - timedelta(days=1)
     dims = [
         descriptor(organization_scope),
         descriptor(module_scope),
@@ -66,7 +64,6 @@ def insert_grant(
         descriptor(release_scope),
         descriptor(data_status_scope),
     ]
-    columns = []
     values = [
         actor_id, role_code, permission,
         dims[0][0], dims[0][1], dims[1][0], dims[1][1], dims[2][0], dims[2][1],
@@ -270,7 +267,6 @@ def test_access_matrix_revoke_emit_and_security_definer(db):
     sec = setup_security_actor(db, permissions=("read", "administer"), login_role="reader")
     org = sec["org_id"]
     token = sec["token"]
-    reader_role = "andromeda_test_reader"
     other_org = str(uuid.uuid4())
     with db.admin() as admin:
         admin.commit()
@@ -303,9 +299,9 @@ def test_access_matrix_revoke_emit_and_security_definer(db):
         revoked_actor = db.create_actor(admin, "revoked")
         admin.commit()
     cases = [
-        (expired_actor, dict(valid_from=date.today() - timedelta(days=5), valid_to=date.today() - timedelta(days=1), valid_to_open=False), "grant_expired"),
-        (future_actor, dict(valid_from=date.today() + timedelta(days=1), valid_to=None, valid_to_open=True), "grant_not_yet_valid"),
-        (unknown_actor, dict(valid_from=None, valid_to=None, valid_from_open=False, valid_to_open=False), "grant_period_unknown"),
+        (expired_actor, {"valid_from": datetime.now(UTC).date() - timedelta(days=5), "valid_to": datetime.now(UTC).date() - timedelta(days=1), "valid_to_open": False}, "grant_expired"),
+        (future_actor, {"valid_from": datetime.now(UTC).date() + timedelta(days=1), "valid_to": None, "valid_to_open": True}, "grant_not_yet_valid"),
+        (unknown_actor, {"valid_from": None, "valid_to": None, "valid_from_open": False, "valid_to_open": False}, "grant_period_unknown"),
     ]
     for actor_id, kwargs, expected in cases:
         with db.admin() as admin:
@@ -377,7 +373,7 @@ def test_access_matrix_revoke_emit_and_security_definer(db):
                    release_scope_kind,data_status_scope_kind,valid_from,valid_from_open,granted_by,decision_id)
                    VALUES (%s,'read','unknown','unknown','unknown','unknown','unknown','unknown',
                            %s,true,%s,(SELECT id FROM gov.editorial_decision LIMIT 1))""",
-                (sec["actor_id"], date.today(), sec["actor_id"]),
+                (sec["actor_id"], datetime.now(UTC).date(), sec["actor_id"]),
             )
         assert exc.value.sqlstate == "23514" or exc.value.sqlstate == "23503"
         admin.rollback()

@@ -5,10 +5,8 @@ import os
 import secrets
 import subprocess
 import sys
-import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import psycopg
 
@@ -16,7 +14,6 @@ from andromeda_db2.bootstrap import bootstrap_database
 from andromeda_db2.config import (
     ROLE_EDITOR,
     ROLE_IMPORTER,
-    ROLE_MIGRATOR,
     ROLE_OWNER,
     ROLE_READER,
     ROLE_REVIEWER,
@@ -126,6 +123,7 @@ def run_migrations(url: str, database: str, environment: str = "test") -> subpro
     )
     return subprocess.run(
         [sys.executable, "-m", "alembic", "-c", str(DB_V2_ROOT / "alembic.ini"), "upgrade", "head"],
+        check=False,
         cwd=str(DB_V2_ROOT),
         env=env,
         capture_output=True,

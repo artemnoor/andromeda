@@ -3,17 +3,14 @@ from __future__ import annotations
 
 import secrets
 import uuid
-from datetime import date, timedelta
+from datetime import UTC, datetime, timedelta
 
 import psycopg
 import pytest
+from auth_helpers import create_org_with_provenance
+from test_m1_foundation import insert_grant
 
 from andromeda_db2 import operations_publication as ops
-from andromeda_db2.adapters.bmstu import BMSTU_ORGANIZATION_ID
-from andromeda_db2.models import Base
-
-from auth_helpers import create_org_with_provenance, seed_provenance, setup_org_roles
-from test_m1_foundation import insert_grant
 
 
 def test_access_matrix_full_fail_closed_and_direct_sql(db):
@@ -29,12 +26,12 @@ def test_access_matrix_full_fail_closed_and_direct_sql(db):
         admin.commit()
     # grants covering distinct dimensions: allow explicit read on academic/program/global/release-x/published
     def add_grant(**kwargs):
-        defaults = dict(
-            organization_id=org_id, actor_id=actor_id, permission="read",
-            module_scope="explicit:academic", object_scope="unrestricted",
-            operation_scope="explicit:read", release_scope="explicit:release-x",
-            data_status_scope="explicit:published", decision_id=str(decision),
-        )
+        defaults = {
+            "organization_id": org_id, "actor_id": actor_id, "permission": "read",
+            "module_scope": "explicit:academic", "object_scope": "unrestricted",
+            "operation_scope": "explicit:read", "release_scope": "explicit:release-x",
+            "data_status_scope": "explicit:published", "decision_id": str(decision),
+        }
         defaults.update(kwargs)
         with db.admin() as admin:
             gid = insert_grant(admin, **defaults)
@@ -42,6 +39,7 @@ def test_access_matrix_full_fail_closed_and_direct_sql(db):
         return gid
 
     allow_grant = add_grant()
+    assert allow_grant is not None
     token = db.issue_token_for("reader", actor_id, ["reader"], org_id)
     with db.connect("reader") as conn:
         assert conn.execute(
@@ -98,8 +96,8 @@ def test_access_matrix_full_fail_closed_and_direct_sql(db):
         ).fetchone()[0] == "scope_denied"
     # expired/future/revoked/unknown period grants deny writes at the operation boundary.
     for valid_from, valid_to, vfo, vto, expected in (
-        (date.today() - timedelta(days=10), date.today() - timedelta(days=1), False, False, "grant_expired"),
-        (date.today() + timedelta(days=1), None, False, True, "grant_not_yet_valid"),
+        (datetime.now(UTC).date() - timedelta(days=10), datetime.now(UTC).date() - timedelta(days=1), False, False, "grant_expired"),
+        (datetime.now(UTC).date() + timedelta(days=1), None, False, True, "grant_not_yet_valid"),
         (None, None, False, False, "grant_period_unknown"),
     ):
         with db.admin() as admin:
@@ -235,6 +233,7 @@ def test_interorganization_isolation_revocation_historical_and_joint_program(imp
             "SELECT gov.revoke_grant(%s,%s::uuid,%s::uuid,'security test revoke')",
             (service_token, org_id, str(read_grant)),
         ).fetchone()[0]
+        assert epoch_after is not None
     # New reader token has current epoch but grant is revoked; old token is stale.
     new_reader_token = imported_db.issue_token_for("reader", reader_actor, ["reader"], org_id)
     with imported_db.connect("reader") as conn:
@@ -252,7 +251,7 @@ def test_interorganization_isolation_revocation_historical_and_joint_program(imp
         assert admin.execute("SELECT count(*) FROM pub.release_manifest_entry WHERE release_id=%s::uuid", (release_id,)).fetchone()[0] == len(refs)
 
     # Inter-organization isolation and joint program permissions on a fresh database.
-    orgs = create_org_with_provenance(imported_db, label="iso-a")
+    create_org_with_provenance(imported_db, label="iso-a")
     # Use a clean fresh db fixture? imported_db has real BMSTU data; create separate orgs on it is fine.
     a = create_org_with_provenance(imported_db, label="joint-a")
     b = create_org_with_provenance(imported_db, label="joint-b")

@@ -10,9 +10,6 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 import psycopg
-import pytest
-
-from andromeda_db2.adapters.bmstu import _record_version_facts
 from remediation_helpers import add_full_dataset, make_org
 from test_m1_foundation import insert_grant
 
@@ -434,6 +431,7 @@ def test_remediation_f15_f16_f17_static_risks(db):
             ).fetchone()[0]
         first = reg("REC-1", "2024-01-01", "2025-01-01", "rec-1-" + secrets.token_hex(3))
         second = reg("REC-2", "2024-06-01", "2024-12-01", "rec-2-" + secrets.token_hex(3))
+        assert second["id"] != first["id"]
     recode_dec = _decision(db, org, "recode", "risk-recode")
     with db.connect("editor", autocommit=True) as ec:
         exc = _error(lambda: ec.execute(

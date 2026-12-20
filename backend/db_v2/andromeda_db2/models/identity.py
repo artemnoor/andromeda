@@ -1,8 +1,20 @@
 """SQLAlchemy models for idn tables and provenance receipts."""
 from __future__ import annotations
 
-from sqlalchemy import BigInteger, Boolean, CHAR, Column, Date, ForeignKey, Numeric, Text, text
-from sqlalchemy.dialects.postgresql import JSONB, UUID, TIMESTAMP
+from typing import ClassVar
+
+from sqlalchemy import (
+    CHAR,
+    BigInteger,
+    Boolean,
+    Column,
+    Date,
+    ForeignKey,
+    Numeric,
+    Text,
+    text,
+)
+from sqlalchemy.dialects.postgresql import JSONB, TIMESTAMP, UUID
 
 from .base import Base
 
@@ -11,7 +23,7 @@ TS = TIMESTAMP(timezone=True)
 
 class IdentityChange(Base):
     __tablename__ = "identity_change"
-    __table_args__ = {"schema": "idn"}
+    __table_args__: ClassVar[dict] = {"schema": "idn"}
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     organization_id = Column(UUID(as_uuid=True), ForeignKey("core.organization.id"), nullable=False)
     change_kind = Column(Text, nullable=False)
@@ -30,7 +42,7 @@ class IdentityChange(Base):
 
 class IdentityChangeSource(Base):
     __tablename__ = "identity_change_source"
-    __table_args__ = {"schema": "idn"}
+    __table_args__: ClassVar[dict] = {"schema": "idn"}
     change_id = Column(UUID(as_uuid=True), ForeignKey("idn.identity_change.id"), primary_key=True)
     entity_kind = Column(Text, primary_key=True)
     entity_id = Column(UUID(as_uuid=True), primary_key=True)
@@ -38,7 +50,7 @@ class IdentityChangeSource(Base):
 
 class IdentityChangeTarget(Base):
     __tablename__ = "identity_change_target"
-    __table_args__ = {"schema": "idn"}
+    __table_args__: ClassVar[dict] = {"schema": "idn"}
     change_id = Column(UUID(as_uuid=True), ForeignKey("idn.identity_change.id"), primary_key=True)
     entity_kind = Column(Text, primary_key=True)
     entity_id = Column(UUID(as_uuid=True), primary_key=True)
@@ -46,7 +58,7 @@ class IdentityChangeTarget(Base):
 
 class IdentityRedirect(Base):
     __tablename__ = "identity_redirect"
-    __table_args__ = {"schema": "idn"}
+    __table_args__: ClassVar[dict] = {"schema": "idn"}
     id = Column(BigInteger, primary_key=True, autoincrement=True)
     from_kind = Column(Text, nullable=False)
     from_id = Column(UUID(as_uuid=True), nullable=False)
@@ -61,7 +73,7 @@ class IdentityRedirect(Base):
 
 class ExternalIdentifier(Base):
     __tablename__ = "external_identifier"
-    __table_args__ = {"schema": "idn"}
+    __table_args__: ClassVar[dict] = {"schema": "idn"}
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     organization_id = Column(UUID(as_uuid=True), ForeignKey("core.organization.id"), nullable=False)
     scheme = Column(Text, nullable=False)
@@ -88,7 +100,7 @@ class ExternalIdentifier(Base):
 
 class IdentityMatch(Base):
     __tablename__ = "identity_match"
-    __table_args__ = {"schema": "idn"}
+    __table_args__: ClassVar[dict] = {"schema": "idn"}
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     organization_id = Column(UUID(as_uuid=True), ForeignKey("core.organization.id"), nullable=False)
     target_kind = Column(Text, nullable=False)
@@ -107,7 +119,7 @@ class IdentityMatch(Base):
 
 class IdentityMatchEvidence(Base):
     __tablename__ = "identity_match_evidence"
-    __table_args__ = {"schema": "idn"}
+    __table_args__: ClassVar[dict] = {"schema": "idn"}
     match_id = Column(UUID(as_uuid=True), ForeignKey("idn.identity_match.id"), primary_key=True)
     evidence_kind = Column(Text, primary_key=True)
     evidence_id = Column(UUID(as_uuid=True), primary_key=True)
@@ -115,7 +127,7 @@ class IdentityMatchEvidence(Base):
 
 class AcceptedFact(Base):
     __tablename__ = "accepted_fact"
-    __table_args__ = {"schema": "prv"}
+    __table_args__: ClassVar[dict] = {"schema": "prv"}
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     organization_id = Column(UUID(as_uuid=True), ForeignKey("core.organization.id"), nullable=False)
     subject_kind = Column(Text, nullable=False)
@@ -142,14 +154,14 @@ class AcceptedFact(Base):
 
 class AcceptedFactClaim(Base):
     __tablename__ = "accepted_fact_claim"
-    __table_args__ = {"schema": "prv"}
+    __table_args__: ClassVar[dict] = {"schema": "prv"}
     accepted_fact_id = Column(UUID(as_uuid=True), ForeignKey("prv.accepted_fact.id"), primary_key=True)
     claim_id = Column(UUID(as_uuid=True), ForeignKey("prv.claim.id"), primary_key=True)
 
 
 class AcceptedFactScope(Base):
     __tablename__ = "accepted_fact_scope"
-    __table_args__ = {"schema": "prv"}
+    __table_args__: ClassVar[dict] = {"schema": "prv"}
     id = Column(BigInteger, primary_key=True, autoincrement=True)
     accepted_fact_id = Column(UUID(as_uuid=True), ForeignKey("prv.accepted_fact.id"), nullable=False)
     scope_kind = Column(Text, nullable=False)

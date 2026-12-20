@@ -8,9 +8,9 @@ import sys
 from pathlib import Path
 
 import psycopg
-
 from auth_helpers import create_org_with_provenance
-from helpers import LOGIN_ROLES, TestDatabase as _TestDatabase
+from helpers import LOGIN_ROLES
+from helpers import TestDatabase as _TestDatabase
 
 DB_V2_ROOT = Path(__file__).resolve().parents[1]
 
@@ -28,6 +28,7 @@ def _upgrade(migrator_dsn: str, database: str, target: str) -> None:
     )
     result = subprocess.run(
         [sys.executable, "-m", "alembic", "-c", str(DB_V2_ROOT / "alembic.ini"), "upgrade", target],
+        check=False,
         cwd=str(DB_V2_ROOT), env=env, capture_output=True, text=True,
         encoding="utf-8", errors="replace", timeout=180,
     )
@@ -113,7 +114,7 @@ def test_remediation_migration_0005_to_0006_backfill_report_and_legacy_coverage(
             }
             for table in ("prv.observation", "prv.source_artifact", "prv.document_edition",
                           "prv.document", "prv.source"):
-                assert report_rows[(f"backfill_organization_id", table)] >= 1, (table, report_rows)
+                assert report_rows[("backfill_organization_id", table)] >= 1, (table, report_rows)
             unresolved = admin.execute(
                 """SELECT COALESCE(sum(affected_rows),0)
                      FROM db2_meta.remediation_0006_report
