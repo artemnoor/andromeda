@@ -218,3 +218,49 @@ def test_template_never_discards_existing_proof(tmp_path):
             evidence_template=out,
         )
     assert not out.exists()
+
+
+@pytest.mark.parametrize("target_ns", [None, "central"])
+def test_reference_array_to_qualified_and_earlier_unqualified_keys(tmp_path, target_ns):
+    from test_0513_incremental import _index
+
+    bundle = Bundle(
+        [
+            *Bundle.load(SCHEMA).contracts,
+            Contract(
+                {
+                    "kind": "ext_route",
+                    "channel": "library",
+                    "version": 1,
+                    "fields": {
+                        "shelves": {"type": "references", "target": "ext_shelf"}
+                    },
+                }
+            ),
+        ]
+    )
+    path = tmp_path / "route.csv"
+    path.write_text('id;codes\nwalk;"[""002"",""001""]"\n', encoding="utf-8")
+    layout = {
+        path.name: {
+            "kind": "ext_route",
+            "version": 1,
+            "separator": "semicolon",
+            "columns": {"id": "key", "codes": "fields.shelves"},
+            "namespace": "provider",
+            "local": ["shelves"],
+            "link_namespaces": {"shelves": target_ns},
+        }
+    }
+    original = _index()
+    prefix = f"{target_ns}." if target_ns else ""
+    known = {prefix + k: dict(v, source_key=prefix + k) for k, v in original.items()}
+    (row,) = bundle.read(
+        path, layout=layout, observation_id=uuid4(), decision_id=uuid4(), known=known
+    )
+    assert row.key == "provider.ext_route:walk"
+    assert row.fields["shelves"] == [
+        original[f"ext_shelf:00{n}"]["entity_id"] for n in (2, 1)
+    ]
+    with pytest.raises(ContractError, match="unresolved"):
+        bundle.plan(path, layout=layout, preview=True, known={})

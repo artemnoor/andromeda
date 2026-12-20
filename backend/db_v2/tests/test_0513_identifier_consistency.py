@@ -6,6 +6,7 @@ import psycopg
 import pytest
 from remediation_helpers import add_full_dataset, make_org
 from test_0512_isolation import _decision
+from test_0513_identifier import _register
 
 
 def _assign(c, org, subject, value, year, key):
@@ -176,3 +177,38 @@ def test_latest_applied_pointer_is_separate_from_effective_time(db):
                 "SELECT idn.resolve_identity_targets_at_checked(%s,'direction',%s,%s)::text[]",
                 (*args, at),
             ).fetchone()[0] == [expected]
+
+
+def test_only_overlapping_rows_determine_the_conflict_owner(db):
+    org = make_org(db, "overlap-owner")
+    ds = add_full_dataset(db, org, with_extra_program=True)
+    a, b = ds["program"]["entity_id"], ds["program2"]["program_entity_id"]
+    token, oid = org["roles"]["editor"]["token"], org["org_id"]
+    dec = _decision(db, org, "recode")
+    with db.connect("editor", autocommit=True) as c:
+        _assign(c, org, b, "X", 2020, "earlier")
+        _assign(c, org, a, "X", 2021, "later")
+        dates = {"start": "2021-03-01", "end": "2021-06-01"}
+        for label, subject, expected in (
+            ("same", a, "overlap_conflict"),
+            ("other", b, "overlap_different_entity_conflict"),
+        ):
+            with pytest.raises(psycopg.errors.CheckViolation) as direct:
+                _register(c, org, "program", subject, "X", label, **dates)
+            assert direct.value.diag.message_primary == expected
+            prior = _register(
+                c, org, "program", subject, label, label + "-prior", **dates
+            )
+            with pytest.raises(psycopg.errors.CheckViolation) as moved:
+                c.execute(
+                    "SELECT idn.recode_external_identifier(%s,%s,%s,'X',%s,%s,%s)",
+                    (
+                        token,
+                        oid,
+                        prior["id"],
+                        dec,
+                        org["prov"]["observation_id"],
+                        label,
+                    ),
+                )
+            assert moved.value.diag.message_primary == expected

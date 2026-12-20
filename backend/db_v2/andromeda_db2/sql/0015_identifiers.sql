@@ -12,7 +12,8 @@ DECLARE
     same_subject boolean;
     same_disjoint boolean := false;
     other_disjoint boolean := false;
-    overlaps_known boolean := false;
+    same_overlap boolean := false;
+    other_overlap boolean := false;
     input_unknown boolean := idn.period_unknown(
         p_valid_from,p_valid_to,p_valid_from_open,p_valid_to_open);
     needs_review boolean := input_unknown;
@@ -37,13 +38,13 @@ BEGIN
                                    e.valid_from,e.valid_to,e.valid_from_open,e.valid_to_open) THEN
             IF same_subject THEN same_disjoint := true; ELSE other_disjoint := true; END IF;
         ELSE
-            overlaps_known := true;
+            IF same_subject THEN same_overlap := true; ELSE other_overlap := true; END IF;
         END IF;
     END LOOP;
     classification := CASE
         WHEN exact_id IS NOT NULL THEN 'idempotent_duplicate'
-        WHEN overlaps_known AND other_disjoint AND NOT same_disjoint THEN 'overlap_different_entity_conflict'
-        WHEN overlaps_known THEN 'overlap_conflict'
+        WHEN same_overlap THEN 'overlap_conflict'
+        WHEN other_overlap THEN 'overlap_different_entity_conflict'
         WHEN needs_review THEN 'review_required_unknown_period'
         WHEN other_disjoint THEN 'reuse_after_period'
         WHEN same_disjoint THEN 'disjoint_new'
@@ -230,7 +231,7 @@ BEGIN
     IF v_exact_id IS NOT NULL THEN
         RAISE EXCEPTION USING MESSAGE = 'external_identifier_conflict', ERRCODE = '23514';
     ELSIF v_resolution IN ('overlap_conflict','overlap_different_entity_conflict') THEN
-        RAISE EXCEPTION USING MESSAGE = 'overlap_conflict', ERRCODE = '23514';
+        RAISE EXCEPTION USING MESSAGE = v_resolution, ERRCODE = '23514';
     END IF;
     v_verification := CASE WHEN v_resolution='review_required_unknown_period'
                            THEN 'unverified' ELSE v_old.verification_status END;
