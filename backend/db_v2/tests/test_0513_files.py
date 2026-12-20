@@ -2,7 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from threading import Barrier
 from uuid import uuid4
 
@@ -13,7 +13,7 @@ from test_0513_layout import DATA, LAYOUT, SCHEMA
 
 from andromeda_db2.extensions import Bundle
 from andromeda_db2.intake import claim_run
-from andromeda_db2.sources import CapturedFile
+from andromeda_db2.sources import CapturedFile, _observe_files, claim_files
 
 WHEN = datetime(2026, 12, 12, 10, tzinfo=timezone(timedelta(hours=3)))
 FILE = CapturedFile(
@@ -98,7 +98,14 @@ def test_concurrent_file_registration_and_replay(db):
             """SELECT content_type, payload, sha256, requested_url, final_url, fetched_at
                  FROM prv.source_artifact WHERE id=%s""",
             (a.artifact_id,),
-        ).fetchone() == ("text/csv", FILE.payload, FILE.digest, None, None, WHEN)
+        ).fetchone() == (
+            "text/csv",
+            FILE.payload,
+            FILE.content_digest,
+            None,
+            None,
+            WHEN,
+        )
 
 
 def test_captured_file_evidence_and_conflicting_edition(db):
@@ -117,15 +124,17 @@ def test_captured_file_evidence_and_conflicting_edition(db):
             oid,
             "first",
             FILE.edition,
-            FILE.digest,
+            FILE.input_digest,
             [stored.artifact_id],
         )
         with claim_run(*args) as run:
             bound = run.writer(importer, importer_token, "ingest")
             with pytest.raises(ValueError, match="bound importer"):
-                stored.observe(run.writer(editor, editor_token, "edit"))
-            observation = stored.observe(bound)
-            assert stored.observe(bound) == observation
+                _observe_files(
+                    run.writer(editor, editor_token, "edit"), {"file": stored}
+                )
+            observation = _observe_files(bound, {"file": stored})["file"]
+            assert _observe_files(bound, {"file": stored})["file"] == observation
             closed = run.finish(
                 editor, editor_token, "succeeded", {"canonical_total": 0}
             )
@@ -150,12 +159,14 @@ def test_captured_file_evidence_and_conflicting_edition(db):
                 oid,
                 "conflict",
                 revised.edition,
-                revised.digest,
+                revised.input_digest,
                 [next_file.artifact_id],
             ) as change,
             pytest.raises(psycopg.errors.CheckViolation, match="edition_conflict"),
         ):
-            next_file.observe(change.writer(importer, importer_token, "ingest"))
+            _observe_files(
+                change.writer(importer, importer_token, "ingest"), {"file": next_file}
+            )
     with db.admin() as conn:
         assert conn.execute(
             """SELECT f.locator_type, f.locator_value, o.raw_value_digest, f.fragment_digest,
@@ -169,8 +180,8 @@ def test_captured_file_evidence_and_conflicting_edition(db):
         ).fetchone() == (
             "file",
             FILE.name,
-            FILE.digest,
-            FILE.digest,
+            FILE.content_digest,
+            FILE.content_digest,
             FILE.payload,
             WHEN,
             stored.source_id,
@@ -201,7 +212,7 @@ def test_file_observation_shared_between_distinct_attempts(db):
                 oid,
                 label,
                 FILE.edition,
-                FILE.digest,
+                FILE.input_digest,
                 [stored.artifact_id],
             ) as attempt,
         ):
@@ -209,9 +220,9 @@ def test_file_observation_shared_between_distinct_attempts(db):
             with pytest.raises(
                 psycopg.errors.CheckViolation, match="effect_artifact_mismatch"
             ):
-                unrelated.observe(writer)
+                _observe_files(writer, {"file": unrelated})
             gate.wait()
-            observed = stored.observe(writer)
+            observed = _observe_files(writer, {"file": stored})["file"]
             receipt = attempt.finish(
                 editor, editor_token, "succeeded", {"canonical_total": 0}
             )
@@ -231,3 +242,127 @@ def test_file_observation_shared_between_distinct_attempts(db):
             "SELECT count(*) FROM prv.document WHERE issuer_id=%s",
             (unrelated.source_id,),
         ).fetchone() == (0,)
+
+
+@pytest.mark.parametrize("sealed", [False, True], ids=["resume", "finished"])
+def test_same_bytes_different_observation_cannot_replay(db, sealed):
+    org = make_org(db, "capture-replay")
+    oid = org["org_id"]
+    importer_token = org["roles"]["importer"]["token"]
+    editor_token = org["roles"]["editor"]["token"]
+    with (
+        db.connect("importer", autocommit=True) as importer,
+        db.connect("editor", autocommit=True) as editor,
+    ):
+
+        def attempt(file):
+            stored = file.store(importer, importer_token, oid)
+            assert stored.artifact_id == initial.artifact_id
+            return claim_files(
+                importer, importer_token, oid, "replay", "layout-v1", {"sheet": file}
+            )
+
+        initial = FILE.store(importer, importer_token, oid)
+        with attempt(FILE) as (run, original):
+            if sealed:
+                result = run.finish(
+                    editor, editor_token, "succeeded", {"canonical_total": 0}
+                )
+        expected = "idempotency_conflict" if sealed else "incompatible_recovery"
+        for different in (
+            replace(FILE, observed_at=WHEN + timedelta(microseconds=1)),
+            replace(FILE, name="west.csv"),
+            replace(FILE, dataset="archive"),
+            replace(FILE, edition="next-edition"),
+        ):
+            with (
+                pytest.raises(psycopg.errors.CheckViolation, match=expected),
+                attempt(different),
+            ):
+                pytest.fail("different observations cannot replay a previous attempt")
+        # Another offset for the same instant is an exact replay.
+        with attempt(replace(FILE, observed_at=WHEN.astimezone(UTC))) as (
+            retry,
+            observed,
+        ):
+            if sealed:
+                assert retry.result == result and observed == {}
+            else:
+                assert observed == original and retry.resumed
+                retry.finish(editor, editor_token, "succeeded", {"canonical_total": 0})
+        with db.admin() as conn:
+            assert conn.execute(
+                "SELECT count(*) FROM prv.observation WHERE artifact_id=%s",
+                (initial.artifact_id,),
+            ).fetchone() == (1,)
+
+
+def test_atomic_named_file_set_replays_across_order_and_shared_bytes(db):
+    org = make_org(db, "file-set")
+    oid = org["org_id"]
+    importer_token = org["roles"]["importer"]["token"]
+    editor_token = org["roles"]["editor"]["token"]
+    with (
+        db.connect("importer", autocommit=True) as importer,
+        db.connect("editor", autocommit=True) as editor,
+    ):
+
+        def attempt(key, mapping):
+            return claim_files(importer, importer_token, oid, key, "layout-v1", mapping)
+
+        first = FILE
+        second = replace(FILE, name="second.csv")
+        for invalid in ({}, {"": first}, {"sheet": None}):
+            with (
+                pytest.raises(TypeError if "sheet" in invalid else ValueError),
+                attempt("unbound", invalid),
+            ):
+                pytest.fail("invalid inputs should not start a run")
+        with attempt("active", {"a": first, "b": second}) as (run, original):
+            assert run.result is None and not run.resumed
+            assert original["a"].artifact_id == original["b"].artifact_id
+            assert original["a"].observation_id != original["b"].observation_id
+            assert original.keys() == {"a", "b"} and len(set(original.values())) == 2
+        with attempt("active", {"b": second, "a": first}) as (retry, observed):
+            assert observed == original and retry.resumed
+            result = retry.finish(
+                editor, editor_token, "succeeded", {"canonical_total": 0}
+            )
+        with attempt("active", {"a": first, "b": second}) as (replay, observed):
+            assert replay.result == result and not observed
+        with (
+            pytest.raises(psycopg.errors.CheckViolation, match="idempotency_conflict"),
+            attempt("active", {"a": second, "b": first}),
+        ):
+            pytest.fail("swapped files must not replay")
+        # A conflicting second file rolls back the first observation as well.
+        new = replace(FILE, name="third.csv")
+        changed = replace(FILE, payload=FILE.payload + b"003;Extra")
+        with (
+            pytest.raises(psycopg.errors.CheckViolation, match="edition_conflict"),
+            attempt("conflict", {"a": new, "b": changed}),
+        ):
+            pytest.fail("an edition has different content")
+    with db.admin() as conn:
+        assert conn.execute(
+            "SELECT count(*) FROM prv.document WHERE issuer_id=%s",
+            (original["a"].source_id,),
+        ).fetchone() == (2,)
+
+
+def test_file_input_cannot_substitute_bytes_on_an_old_artifact(db):
+    org = make_org(db, "bad_file_binding")
+    oid = org["org_id"]
+    token = org["roles"]["importer"]["token"]
+    with db.connect("importer", autocommit=True) as importer:
+        prior = FILE.store(importer, token, oid)
+        # Reusing a prior registration while editing a file would mix its bytes
+        # and the old artifact ID. Only a capture can enter the public workflow.
+        changed = replace(
+            prior, file=replace(FILE, payload=FILE.payload + b"003;Extra")
+        )
+        with (
+            pytest.raises(TypeError, match="captured file"),
+            claim_files(importer, token, oid, "edited", "layout-v1", {"a": changed}),
+        ):
+            pytest.fail("stale registration must not be a source of file evidence")

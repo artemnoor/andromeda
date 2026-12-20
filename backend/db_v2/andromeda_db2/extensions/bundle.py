@@ -6,6 +6,7 @@ from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date
+from functools import partial
 from pathlib import Path
 from uuid import UUID
 
@@ -15,6 +16,15 @@ from .codec import render_json
 from .contract import Contract, ContractError, _unknown, install_order
 from .layout import Sources, evolve, scoped_layout, select_tables
 from .tabular import COLUMNS
+
+
+def _input(value):
+    """Keep the label and reader together even if the original path has changed."""
+    if isinstance(value, CapturedFile):
+        return Path(value.name), value.open_text
+    path = Path(value)
+    return path, partial(path.open, encoding="utf-8-sig", newline="")
+
 
 _ENVELOPE = frozenset(COLUMNS) | {"fields"}
 
@@ -184,23 +194,17 @@ class Bundle:
             raise ContractError("partial must be a boolean")
         if namespace is not None:
             layout = scoped_layout(layout, namespace)
-        names = tuple(
-            Path(p.name) if isinstance(p, CapturedFile) else Path(p) for p in paths
-        )
+        inputs = tuple(_input(value) for value in paths)
+        names = tuple(path for path, _ in inputs)
         if partial:
             layout = select_tables(layout, names, self._resolve)
         sources = Sources(names, layout=layout, delimiter=delimiter, columns=columns)
         evidence = _Evidence(**bindings)
         errors, items, locations = [], [], []
-        for value, source in zip(paths, sources.paths, strict=True):
+        for source, open_text in inputs:
             count = 0
             try:
-                stream = (
-                    value.open_text()
-                    if isinstance(value, CapturedFile)
-                    else source.open(encoding="utf-8-sig", newline="")
-                )
-                with stream as src:
+                with open_text() as src:
                     rows = sources.rows(
                         source, src, self.contracts, self._table_contract
                     )

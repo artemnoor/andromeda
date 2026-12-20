@@ -7,8 +7,11 @@ unit. A line-level source needs its own locators and evidence.
 from __future__ import annotations
 
 import hashlib
+import json
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from io import BytesIO, TextIOWrapper
 from pathlib import Path
 from uuid import UUID
@@ -16,13 +19,18 @@ from uuid import UUID
 from psycopg import Connection
 from psycopg.errors import UniqueViolation
 
-from .intake import RunWriter, _idle
+from .intake import BoundRun, RunWriter, _idle, claim_run
 
 _MEDIA = {
     ".csv": "text/csv",
     ".tsv": "text/tab-separated-values",
     ".jsonl": "application/x-ndjson",
 }
+
+
+def _digest(fields: list) -> str:
+    payload = json.dumps(fields, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def _register_once(action):
@@ -101,8 +109,25 @@ class CapturedFile:
         return _MEDIA[Path(self.name).suffix.lower()]
 
     @property
-    def digest(self) -> str:
+    def content_digest(self) -> str:
+        """SHA-256 of the bytes only. This is the artifact checksum."""
         return hashlib.sha256(self.payload).hexdigest()
+
+    @property
+    def input_digest(self) -> str:
+        """One observed input, independent of how its timezone was written."""
+        return _digest(
+            [
+                "captured-file-v1",
+                self.supplier,
+                self.dataset,
+                self.name,
+                self.edition,
+                self.observed_at.astimezone(UTC).isoformat(timespec="microseconds"),
+                self.content_type,
+                self.content_digest,
+            ]
+        )
 
     def open_text(self) -> TextIOWrapper:
         """Parse the same bytes as Bundle.read(path), skipping a leading BOM only here."""
@@ -150,46 +175,105 @@ class StoredFile:
     source_id: str
     artifact_id: str
 
-    def observe(self, writer: RunWriter) -> str:
-        """Record one whole-file observation inside an attached import transaction."""
-        if (
-            not isinstance(writer, RunWriter)
-            or writer.operation != "ingest"
-            or UUID(str(writer.organization_id)) != UUID(self.organization_id)
-        ):
-            raise ValueError("use the bound importer for this organization")
+    def _record(self, conn: Connection, token: str) -> str:
         doc = self.file
+        edition_id = conn.execute(
+            """SELECT prv.register_document_edition(%s,%s::uuid,%s::uuid,
+                 'source',%s::uuid,%s,'data_export',%s,%s,NULL,%s,NULL)""",
+            (
+                token,
+                self.organization_id,
+                self.artifact_id,
+                self.source_id,
+                doc.name,
+                doc.name,
+                doc.dataset,
+                doc.edition,
+            ),
+        ).fetchone()[0]
+        observation = conn.execute(
+            """SELECT prv.record_observation(%s,%s::uuid,%s::uuid,%s::uuid,
+                 'file',%s,%s,%s,'import',%s::timestamptz,'ok','known','captured-file-v1')""",
+            (
+                token,
+                self.organization_id,
+                self.artifact_id,
+                edition_id,
+                doc.name,
+                doc.payload.decode("utf-8"),
+                doc.dataset,
+                doc.observed_at,
+            ),
+        ).fetchone()[0]
+        return str(observation)
 
-        def insert():
-            with writer.transaction() as conn:
-                edition_id = conn.execute(
-                    """SELECT prv.register_document_edition(%s,%s::uuid,%s::uuid,
-                         'source',%s::uuid,%s,'data_export',%s,%s,NULL,%s,NULL)""",
-                    (
-                        writer.token,
-                        self.organization_id,
-                        self.artifact_id,
-                        self.source_id,
-                        doc.name,
-                        doc.name,
-                        doc.dataset,
-                        doc.edition,
-                    ),
-                ).fetchone()[0]
-                observation = conn.execute(
-                    """SELECT prv.record_observation(%s,%s::uuid,%s::uuid,%s::uuid,
-                         'file',%s,%s,%s,'import',%s::timestamptz,'ok','known','captured-file-v1')""",
-                    (
-                        writer.token,
-                        self.organization_id,
-                        self.artifact_id,
-                        edition_id,
-                        doc.name,
-                        doc.payload.decode("utf-8"),
-                        doc.dataset,
-                        doc.observed_at,
-                    ),
-                ).fetchone()[0]
-            return str(observation)
 
-        return _register_once(insert)
+def _observe_files(
+    writer: RunWriter, files: Mapping[str, StoredFile]
+) -> dict[str, str]:
+    if (
+        not isinstance(writer, RunWriter)
+        or writer.operation != "ingest"
+        or any(
+            UUID(str(writer.organization_id)) != UUID(f.organization_id)
+            for f in files.values()
+        )
+    ):
+        raise ValueError("use the bound importer for this organization")
+
+    def insert():
+        with writer.transaction() as conn:
+            return {
+                key: stored._record(conn, writer.token) for key, stored in files.items()
+            }
+
+    return _register_once(insert)
+
+
+@dataclass(frozen=True, slots=True)
+class FileEvidence:
+    source_id: str
+    artifact_id: str
+    observation_id: str
+
+
+@contextmanager
+def claim_files(
+    importer: Connection,
+    token: str,
+    organization_id: str | UUID,
+    run_key: str,
+    revision: str,
+    files: Mapping[str, CapturedFile],
+) -> Iterator[tuple[BoundRun, dict[str, FileEvidence]]]:
+    """Stage exact bytes, claim the named delivery, then observe all files atomically.
+
+    A finished replay returns the sealed result and no new observation IDs.
+    Use a stable revision for the parser and the mapping, not a local clock.
+    """
+    org = str(UUID(str(organization_id)))
+    if not isinstance(files, Mapping) or not files:
+        raise ValueError("expected a nonempty collection of captured files")
+    batch = dict(files)
+    for label, item in batch.items():
+        if not isinstance(label, str) or not label.strip():
+            raise ValueError("each captured file needs a stable label")
+        if not isinstance(item, CapturedFile):
+            raise TypeError("expected a captured file as each input")
+    # Order is immaterial. Two distinct observations can share one physical artifact.
+    ordered = dict(sorted(batch.items()))
+    inputs = [[key, file.input_digest] for key, file in ordered.items()]
+    digest = _digest(["file-delivery-v1", inputs])
+    # Always derive registrations from these captures. Caller-supplied artifact
+    # IDs cannot be paired accidentally with the bytes of a different document.
+    stored = {key: file.store(importer, token, org) for key, file in ordered.items()}
+    artifacts = sorted({f.artifact_id for f in stored.values()})
+    with claim_run(importer, token, org, run_key, revision, digest, artifacts) as run:
+        evidence = {}
+        if run.result is None:
+            observations = _observe_files(run.writer(importer, token, "ingest"), stored)
+            evidence = {
+                key: FileEvidence(item.source_id, item.artifact_id, observations[key])
+                for key, item in stored.items()
+            }
+        yield run, evidence

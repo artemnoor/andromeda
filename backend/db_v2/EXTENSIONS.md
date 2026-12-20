@@ -411,24 +411,35 @@ run and the source keys. It must preserve the original IDs on retry.
 
 ```python
 from andromeda_db2.extensions import Writer
-from andromeda_db2.intake import claim_run
+from andromeda_db2.sources import claim_files
 
 def submit_shelves(org, importer, it, editor, et, run_key, review, save_receipts):
-    stored = file.store(importer, it, org)
-    with claim_run(importer, it, org, run_key, file.edition, file.digest,
-                   [stored.artifact_id]) as run:
+    with claim_files(importer, it, org, run_key, "shelf-layout-v1",
+                     {"shelves": file}) as (run, observations):
         if run.result is not None:
             return run.result
         ingest = run.writer(importer, it, "ingest")
-        observation_id = stored.observe(ingest)
-        decision_id = review(run, stored, observation_id)
-        rows = library.read(file, observation_id=observation_id,
+        evidence = observations["shelves"]
+        decision_id = review(run, file, evidence)
+        rows = library.read(file, observation_id=evidence.observation_id,
                             decision_id=decision_id, **options)
         writer = Writer(org, run.writer(editor, et, "edit"), et, ingest, it)
         written = writer.write(rows)
         save_receipts(run_key, written)  # persist idempotently before closing
         return run.finish(editor, et, "succeeded", {"canonical_total": 1})
 ```
+
+A file checksum (`content_digest`) describes its original bytes. A file's
+`input_digest` also includes its supplier, dataset, basename, edition, media
+type and observation time in UTC with microsecond precision. `claim_files`
+binds the full set of client labels and input digests before any replay. It
+derives the artifact IDs directly from the captured bytes and registers
+all observations in one transaction. Each result exposes `source_id`,
+`artifact_id` and `observation_id`. File order is immaterial.
+Two labels may refer to separate documents that have identical bytes. On a
+sealed replay `run.result` is present and the observation map is empty.
+Change the revision string whenever the mapping or parser changes. Never
+reuse a run key with a different revision or a new observation time.
 
 There are two shelves and one observation in this example. The SQL source
 and artifact registrations precede the claim. The edition, observation and
