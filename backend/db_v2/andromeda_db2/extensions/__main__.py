@@ -22,6 +22,15 @@ def _output(path, content):
             out.write(content)
 
 
+def _mapping(path, label):
+    if path is None:
+        return None
+    data = parse_json(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(data, dict):
+        raise ContractError(f"expected an object of {label}")
+    return data
+
+
 def _records(path: Path, contract: Contract) -> int:
     bad = checked = 0
     with path.open(encoding="utf-8-sig") as src:
@@ -72,6 +81,17 @@ def main(argv=None):
     plan.add_argument(
         "--known", type=Path, help="JSON object of typed receipts for existing links"
     )
+    bindings = plan.add_mutually_exclusive_group()
+    bindings.add_argument(
+        "--evidence-template",
+        type=Path,
+        help="With --preview, write unbound source keys to a new private JSON file",
+    )
+    bindings.add_argument(
+        "--evidence",
+        type=Path,
+        help="Check observation and decision IDs by source key",
+    )
     plan.add_argument(
         "--preview",
         action="store_true",
@@ -101,6 +121,11 @@ def main(argv=None):
     draft.add_argument(
         "-o", "--output", type=Path, required=True, help="New directory for the drafts"
     )
+    for command in (draft, plan):
+        command.add_argument(
+            "--namespace",
+            help="Stable source name for keys and links in a table layout",
+        )
     sheet = commands.add_parser(
         "template", help="Create a flat CSV or TSV input from a declaration"
     )
@@ -147,23 +172,18 @@ def main(argv=None):
         if args.action == "targets":
             print("\n".join(builtin_kinds()))
         elif args.action == "plan":
-            columns = None
-            if args.columns:
-                columns = parse_json(args.columns.read_text(encoding="utf-8-sig"))
-            known = None
-            if args.known:
-                known = parse_json(args.known.read_text(encoding="utf-8-sig"))
-                if not isinstance(known, dict):
-                    raise ContractError("expected an object of known receipts")
             result = Bundle.load(*args.paths).plan(
                 args.records,
                 *args.include,
                 delimiter=SEPARATORS.get(args.separator),
-                columns=columns,
+                columns=_mapping(args.columns, "column names"),
                 layout=args.layout,
                 preview=args.preview,
                 partial=args.partial,
-                known=known,
+                namespace=args.namespace,
+                known=_mapping(args.known, "known receipts"),
+                evidence=_mapping(args.evidence, "evidence bindings"),
+                evidence_template=args.evidence_template,
             )
             print(json.dumps(result, indent=2))
         elif args.action == "evolve":
@@ -183,6 +203,7 @@ def main(argv=None):
                 args.output,
                 args.separator,
                 key_field=args.key_field,
+                namespace=args.namespace,
             )
         elif args.action == "template":
             default = default_separator(args.output)

@@ -135,6 +135,36 @@ See the [end-to-end test](tests/test_0513_layout.py) for installation,
 role connections, distinct evidence per row, reversed replay, publication,
 exact decimal reads and verification.
 
+## Keep overlapping supplier codes distinct
+
+Use `namespace="east"` with `bundle.read` or `bundle.plan` when independent
+suppliers share the same layout. Use `--namespace east` with `plan` or
+`scaffold` to do the same from the command line. A scaffold saves the name
+in the mapping. Choose either a common name at read time or names per table
+in the layout. Combining both is rejected even for a partial feed.
+
+A namespace matches `[a-z][a-z0-9_]{0,39}`. Keep it stable. A new prefix
+creates different source keys. Keep omitting it for old feeds unless the
+adapter has explicitly reconciled the old identifiers. The key field still
+stores the original code. A qualified key looks like `east.ext_volume:001`.
+Local references use the same namespace by default, both for individual
+values and for arrays. Override the target for a local field by adding
+`"link_namespaces": {"shelf": "campus"}` to that table's layout. Explicit
+`null` selects an unqualified target. This changes neither ownership nor
+permissions. The database still resolves and checks the actual target UUID.
+
+After validating the headers, pass `--preview --evidence-template PATH`
+to `plan` to create a private JSON file with the exact source keys and
+`[null, null]` values. Inputs must be entirely unbound. The option never
+overwrites an existing file. Fill the observation and decision IDs for each
+key and check the result using `--evidence PATH` without `--preview`.
+The SDK equivalents are `bundle.plan(..., preview=True, evidence_template=path)`
+and `bundle.read(..., evidence=mapping)`. The template contains source keys,
+which may be sensitive. Store it separately from public schema files.
+
+The [two-supplier test](tests/test_0513_source_names.py) covers links,
+separate batches, receipt replay, publication and duplicate-code handling.
+
 ## Link to earlier files without resubmitting them
 
 With the same layout, explicitly select a subset of files. Bind the links

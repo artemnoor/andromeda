@@ -10,8 +10,9 @@ from pathlib import Path
 from uuid import UUID
 
 from .batch import Item, Ref, _ordered
+from .codec import render_json
 from .contract import Contract, ContractError, _unknown, install_order
-from .layout import Sources, evolve, select_tables
+from .layout import Sources, evolve, scoped_layout, select_tables
 from .tabular import COLUMNS
 
 _ENVELOPE = frozenset(COLUMNS) | {"fields"}
@@ -174,11 +175,14 @@ class Bundle:
         columns=None,
         layout=None,
         partial=False,
+        namespace=None,
         known=None,
         **bindings,
     ):
         if type(partial) is not bool:
             raise ContractError("partial must be a boolean")
+        if namespace is not None:
+            layout = scoped_layout(layout, namespace)
         if partial:
             layout = select_tables(layout, paths, self._resolve)
         sources = Sources(paths, layout=layout, delimiter=delimiter, columns=columns)
@@ -225,12 +229,14 @@ class Bundle:
         columns=None,
         layout=None,
         partial: bool = False,
+        namespace: str | None = None,
         known: Mapping | None = None,
     ) -> list[Item]:
         """Resolve input rows and bind all evidence before any writes.
 
         evidence maps the exact input keys to pairs (observation_id, decision_id).
         A layout pins each table to a kind and a version and namespaces its keys.
+        A namespace distinguishes multiple suppliers using the same layout.
         With partial=True only the named input tables are required. Supply previously
         reviewed receipts in known to link existing subjects without writing them.
         """
@@ -239,6 +245,7 @@ class Bundle:
             preview=False,
             layout=layout,
             partial=partial,
+            namespace=namespace,
             known=known,
             evidence=evidence,
             observation_id=observation_id,
@@ -247,8 +254,16 @@ class Bundle:
             columns=columns,
         )
 
-    def plan(self, path: str | Path, *more, preview=False, **options) -> dict:
-        """Check shapes and links. Only a preview permits absent evidence and never returns rows."""
+    def plan(
+        self, path: str | Path, *more, preview=False, evidence_template=None, **options
+    ) -> dict:
+        """Check shapes and links and return counts only.
+
+        Opt in to a new local file of unbound source keys with evidence_template.
+        A template cannot discard or invent evidence for any input row.
+        """
+        if evidence_template is not None and not preview:
+            raise ContractError("generating an evidence template requires preview=True")
         rows = self._scan((path, *more), preview=preview, **options)
         versions = Counter(
             f"{item.contract.kind}@{item.contract.version}" for item in rows
@@ -265,4 +280,15 @@ class Bundle:
                 name: sum(getattr(item, name) is None for item in rows)
                 for name in _EVIDENCE
             }
+            if evidence_template is not None:
+                if any(count != len(rows) for count in result["missing"].values()):
+                    raise ContractError(
+                        "an evidence template needs entirely unbound inputs"
+                    )
+                keys = {item.key: [None, None] for item in rows}
+                data = render_json(keys) + "\n"
+                with Path(evidence_template).open(
+                    "x", encoding="utf-8", newline="\n"
+                ) as out:
+                    out.write(data)
         return result

@@ -127,7 +127,7 @@ def records(stream, contracts, resolve, delimiter, columns, unused, *, sheet=Non
                             f"column {name} is absent from {contract.kind} v{contract.version}"
                         )
                     if sheet is not None and key in sheet.local:
-                        fields[key] = sheet.link(value, rules[key])
+                        fields[key] = sheet.link(key, value, rules[key])
                     else:
                         fields[key] = _cell(value, name, rules[key]["type"])
                 if sheet is not None and sheet.key_field is not None:

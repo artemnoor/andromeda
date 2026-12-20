@@ -328,6 +328,7 @@ class Contract:
             "title": f"{self.kind} v{self.version}",
             "type": "object",
             "additionalProperties": False,
+            "minProperties": 1,
             "required": required,
             "properties": properties,
         }

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import re
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass
@@ -21,12 +22,40 @@ def default_separator(path):
     return "tab" if path and path.suffix.lower() == ".tsv" else "comma"
 
 
+def _read_layout(value):
+    if isinstance(value, (str, Path)):
+        return parse_json(Path(value).read_text(encoding="utf-8-sig"))
+    return value
+
+
+def _namespace(value):
+    if not isinstance(value, str) or not re.fullmatch("[a-z][a-z0-9_]{0,39}", value):
+        raise ContractError("namespace must match [a-z][a-z0-9_]{0,39}")
+    return value
+
+
+def scoped_layout(layout, namespace):
+    """Reuse a whole table mapping for another supplier without editing it."""
+    name = _namespace(namespace)
+    layout = _read_layout(layout)
+    if not isinstance(layout, Mapping) or not layout:
+        raise ContractError("a namespace requires a table layout")
+    if any(not isinstance(s, Mapping) or "namespace" in s for s in layout.values()):
+        raise ContractError("specify namespace on the layout or the input, not both")
+    return {path: {**sheet, "namespace": name} for path, sheet in layout.items()}
+
+
+def _source_key(namespace, kind, value):
+    # A kind cannot contain a dot. The opaque source value never needs parsing.
+    prefix = f"{namespace}." if namespace else ""
+    return f"{prefix}{kind}:{value}"
+
+
 def layouts(value, paths):
     """Treat filenames as labels only. The caller chooses all input files."""
     if value is None:
         return {}
-    if isinstance(value, (str, Path)):
-        value = parse_json(Path(value).read_text(encoding="utf-8-sig"))
+    value = _read_layout(value)
     names = [p.name for p in paths]
     if (
         not isinstance(value, Mapping)
@@ -79,16 +108,27 @@ class Sheet:
     delimiter: str
     local: frozenset[str]
     key_field: str | None
+    namespace: str | None
+    link_namespaces: dict[str, str | None]
 
     @classmethod
     def from_spec(cls, path, spec, resolve):
         if not isinstance(spec, Mapping) or not (
             {"version", "kind", "columns"}
             <= spec.keys()
-            <= {"version", "kind", "columns", "separator", "local", "key_field"}
+            <= {
+                "version",
+                "kind",
+                "columns",
+                "separator",
+                "local",
+                "key_field",
+                "namespace",
+                "link_namespaces",
+            }
         ):
             raise ContractError(
-                "use kind, version and columns in layout, with optional separator, local and key_field"
+                "use kind, version and columns in layout, with optional separator, local, key_field, namespace and link_namespaces"
             )
         contract = resolve(spec)
         columns = header_map(spec["columns"])
@@ -118,20 +158,38 @@ class Sheet:
         ):
             raise ContractError("key_field requires an otherwise unmapped text field")
         check_bindings(columns, contract, key_field)
-        return cls(contract, columns, SEPARATORS[sep], frozenset(links), key_field)
+        name = _namespace(spec["namespace"]) if "namespace" in spec else None
+        targets = spec.get("link_namespaces", {})
+        if not isinstance(targets, Mapping) or not set(targets) <= set(links):
+            raise ContractError(
+                "link_namespaces must map local reference fields to namespaces"
+            )
+        overrides = {
+            k: _namespace(v) if v is not None else None for k, v in targets.items()
+        }
+        return cls(
+            contract,
+            columns,
+            SEPARATORS[sep],
+            frozenset(links),
+            key_field,
+            name,
+            overrides,
+        )
 
     def resolve(self, data):
         if not nonempty(data.get("key")):
             raise ContractError("missing key")
-        data["key"] = f"{self.contract.kind}:{data['key']}"
+        data["key"] = _source_key(self.namespace, self.contract.kind, data["key"])
         return self.contract
 
-    @staticmethod
-    def link(raw, rule):
+    def link(self, field, raw, rule):
+        namespace = self.link_namespaces.get(field, self.namespace)
+
         def key(v):
             if not nonempty(v):
                 raise ContractError("local reference requires a nonblank text key")
-            return {"$ref": f"{rule['target']}:{v}"}
+            return {"$ref": _source_key(namespace, rule["target"], v)}
 
         if rule["type"] == "reference":
             return key(raw)
@@ -188,7 +246,15 @@ def _write_draft(output, schemas, mapping):
 
 
 def scaffold(
-    path, kind, channel, key_column, output, separator=None, *, key_field=None
+    path,
+    kind,
+    channel,
+    key_column,
+    output,
+    separator=None,
+    *,
+    key_field=None,
+    namespace=None,
 ):
     """Draft an editable schema using the header alone. Never infer types from data."""
     path = Path(path)
@@ -210,12 +276,13 @@ def scaffold(
     mapping = {path.name: {**schema, "columns": columns, "separator": separator}}
     if key_field is not None:
         mapping[path.name]["key_field"] = key_field
+    if namespace is not None:
+        mapping = scoped_layout(mapping, namespace)
     _write_draft(output, {contract.kind: contract.spec()}, mapping)
 
 
 def _review_layout(layout, resolve):
-    if isinstance(layout, (str, Path)):
-        layout = parse_json(Path(layout).read_text(encoding="utf-8-sig"))
+    layout = _read_layout(layout)
     if not isinstance(layout, Mapping) or not all(isinstance(k, str) for k in layout):
         raise ContractError("a layout with named sources is required")
     paths = [Path(name) for name in layout]
