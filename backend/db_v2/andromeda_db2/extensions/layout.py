@@ -108,6 +108,14 @@ class Sheet:
     keys: KeyLayout
 
     @property
+    def kind(self):
+        return self.contract.kind
+
+    @property
+    def key_width(self):
+        return len(self.keys.primary) or 1
+
+    @property
     def headers(self):
         return set(self.columns).union(*self.keys.groups.values())
 
@@ -262,6 +270,12 @@ class NewTable:
     namespace: str | None = None
     bindings: Mapping | None = None
 
+    @property
+    def key_width(self):
+        return (
+            1 if isinstance(self.key_column, str) else len(key_columns(self.key_column))
+        )
+
     def draft(self, path, targets):
         separator = (
             default_separator(path) if self.separator is None else self.separator
@@ -294,6 +308,9 @@ class NewTable:
             sheet["key_field"] = self.key_field
         if self.namespace is not None:
             sheet["namespace"] = _namespace(self.namespace)
+        # Include this table for hierarchical sources, even when it is the first.
+        if path.name not in targets:
+            targets = {**targets, path.name: self}
         bind_columns(header, sheet, fields, targets, self.bindings, additive=False)
         if not fields:
             raise ContractError(

@@ -12,6 +12,7 @@ from .bundle import Bundle
 from .codec import render_json
 from .columns import Column
 from .contract import Contract, ContractError, builtin_kinds, parse_json
+from .draft import scaffold_bundle
 from .layout import SEPARATORS, default_separator, scaffold
 from .tabular import template
 
@@ -85,6 +86,7 @@ def _draft_commands(commands):
     for command in (add, change):
         command.add_argument("paths", nargs="+", type=Path)
         command.add_argument("--layout", type=Path, required=True)
+    for command in (draft, add, change):
         command.add_argument(
             "--link-key",
             nargs="+",
@@ -93,8 +95,8 @@ def _draft_commands(commands):
             help="Link by existing columns in order: NAME TABLE HEADER [HEADER ...]",
         )
         for option, description in (
-            ("--link", "Link a source key to an earlier table"),
-            ("--link-list", "Link a JSON array of keys to an earlier table"),
+            ("--link", "Link a source key to another row by table name"),
+            ("--link-list", "Link a JSON array of keys by table name"),
         ):
             command.add_argument(
                 option,
@@ -103,14 +105,14 @@ def _draft_commands(commands):
                 metavar=("HEADER", "NAME", "TABLE"),
                 help=description,
             )
-    add.add_argument(
-        "--optional-link-key",
-        nargs="+",
-        action="append",
-        metavar="PART",
-        help="Like --link-key but allow all parts to be absent",
-    )
     for command in (draft, add):
+        command.add_argument(
+            "--optional-link-key",
+            nargs="+",
+            action="append",
+            metavar="PART",
+            help="Like --link-key but allow all parts to be absent",
+        )
         command.add_argument("--kind", required=True)
         command.add_argument("--channel", required=True)
         command.add_argument(
@@ -263,6 +265,22 @@ def main(argv=None):
         help="Report missing observations and decisions without supplying IDs",
     )
     _draft_commands(commands)
+    batch = commands.add_parser(
+        "bundle",
+        help="Draft and preview several linked types from one TOML or JSON file",
+    )
+    batch.add_argument("definition", type=Path)
+    batch.add_argument(
+        "--input-dir", type=Path, help="Defaults to the definition directory"
+    )
+    batch.add_argument(
+        "-o", "--output", type=Path, required=True, help="New package directory"
+    )
+    batch.add_argument(
+        "--strict",
+        action="store_true",
+        help="Require a mapping for every source column",
+    )
     plan.add_argument(
         "--namespace", help="Stable source name for keys and links in a table layout"
     )
@@ -325,6 +343,14 @@ def main(argv=None):
                 prior=_mapping(args.prior, "previous bindings"),
                 evidence=_mapping(args.evidence, "evidence bindings"),
                 evidence_template=args.evidence_template,
+            )
+            print(json.dumps(result, indent=2))
+        elif args.action == "bundle":
+            result = scaffold_bundle(
+                args.definition,
+                args.output,
+                input_dir=args.input_dir,
+                strict=args.strict,
             )
             print(json.dumps(result, indent=2))
         elif args.action in ("scaffold", "add", "evolve"):

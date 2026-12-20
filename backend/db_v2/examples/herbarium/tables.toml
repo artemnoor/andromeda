@@ -1,0 +1,35 @@
+# Учебные данные. Порядок таблиц не задаёт порядок их записи.
+channel = "herbarium"
+
+[[tables]]
+file = "cards.tsv"
+kind = "ext_card"
+key = "Код"
+key_field = "code"
+
+[tables.fields]
+specimen = {column = "Код", source = "specimens.csv"}
+mass = {column = "Масса, г", type = "decimal", min = 0.000000000000000001}
+condition = {column = "Состояние", type = "enum", values = ["Хорошее", "Хрупкое"]}
+examined = {column = "Проверен", type = "date"}
+
+[[tables]]
+file = "specimens.csv"
+kind = "ext_specimen"
+key = "Код"
+key_field = "accession"
+separator = "semicolon"
+
+[tables.fields]
+species = {column = "Вид", type = "text", max_length = 80}
+cabinet = {column = ["Корпус", "Шкаф"], source = "cabinets.csv"}
+
+[[tables]]
+file = "cabinets.csv"
+kind = "ext_cabinet"
+key = ["Корпус", "Шкаф"]
+
+[tables.fields]
+building = {column = "Корпус", type = "text"}
+number = {column = "Шкаф", type = "text"}
+title = {column = "Название", type = "text"}

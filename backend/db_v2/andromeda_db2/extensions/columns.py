@@ -38,9 +38,9 @@ def _reference(sheet, targets, binding, rule, headings, *, grouped):
     target = targets[source]
     if rule.get("type") not in ("reference", "references"):
         raise ContractError(f"{name} must be a reference to link to a table")
-    if rule.setdefault("target", target.contract.kind) != target.contract.kind:
+    if rule.setdefault("target", target.kind) != target.kind:
         raise ContractError(f"{name} target does not match {source!r}")
-    width = len(target.keys.primary) or 1
+    width = target.key_width
     if grouped:
         if rule["type"] != "reference" or len(headings) != width:
             raise ContractError(

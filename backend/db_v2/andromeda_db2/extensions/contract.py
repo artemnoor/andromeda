@@ -55,6 +55,15 @@ def _unknown(names, expected, path):
         yield f"{path}.{name} is unknown{hint}"
 
 
+def read_definition(path: str | Path):
+    """JSON and TOML definitions use the same exact decimal representation."""
+    path = Path(path)
+    source = path.read_text(encoding="utf-8-sig")
+    if path.suffix.lower() == ".toml":
+        return tomllib.loads(source, parse_float=Decimal)
+    return parse_json(source)
+
+
 @cache
 def builtin_kinds() -> tuple[str, ...]:
     """Identity targets present on a clean installation, even with no data."""
@@ -197,13 +206,7 @@ class Contract:
 
     @classmethod
     def load(cls, path: str | Path) -> Contract:
-        path = Path(path)
-        source = path.read_text(encoding="utf-8-sig")
-        return cls(
-            tomllib.loads(source, parse_float=Decimal)
-            if path.suffix.lower() == ".toml"
-            else parse_json(source)
-        )
+        return cls(read_definition(path))
 
     @classmethod
     def from_installed(
@@ -248,6 +251,11 @@ class Contract:
             if not valid:
                 detail = (
                     f" from {rule['values']!r}" if "values" in rule else descriptor.hint
+                )
+                detail += "".join(
+                    f", {limit}={rule[limit]}"
+                    for limit in ("min", "max", "max_length")
+                    if limit in rule
                 )
                 problems.append(f"record.{key} expects {rule['type']}{detail}")
         for name, rule in fields.items():

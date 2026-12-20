@@ -231,6 +231,15 @@ and temporary directory. Never use shared application roles as test logins.
   UTC and freeze the two mutable projections org_relation and joint_agreement.
   Current authorization and evidence checks still apply to historical reads.
 
+### Draft a new domain from linked source tables
+
+The SDK revision `0.2.0.dev18` uses the same `0017_temporal_basis` database.
+The [Russian quickstart](QUICKSTART.ru.md) and [input definition](examples/herbarium/tables.toml)
+show how to prepare multiple linked types in one offline operation.
+Run `andromeda-types bundle examples/herbarium/tables.toml --strict -o herbarium`
+in a directory with the sample files. Review all proposed field and evidence
+rules before following the [installation and delivery procedure](EXTENSIONS.md).
+
 ### Register a local export
 
 Use [CapturedFile](EXTENSIONS.md#capture-a-complete-local-delivery) for UTF-8

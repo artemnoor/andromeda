@@ -58,6 +58,56 @@ these example identifiers in a disposable database and replays the batch.
   DDL as part of a migration. Use `--transaction` only for standalone SQL
   in an isolated marked database under the owner with stop-on-error.
 
+## Draft several related types with one definition
+
+The [herbarium example](examples/herbarium/tables.toml) describes three source
+tables in reverse dependency order. From this directory run
+
+```powershell
+andromeda-types bundle examples/herbarium/tables.toml --strict -o herbarium
+andromeda-types check herbarium/contracts --complete
+andromeda-types compile herbarium/contracts --complete --transaction -o herbarium/install.sql
+```
+
+The first command calls `scaffold_bundle(definition, output, input_dir=None,
+strict=True)`. A single TOML or JSON document supplies a default `channel` and
+a nonempty `tables` list. Each table needs a distinct `file`, `kind` and `key`.
+A per-table `channel` overrides the default. `key` takes a header or an ordered
+list of two or more headers. `key_field` keeps a single key as a text field.
+Optional properties include `separator`, `namespace`, `fields` and `metadata`.
+List only CSV or TSV filenames. All inputs come from the same trusted directory,
+by default the definition's parent. Pass `--input-dir` to select another one.
+
+Each named field uses the regular contract rules, plus `column` and optionally
+`source`. Use a single heading for a value and a list for a group of local key
+columns. `source` names a table and defaults the rule to `reference`. A link can
+reuse a primary key or a previously bound field. A one-element column list
+is useful when a regular field already consumes the same heading. `references`
+takes a JSON array in a single cell. To build a hierarchy, point `source` at the
+same table and make a parent reference optional. The usual cycle checks apply.
+For UUID references to installed kinds use `type` and `target` directly.
+`metadata` maps headers to row attributes, such as `valid_from`.
+
+All local references are checked against the declared types and the actual
+input rows. The order of files and rows does not determine the write order.
+The strict switch rejects unmapped columns. Without it, review the generated
+text fields listed in `generated_fields`. Row values are omitted from this
+summary. A validation error occurs before the output folder is created.
+Preview does not grant approval or register any observations. SQL is emitted
+only by the separate compile command. Install reviewed declarations as a
+trusted owner using the existing transaction and role procedure.
+
+Keep the resulting layout and declarations with the adapter. Use `Bundle.plan`
+and `Bundle.read_delivery` for later editions. Evolve a field set with `evolve`
+and attach a new source with `add`. All three commands `scaffold`, `add` and
+`evolve` understand `--link-key NAME TABLE HEADER [HEADER ...]`. For an existing
+scalar key, this adds a new link without requiring another copy of the input
+column. In the Python API the corresponding binding uses a tuple of headers,
+for example `{("Код",): Column.link("specimen", "specimens.csv")}`. A new
+relationship on an existing schema is optional, preserving prior versions.
+The example [integration test](tests/test_0513_draft_bundle.py) verifies the
+typed values, both links and the exact receipt set on PostgreSQL.
+
 ## Start from a table you already have
 
 The synthetic library sample uses [shelves.csv](examples/library/shelves.csv)
