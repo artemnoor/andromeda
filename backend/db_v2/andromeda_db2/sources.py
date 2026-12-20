@@ -19,6 +19,8 @@ from uuid import UUID
 from psycopg import Connection
 from psycopg.errors import UniqueViolation
 
+from andromeda_db2._query import query_rows
+
 from .intake import BoundRun, RunWriter, _idle, claim_run
 
 _MEDIA = {
@@ -143,12 +145,14 @@ class CapturedFile:
 
         def insert():
             with importer.transaction():
-                source = importer.execute(
+                source = query_rows(
+                    importer,
                     """SELECT prv.register_source(%s,%s::uuid,%s,%s,
                          'document_repository','unknown','unknown',NULL)""",
                     (token, org, source_key, self.supplier),
                 ).fetchone()[0]
-                artifact = importer.execute(
+                artifact = query_rows(
+                    importer,
                     """SELECT prv.ingest_artifact(%s,%s::uuid,%s::uuid,NULL,NULL,
                          %s::timestamptz,%s,%s,'stored',%s)""",
                     (
@@ -177,7 +181,8 @@ class StoredFile:
 
     def _record(self, conn: Connection, token: str) -> str:
         doc = self.file
-        edition_id = conn.execute(
+        edition_id = query_rows(
+            conn,
             """SELECT prv.register_document_edition(%s,%s::uuid,%s::uuid,
                  'source',%s::uuid,%s,'data_export',%s,%s,NULL,%s,NULL)""",
             (
@@ -191,7 +196,8 @@ class StoredFile:
                 doc.edition,
             ),
         ).fetchone()[0]
-        observation = conn.execute(
+        observation = query_rows(
+            conn,
             """SELECT prv.record_observation(%s,%s::uuid,%s::uuid,%s::uuid,
                  'file',%s,%s,%s,'import',%s::timestamptz,'ok','known','captured-file-v1')""",
             (
@@ -235,6 +241,28 @@ class FileEvidence:
     source_id: str
     artifact_id: str
     observation_id: str
+    label: str | None = None
+    delivery_digest: str | None = None
+    run_id: str | None = None
+
+
+def delivery_inputs(
+    files: Mapping[str, CapturedFile],
+) -> tuple[dict[str, CapturedFile], str]:
+    """Use the same labels, metadata and original bytes for registration and reading."""
+    if not isinstance(files, Mapping) or not files:
+        raise ValueError("expected a nonempty collection of captured files")
+    batch = dict(files)
+    for label, item in batch.items():
+        if not isinstance(label, str) or not label.strip():
+            raise ValueError("each captured file needs a stable label")
+        if not isinstance(item, CapturedFile):
+            raise TypeError("expected a captured file as each input")
+    # Order is immaterial. Two distinct observations can share one physical artifact.
+    ordered = dict(sorted(batch.items()))
+    inputs = [[key, file.input_digest] for key, file in ordered.items()]
+    digest = _digest(["file-delivery-v1", inputs])
+    return ordered, digest
 
 
 @contextmanager
@@ -252,18 +280,7 @@ def claim_files(
     Use a stable revision for the parser and the mapping, not a local clock.
     """
     org = str(UUID(str(organization_id)))
-    if not isinstance(files, Mapping) or not files:
-        raise ValueError("expected a nonempty collection of captured files")
-    batch = dict(files)
-    for label, item in batch.items():
-        if not isinstance(label, str) or not label.strip():
-            raise ValueError("each captured file needs a stable label")
-        if not isinstance(item, CapturedFile):
-            raise TypeError("expected a captured file as each input")
-    # Order is immaterial. Two distinct observations can share one physical artifact.
-    ordered = dict(sorted(batch.items()))
-    inputs = [[key, file.input_digest] for key, file in ordered.items()]
-    digest = _digest(["file-delivery-v1", inputs])
+    ordered, digest = delivery_inputs(files)
     # Always derive registrations from these captures. Caller-supplied artifact
     # IDs cannot be paired accidentally with the bytes of a different document.
     stored = {key: file.store(importer, token, org) for key, file in ordered.items()}
@@ -273,7 +290,14 @@ def claim_files(
         if run.result is None:
             observations = _observe_files(run.writer(importer, token, "ingest"), stored)
             evidence = {
-                key: FileEvidence(item.source_id, item.artifact_id, observations[key])
+                key: FileEvidence(
+                    item.source_id,
+                    item.artifact_id,
+                    observations[key],
+                    key,
+                    digest,
+                    run.run_id,
+                )
                 for key, item in stored.items()
             }
         yield run, evidence

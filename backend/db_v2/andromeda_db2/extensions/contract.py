@@ -15,6 +15,8 @@ from pathlib import Path
 
 from psycopg.types.json import Jsonb
 
+from andromeda_db2._query import query_rows
+
 from .client import describe, wire
 from .codec import ContractError, decimal_text, parse_json, render_json
 from .fields import TYPES, int64, nonempty
@@ -271,8 +273,10 @@ class Contract:
 
     def install(self, owner_connection) -> str:
         """For a trusted migration. Never changes roles or commits the caller's transaction."""
-        return owner_connection.execute(
-            "SELECT ext.install(%s)", (Jsonb(self._spec, dumps=render_json),)
+        return query_rows(
+            owner_connection,
+            "SELECT ext.install(%s)",
+            (Jsonb(self._spec, dumps=render_json),),
         ).fetchone()[0]
 
     def sql(self) -> str:

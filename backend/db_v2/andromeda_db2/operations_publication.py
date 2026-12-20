@@ -5,6 +5,7 @@ test harness and deployment wrapper use this convention). Every operation is
 executed through the SECURITY DEFINER database API and remains subject to DB
 permission checks.
 """
+
 from __future__ import annotations
 
 import secrets
@@ -13,6 +14,7 @@ from datetime import date
 
 from psycopg.types.json import Jsonb
 
+from andromeda_db2._query import query_rows
 from andromeda_db2.json_codec import loads_exact
 
 
@@ -28,7 +30,8 @@ def create_decision(
     idempotency_key: str | None = None,
 ) -> str:
     return str(
-        reviewer_conn.execute(
+        query_rows(
+            reviewer_conn,
             """SELECT gov.create_decision(%s,%s::uuid,%s,%s::text[],%s,%s::text[],NULL,NULL,%s)""",
             (
                 reviewer_token,
@@ -55,7 +58,8 @@ def create_release(
     idempotency_key: str | None = None,
 ) -> str:
     return str(
-        editor_conn.execute(
+        query_rows(
+            editor_conn,
             """SELECT pub.create_release(p_token=>%s, p_organization_id=>%s::uuid,
                 p_channel=>%s, p_release_key=>%s, p_source_bundle_digest=>%s,
                 p_supersedes_release_id=>%s::uuid, p_idempotency_key=>%s)""",
@@ -73,7 +77,10 @@ def create_release(
 
 
 def exact_coverage(
-    scope_org_ids: Iterable[str], component_refs: Iterable[tuple[str, str]], *, valid_on: date | None = None
+    scope_org_ids: Iterable[str],
+    component_refs: Iterable[tuple[str, str]],
+    *,
+    valid_on: date | None = None,
 ) -> dict:
     """Declare the intended version set independently of entries actually uploaded.
 
@@ -88,27 +95,53 @@ def exact_coverage(
     }
 
 
-def declare_coverage(editor_conn, editor_token: str, release_id: str, *,
-                     valid_on: date | None = None, bounded: dict | None = None) -> dict:
+def declare_coverage(
+    editor_conn,
+    editor_token: str,
+    release_id: str,
+    *,
+    valid_on: date | None = None,
+    bounded: dict | None = None,
+) -> dict:
     """Declare a business day or an exact set. The knowledge cutoff is server-owned."""
     criteria = dict(bounded) if bounded is not None else {}
-    if valid_on is not None and criteria.setdefault("valid_on", valid_on.isoformat()) != valid_on.isoformat():
+    if (
+        valid_on is not None
+        and criteria.setdefault("valid_on", valid_on.isoformat())
+        != valid_on.isoformat()
+    ):
         raise ValueError("conflicting business dates")
-    return editor_conn.execute(
+    return query_rows(
+        editor_conn,
         "SELECT pub.set_release_coverage(%s,%s::uuid,%s,%s::jsonb)",
-        (editor_token, release_id, "full" if bounded is None else "bounded", Jsonb(criteria)),
+        (
+            editor_token,
+            release_id,
+            "full" if bounded is None else "bounded",
+            Jsonb(criteria),
+        ),
     ).fetchone()[0]
 
 
-def plan_full_release(editor_conn, editor_token: str, release_id: str) -> list[tuple[str, str, str]]:
+def plan_full_release(
+    editor_conn, editor_token: str, release_id: str
+) -> list[tuple[str, str, str]]:
     """Authorized preview only. Validation recomputes the selection in its own snapshot."""
-    return [(kind, str(ref), state) for kind, ref, state in editor_conn.execute(
-        "SELECT * FROM pub.plan_full_release(%s,%s::uuid)", (editor_token, release_id)
-    )]
+    return [
+        (kind, str(ref), state)
+        for kind, ref, state in query_rows(
+            editor_conn,
+            "SELECT * FROM pub.plan_full_release(%s,%s::uuid)",
+            (editor_token, release_id),
+        )
+    ]
 
 
 def add_manifest_entries(
-    editor_conn, editor_token: str, release_id: str, component_refs: Iterable[tuple[str, str]]
+    editor_conn,
+    editor_token: str,
+    release_id: str,
+    component_refs: Iterable[tuple[str, str]],
 ) -> dict[str, int]:
     """One transaction or nested savepoint. Keep the per-entry SQL guards."""
     counts: dict[str, int] = {}
@@ -118,7 +151,9 @@ def add_manifest_entries(
         counts[kind] = counts.get(kind, 0) + 1
     if params:
         with editor_conn.transaction(), editor_conn.cursor() as cursor:
-            cursor.executemany("SELECT pub.add_release_entry(%s,%s::uuid,%s,%s::uuid)", params)
+            cursor.executemany(
+                "SELECT pub.add_release_entry(%s,%s::uuid,%s,%s::uuid)", params
+            )
     return counts
 
 
@@ -132,16 +167,29 @@ def validate_release(
     policy_version: str = "1",
     idempotency_key: str | None = None,
 ) -> dict:
-    return reviewer_conn.execute(
+    return query_rows(
+        reviewer_conn,
         "SELECT pub.validate_release(%s,%s::uuid,%s,%s,%s::uuid,%s)",
-        (reviewer_token, release_id, policy_key, policy_version, decision_id, idempotency_key),
+        (
+            reviewer_token,
+            release_id,
+            policy_key,
+            policy_version,
+            decision_id,
+            idempotency_key,
+        ),
     ).fetchone()[0]
 
 
 def activate_release(
-    editor_conn, editor_token: str, release_id: str, reason: str, idempotency_key: str | None = None
+    editor_conn,
+    editor_token: str,
+    release_id: str,
+    reason: str,
+    idempotency_key: str | None = None,
 ) -> dict:
-    return editor_conn.execute(
+    return query_rows(
+        editor_conn,
         "SELECT pub.activate_release(%s,%s::uuid,%s,%s)",
         (editor_token, release_id, reason, idempotency_key),
     ).fetchone()[0]
@@ -155,7 +203,8 @@ def retract_release(
     decision_id: str,
     idempotency_key: str | None = None,
 ) -> dict:
-    return editor_conn.execute(
+    return query_rows(
+        editor_conn,
         "SELECT pub.retract_release(%s,%s::uuid,%s,%s::uuid,%s)",
         (editor_token, release_id, reason, decision_id, idempotency_key),
     ).fetchone()[0]
@@ -165,15 +214,20 @@ def _read_manifest(conn, query: str, params: tuple, exact: bool) -> dict:
     # Keep the existing connection's JSON codec for compatibility. Requesting
     # exact values only changes this call, never the caller's connection.
     if exact:
-        data = conn.execute(query + "::text", params).fetchone()[0]
+        data = query_rows(conn, query + "::text", params).fetchone()[0]
         return loads_exact(data) if data is not None else None
-    return conn.execute(query, params).fetchone()[0]
+    return query_rows(conn, query, params).fetchone()[0]
 
 
-def read_release(reader_conn, reader_token: str, release_id: str, *, exact: bool = False) -> dict:
+def read_release(
+    reader_conn, reader_token: str, release_id: str, *, exact: bool = False
+) -> dict:
     """Pass exact=True to receive JSON fractions as Decimal without rounding."""
     return _read_manifest(
-        reader_conn, "SELECT pub.read_release(%s,%s::uuid)", (reader_token, release_id), exact
+        reader_conn,
+        "SELECT pub.read_release(%s,%s::uuid)",
+        (reader_token, release_id),
+        exact,
     )
 
 
@@ -181,25 +235,45 @@ def read_active_release(
     reader_conn, reader_token: str, org_id: str, channel: str, *, exact: bool = False
 ) -> dict:
     return _read_manifest(
-        reader_conn, "SELECT pub.read_active_release(%s,%s::uuid,%s)", (reader_token, org_id, channel), exact
+        reader_conn,
+        "SELECT pub.read_active_release(%s,%s::uuid,%s)",
+        (reader_token, org_id, channel),
+        exact,
     )
 
 
 def read_release_at(
-    reader_conn, reader_token: str, org_id: str, channel: str, at, *, exact: bool = False
+    reader_conn,
+    reader_token: str,
+    org_id: str,
+    channel: str,
+    at,
+    *,
+    exact: bool = False,
 ) -> dict:
     return _read_manifest(
-        reader_conn, "SELECT pub.read_release_at(%s,%s::uuid,%s,%s)", (reader_token, org_id, channel, at), exact
+        reader_conn,
+        "SELECT pub.read_release_at(%s,%s::uuid,%s,%s)",
+        (reader_token, org_id, channel, at),
+        exact,
     )
 
 
 def verify_release(reader_conn, reader_token: str, release_id: str) -> dict:
-    return reader_conn.execute("SELECT pub.verify_release(%s,%s::uuid)", (reader_token, release_id)).fetchone()[0]
+    return query_rows(
+        reader_conn,
+        "SELECT pub.verify_release(%s,%s::uuid)",
+        (reader_token, release_id),
+    ).fetchone()[0]
 
 
-def read_joint_implementation(reader_conn, reader_token: str, implementation_id: str) -> dict:
-    return reader_conn.execute(
-        "SELECT prg.read_joint_implementation(%s,%s::uuid)", (reader_token, implementation_id)
+def read_joint_implementation(
+    reader_conn, reader_token: str, implementation_id: str
+) -> dict:
+    return query_rows(
+        reader_conn,
+        "SELECT prg.read_joint_implementation(%s,%s::uuid)",
+        (reader_token, implementation_id),
     ).fetchone()[0]
 
 
@@ -242,12 +316,19 @@ def publish_release(
         idempotency_key=f"create:{idem}",
     )
     if valid_on is not None or bounded is not None:
-        declare_coverage(editor_conn, editor_token, release_id, valid_on=valid_on, bounded=bounded)
+        declare_coverage(
+            editor_conn, editor_token, release_id, valid_on=valid_on, bounded=bounded
+        )
     if component_refs is None:
         component_refs = [
-            (kind, ref) for kind, ref, _state in plan_full_release(editor_conn, editor_token, release_id)
+            (kind, ref)
+            for kind, ref, _state in plan_full_release(
+                editor_conn, editor_token, release_id
+            )
         ]
-    entry_counts = add_manifest_entries(editor_conn, editor_token, release_id, component_refs)
+    entry_counts = add_manifest_entries(
+        editor_conn, editor_token, release_id, component_refs
+    )
     decision_id = create_decision(
         reviewer_conn,
         reviewer_token,
@@ -276,23 +357,34 @@ def publish_release(
         return result
     if activate:
         activation = activate_release(
-            editor_conn, editor_token, release_id, reason, idempotency_key=f"activate:{idem}"
+            editor_conn,
+            editor_token,
+            release_id,
+            reason,
+            idempotency_key=f"activate:{idem}",
         )
         result["activation"] = activation
     return result
 
 
-def verify_in_writer_zone(reader_conn, reader_token: str, release_id: str, zone: str) -> dict:
+def verify_in_writer_zone(
+    reader_conn, reader_token: str, release_id: str, zone: str
+) -> dict:
     """Check a supplied writer-zone hypothesis without mutating session or evidence.
 
     A digest match does not establish a unique zone or historical MVCC visibility.
     Existing authorization and full verification still apply.
     """
     with reader_conn.transaction():
-        previous = reader_conn.execute("SHOW TimeZone").fetchone()[0]
-        if not zone or not reader_conn.execute(
-            "SELECT EXISTS(SELECT FROM pg_timezone_names WHERE name=%s)", (zone,)
-        ).fetchone()[0]:
+        previous = query_rows(reader_conn, "SHOW TimeZone").fetchone()[0]
+        if (
+            not zone
+            or not query_rows(
+                reader_conn,
+                "SELECT EXISTS(SELECT FROM pg_timezone_names WHERE name=%s)",
+                (zone,),
+            ).fetchone()[0]
+        ):
             raise ValueError("unknown writer time zone")
         reader_conn.execute("SELECT set_config('TimeZone', %s, true)", (zone,))
         result = verify_release(reader_conn, reader_token, release_id)

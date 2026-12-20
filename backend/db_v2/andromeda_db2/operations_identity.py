@@ -9,6 +9,8 @@ from uuid import UUID
 
 from psycopg import sql
 
+from andromeda_db2._query import query_rows
+
 
 @dataclass(frozen=True)
 class SplitWriter:
@@ -20,7 +22,8 @@ class SplitWriter:
 
 def split_writers(conn) -> dict[str, SplitWriter]:
     """Discover installed editor endpoints and their domain arguments without maintaining a shadow registry."""
-    rows = conn.execute(
+    rows = query_rows(
+        conn,
         """
         SELECT n.nspname, p.proname, p.proargnames, p.pronargs - p.pronargdefaults
         FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
@@ -29,7 +32,7 @@ def split_writers(conn) -> dict[str, SplitWriter]:
           AND p.prosecdef AND p.prorettype = 'jsonb'::regtype
           AND has_function_privilege('andromeda_db2_editor',p.oid,'execute')
         ORDER BY p.proname
-        """
+        """,
     ).fetchall()
     result = {}
     for schema, name, args, required in rows:
@@ -74,14 +77,15 @@ def reserve_split(
         raise ValueError("A stable split key is required")
     if effective_at.utcoffset() is None:
         raise ValueError("effective_at must include a time zone")
-    return conn.execute(
+    return query_rows(
+        conn,
         "SELECT idn.split_identity(%s,%s,%s,%s,%s::uuid[],%s,%s,%s)",
         (
             token,
             organization_id,
             kind,
             source_id,
-            [str(i) for i in targets],
+            [str(UUID(str(i))) for i in targets],
             decision_id,
             effective_at,
             key,
@@ -99,7 +103,9 @@ def materialize_split(
     **fields,
 ) -> dict:
     """Use a reserve_split receipt. Choose joint_program for an explicit new partnership."""
-    if str(target_id) not in map(str, reservation["target_ids"]):
+    # Compare UUID values and derive the same command key for equivalent spellings.
+    target_id = UUID(str(target_id))
+    if target_id not in {UUID(str(i)) for i in reservation["target_ids"]}:
         raise ValueError("Target outside reservation")
     if writer.startswith("ext_"):
         from andromeda_db2.extensions import put_revision
@@ -115,7 +121,7 @@ def materialize_split(
             raise ValueError(
                 "Pass only initial revision fields, evidence, period and partners"
             )
-        change_id = reservation["change_id"]
+        change_id = UUID(str(reservation["change_id"]))
         result = put_revision(
             conn,
             token,
@@ -140,7 +146,7 @@ def materialize_split(
     args = [token]
     if writer != "organization":
         args.append(organization_id)
-    elif str(organization_id) != str(reservation["source_id"]):
+    elif UUID(str(organization_id)) != UUID(str(reservation["source_id"])):
         raise ValueError("Organization must match the source")
     args.extend([reservation["source_id"], reservation["change_id"], target_id])
     params = [sql.Placeholder() for _ in args]
@@ -153,4 +159,4 @@ def materialize_split(
     query = sql.SQL("SELECT {}({})").format(
         sql.Identifier(spec.schema, spec.name), sql.SQL(", ").join(params)
     )
-    return conn.execute(query, args).fetchone()[0]
+    return query_rows(conn, query, args).fetchone()[0]

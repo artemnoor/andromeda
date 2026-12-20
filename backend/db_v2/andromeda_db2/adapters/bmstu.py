@@ -25,6 +25,7 @@ from typing import Any
 from psycopg.pq import TransactionStatus
 from psycopg.types.json import Jsonb
 
+from andromeda_db2._query import query_rows
 from andromeda_db2.intake import RunWriter, claim_run
 
 SOURCE_REVISION = "70d780f3d0c59f3ca2b6b8428136d039af93cfd7"
@@ -377,7 +378,7 @@ def _claim_version_facts(
             observation_id,
         )
         if resumable:
-            claim_id = str(importer_conn.execute(
+            claim_id = str(query_rows(importer_conn,
                 """SELECT prv.ensure_primary_claim(
                     %s,%s::uuid,%s,%s::uuid,%s,%s,%s,%s,%s,%s,%s::uuid,'v1',%s)""",
                 (*params, f"{key}:{predicate}"),
@@ -385,7 +386,7 @@ def _claim_version_facts(
         else:
             # Standalone evidence fixtures exercise the original commands,
             # including migration tests against schemas older than 0011.
-            claim_id = str(importer_conn.execute(
+            claim_id = str(query_rows(importer_conn,
                 """SELECT prv.record_claim(
                     %s,%s::uuid,%s,%s::uuid,%s,%s,%s,%s,%s,%s,'known',%s::uuid,'v1')""",
                 params,
@@ -468,7 +469,7 @@ def _import_academic_slice(
 
     # Stage immutable input artifacts before claiming this run.
     source_id = str(
-        importer_conn.execute(
+        query_rows(importer_conn,
             """SELECT prv.register_source(p_token=>%s, p_organization_id=>%s::uuid,
                 p_source_key=>'bmstu-public-2026-bundle', p_name=>'BMSTU public 2026 bundle',
                 p_source_type=>'document_repository', p_authority_level=>'official_primary',
@@ -481,7 +482,7 @@ def _import_academic_slice(
     for family, rel in DATA_PATHS.items():
         data = bundle.file_bytes[rel]
         artifact_id = str(
-            importer_conn.execute(
+            query_rows(importer_conn,
                 """SELECT prv.ingest_artifact(p_token=>%s, p_organization_id=>%s::uuid,
                     p_source_id=>%s::uuid, p_requested_url=>%s, p_final_url=>%s,
                     p_fetched_at=>%s, p_content_type=>'application/x-ndjson', p_payload=>%s,
@@ -505,7 +506,7 @@ def _import_academic_slice(
     for tax_key, rel in TAXONOMY_PATHS.items():
         data = bundle.file_bytes[rel]
         art = str(
-            importer_conn.execute(
+            query_rows(importer_conn,
                 """SELECT prv.ingest_artifact(p_token=>%s, p_organization_id=>%s::uuid,
                     p_source_id=>%s::uuid, p_requested_url=>%s, p_final_url=>%s,
                     p_fetched_at=>%s, p_content_type=>'text/x-python', p_payload=>%s,
@@ -553,7 +554,7 @@ def _import_academic_slice(
     reviewer_conn = run.writer(reviewer_conn, reviewer_token, "decide")
     for family, artifact_id in artifacts.items():
         edition_id = str(
-            importer_conn.execute(
+            query_rows(importer_conn,
                 """SELECT prv.register_document_edition(p_token=>%s, p_organization_id=>%s::uuid,
                     p_artifact_id=>%s::uuid, p_issuer_kind=>'organization', p_issuer_id=>%s::uuid,
                     p_title=>%s, p_document_type=>'dataset', p_document_number=>%s,
@@ -575,7 +576,7 @@ def _import_academic_slice(
         art = taxonomy_artifacts[tax_key]
         data = bundle.file_bytes[rel]
         ed = str(
-            importer_conn.execute(
+            query_rows(importer_conn,
                 """SELECT prv.register_document_edition(p_token=>%s, p_organization_id=>%s::uuid,
                     p_artifact_id=>%s::uuid, p_issuer_kind=>'organization', p_issuer_id=>%s::uuid,
                     p_title=>%s, p_document_type=>'source_code', p_document_number=>%s,
@@ -593,7 +594,7 @@ def _import_academic_slice(
         )
         taxonomy_editions[tax_key] = ed
         obs = str(
-            importer_conn.execute(
+            query_rows(importer_conn,
                 """SELECT prv.record_observation(p_token=>%s, p_organization_id=>%s::uuid,
                     p_artifact_id=>%s::uuid, p_edition_id=>%s::uuid, p_locator_type=>'file',
                     p_locator_value=>%s, p_raw_value=>%s, p_dataset_name=>'bmstu-taxonomy',
@@ -618,7 +619,7 @@ def _import_academic_slice(
     uni_line, uni_row, uni_raw = bundle.rows["universities"][0]
     uni_observed = _parse_time(uni_row.get("source_retrieved_at"))
     uni_obs = str(
-        importer_conn.execute(
+        query_rows(importer_conn,
             """SELECT prv.record_observation(p_token=>%s, p_organization_id=>%s::uuid,
                 p_artifact_id=>%s::uuid, p_edition_id=>%s::uuid, p_locator_type=>'line',
                 p_locator_value=>%s, p_raw_value=>%s, p_dataset_name=>'bmstu-2026:universities',
@@ -637,7 +638,7 @@ def _import_academic_slice(
         ).fetchone()[0]
     )
     decision_id = str(
-        reviewer_conn.execute(
+        query_rows(reviewer_conn,
             """SELECT gov.create_decision(%s,%s::uuid,'accept',ARRAY[%s]::text[],%s,ARRAY[%s]::text[],NULL,NULL,%s)""",
             (
                 reviewer_token,
@@ -649,7 +650,7 @@ def _import_academic_slice(
             ),
         ).fetchone()[0]
     )
-    org_result = editor_conn.execute(
+    org_result = query_rows(editor_conn,
         """SELECT core.create_organization(p_token=>%s, p_organization_id=>%s::uuid,
             p_official_name=>%s, p_organization_kind=>'university', p_legal_form=>NULL,
             p_official_site=>%s, p_status=>'unknown', p_observation_id=>%s::uuid,
@@ -693,7 +694,7 @@ def _import_academic_slice(
             status = "quarantined" if reason else "ok"
             epistemic = "unverified" if reason else "known"
             obs_id = str(
-                intake.execute(
+                query_rows(intake,
                     """SELECT prv.record_observation(p_token=>%s, p_organization_id=>%s::uuid,
                         p_artifact_id=>%s::uuid, p_edition_id=>%s::uuid, p_locator_type=>'line',
                         p_locator_value=>%s, p_raw_value=>%s, p_dataset_name=>%s,
@@ -729,7 +730,7 @@ def _import_academic_slice(
     # organization/campus/designation
     add_component("organization", org_result["version_id"])
     org_desig = str(
-        editor_conn.execute(
+        query_rows(editor_conn,
             """SELECT core.add_designation(p_token=>%s, p_organization_id=>%s::uuid,
                 p_subject_kind=>'organization', p_subject_id=>%s::uuid,
                 p_designation_value=>%s, p_designation_kind=>'official', p_language=>'ru',
@@ -748,7 +749,7 @@ def _import_academic_slice(
         ).fetchone()[0]
     )
     add_component("designation", org_desig)
-    campus_result = editor_conn.execute(
+    campus_result = query_rows(editor_conn,
         """SELECT core.create_campus(p_token=>%s, p_organization_id=>%s::uuid,
             p_name=>'head_moscow', p_name_status=>'unverified', p_address=>NULL,
             p_city=>%s, p_region=>NULL, p_coordinates=>NULL, p_status=>'unknown',
@@ -825,7 +826,7 @@ def _import_academic_slice(
         if _quarantine_reason("directions", row, bundle):
             continue
         obs = observations["directions"][key]
-        res = editor_conn.execute(
+        res = query_rows(editor_conn,
             """SELECT prg.create_direction(p_token=>%s, p_organization_id=>%s::uuid,
                 p_level_code=>'not_stated', p_official_code=>%s, p_name=>%s,
                 p_classifier_entry_id=>NULL::uuid, p_qualification_label_observed=>%s,
@@ -875,7 +876,7 @@ def _import_academic_slice(
             continue
         obs = observations["departments"][key]
         code = row.get("code")
-        res = editor_conn.execute(
+        res = query_rows(editor_conn,
             """SELECT core.create_org_unit(p_token=>%s, p_organization_id=>%s::uuid,
                 p_unit_type_code=>'department', p_name=>%s, p_official_code=>%s,
                 p_official_code_status=>%s, p_status=>'unknown', p_branch_status=>'unknown',
@@ -916,7 +917,7 @@ def _import_academic_slice(
         )
         ext_ids_count += 1
         # legal membership unit -> organization
-        rel_id = editor_conn.execute(
+        rel_id = query_rows(editor_conn,
             """SELECT core.create_org_relation(p_token=>%s, p_organization_id=>%s::uuid,
                 p_relation_kind=>'legal_membership', p_from_kind=>'org_unit', p_from_id=>%s::uuid,
                 p_to_kind=>'organization', p_to_id=>%s::uuid, p_target_unknown=>false,
@@ -938,7 +939,7 @@ def _import_academic_slice(
         relations_count += 1
         # site location only when campus_scope is explicitly head_moscow
         if row.get("campus_scope") == "head_moscow":
-            rel_site = editor_conn.execute(
+            rel_site = query_rows(editor_conn,
                 """SELECT core.create_org_relation(p_token=>%s, p_organization_id=>%s::uuid,
                     p_relation_kind=>'site_location', p_from_kind=>'org_unit', p_from_id=>%s::uuid,
                     p_to_kind=>'campus', p_to_id=>%s::uuid, p_target_unknown=>false,
@@ -963,7 +964,7 @@ def _import_academic_slice(
             unknown_unit_campus += 1
         # explicit unknown administrative parent (faculty label retained in note, no invented identity)
         note = f"faculty_observed:{row.get('faculty_name')}" if row.get("faculty_name") else None
-        rel_unknown = editor_conn.execute(
+        rel_unknown = query_rows(editor_conn,
             """SELECT core.create_org_relation(p_token=>%s, p_organization_id=>%s::uuid,
                 p_relation_kind=>'administrative_subordination', p_from_kind=>'org_unit',
                 p_from_id=>%s::uuid, p_to_kind=>NULL, p_to_id=>NULL::uuid,
@@ -994,7 +995,7 @@ def _import_academic_slice(
         obs = observations["educational_programs"][key]
         direction = directions_map[row["direction_key"]]
         unit = units_map[row["department_key"]]
-        prog_res = editor_conn.execute(
+        prog_res = query_rows(editor_conn,
             """SELECT prg.create_program(p_token=>%s, p_organization_id=>%s::uuid,
                 p_direction_id=>%s::uuid, p_name=>%s, p_program_kind=>'main', p_status=>'unknown',
                 p_first_admission_year=>NULL, p_description=>%s, p_observation_id=>%s::uuid,
@@ -1023,7 +1024,7 @@ def _import_academic_slice(
                     "first_admission_year": None},
             key=_idem(revision, "fact", "program", key),
         )
-        prof_res = editor_conn.execute(
+        prof_res = query_rows(editor_conn,
             """SELECT prg.create_profile(p_token=>%s, p_organization_id=>%s::uuid,
                 p_program_id=>%s::uuid, p_name=>%s, p_profile_code=>%s,
                 p_profile_code_status=>%s, p_profile_kind=>'profile', p_status=>'unknown',
@@ -1049,7 +1050,7 @@ def _import_academic_slice(
             fields={"name": row["name"], "profile_code": code if code else None},
             key=_idem(revision, "fact", "profile", key),
         )
-        pu_id = editor_conn.execute(
+        pu_id = query_rows(editor_conn,
             """SELECT prg.add_program_unit(p_token=>%s, p_organization_id=>%s::uuid,
                 p_program_id=>%s::uuid, p_org_unit_id=>%s::uuid, p_relation_type=>'delivery',
                 p_observation_id=>%s::uuid, p_decision_id=>%s::uuid, p_idempotency_key=>%s)""",
@@ -1064,7 +1065,7 @@ def _import_academic_slice(
             ),
         ).fetchone()[0]
         add_component("program_unit", pu_id)
-        desig_id = editor_conn.execute(
+        desig_id = query_rows(editor_conn,
             """SELECT core.add_designation(p_token=>%s, p_organization_id=>%s::uuid,
                 p_subject_kind=>'program', p_subject_id=>%s::uuid, p_designation_value=>%s,
                 p_designation_kind=>'official', p_language=>'ru', p_valid_from=>NULL::date,
@@ -1133,7 +1134,7 @@ def _import_academic_slice(
         unknown_standard += 1
         if campus_scope != "head_moscow":
             unknown_campus += 1
-        impl_res = editor_conn.execute(
+        impl_res = query_rows(editor_conn,
             """SELECT prg.create_implementation(p_token=>%s, p_organization_id=>%s::uuid,
                 p_program_id=>%s::uuid, p_admission_year=>%s, p_profile_id=>%s::uuid,
                 p_study_form=>%s, p_study_form_status=>%s, p_language=>%s,
@@ -1172,7 +1173,7 @@ def _import_academic_slice(
         unit_ids = []
         for unit_key in row.get("department_keys_in_document") or []:
             unit = units_map[unit_key]
-            iu_id = editor_conn.execute(
+            iu_id = query_rows(editor_conn,
                 """SELECT prg.add_implementation_unit(p_token=>%s, p_organization_id=>%s::uuid,
                     p_implementation_id=>%s::uuid, p_org_unit_id=>%s::uuid, p_relation_type=>'delivery',
                     p_observation_id=>%s::uuid, p_decision_id=>%s::uuid, p_idempotency_key=>%s)""",
@@ -1192,7 +1193,7 @@ def _import_academic_slice(
         campus_link_id = None
         if campus_scope == "head_moscow":
             campus_link_id = str(
-                editor_conn.execute(
+                query_rows(editor_conn,
                     """SELECT prg.add_implementation_campus(p_token=>%s, p_organization_id=>%s::uuid,
                         p_implementation_id=>%s::uuid, p_campus_id=>%s::uuid,
                         p_relation_role=>'delivery', p_observation_id=>%s::uuid,
@@ -1241,7 +1242,7 @@ def _import_academic_slice(
         info = bundle.taxonomies[tax_key]
         tax_obs = taxonomy_observations[tax_key]
         file_digest = bundle.file_hashes[rel]
-        tax_id = editor_conn.execute(
+        tax_id = query_rows(editor_conn,
             """SELECT cls.create_taxonomy(p_token=>%s, p_organization_id=>%s::uuid,
                 p_taxonomy_key=>%s, p_name=>%s, p_purpose=>'BMSTU public taxonomy source',
                 p_publisher_ref=>%s, p_status=>'active', p_observation_id=>%s::uuid,
@@ -1257,7 +1258,7 @@ def _import_academic_slice(
                 _idem(revision, "cls", "taxonomy", tax_key),
             ),
         ).fetchone()[0]
-        tax_version_id = editor_conn.execute(
+        tax_version_id = query_rows(editor_conn,
             """SELECT cls.create_taxonomy_version(p_token=>%s, p_organization_id=>%s::uuid,
                 p_taxonomy_id=>%s::uuid, p_version_label=>%s, p_definition_digest=>%s,
                 p_published_at=>%s, p_status=>'published', p_observation_id=>%s::uuid,
@@ -1284,7 +1285,7 @@ def _import_academic_slice(
             key=_idem(revision, "fact", "taxonomy_version", tax_key, info["version"]),
         )
         for cat in info["categories"]:
-            cat_id = editor_conn.execute(
+            cat_id = query_rows(editor_conn,
                 """SELECT cls.create_taxonomy_category(p_token=>%s, p_organization_id=>%s::uuid,
                     p_taxonomy_version_id=>%s::uuid, p_code=>%s, p_name=>%s, p_definition=>%s,
                     p_ordinal=>%s, p_parent_category_id=>NULL::uuid, p_observation_id=>%s::uuid,
@@ -1357,7 +1358,7 @@ def _import_academic_slice(
                 continue
             obs = observations[family][row["external_key"]]
             qid = str(
-                importer_conn.execute(
+                query_rows(importer_conn,
                     """SELECT ing.quarantine_row(%s,%s::uuid,%s::uuid,%s,%s,%s,%s,%s,%s::uuid)""",
                     (importer_token, org_id, run_id, family, line_no, row.get("external_key"),
                      reason, Jsonb(row), obs),
@@ -1453,7 +1454,7 @@ def roundtrip_check(admin_conn, org_id: str, bundle: LoadedBundle, report: dict[
     checked = 0
     # organization
     row = bundle.keyed["universities"][UNIVERSITY_EXTERNAL_KEY][1]
-    actual = admin_conn.execute(
+    actual = query_rows(admin_conn,
         "SELECT official_name, official_site FROM core.organization_version WHERE entity_id=%s::uuid ORDER BY recorded_at DESC LIMIT 1",
         (org_id,),
     ).fetchone()
@@ -1463,7 +1464,7 @@ def roundtrip_check(admin_conn, org_id: str, bundle: LoadedBundle, report: dict[
     # units
     for key, info in report["mappings"]["org_units"].items():
         row = info["row"]
-        actual = admin_conn.execute(
+        actual = query_rows(admin_conn,
             "SELECT name, official_code FROM core.org_unit_version WHERE entity_id=%s::uuid ORDER BY recorded_at DESC LIMIT 1",
             (info["entity_id"],),
         ).fetchone()
@@ -1473,7 +1474,7 @@ def roundtrip_check(admin_conn, org_id: str, bundle: LoadedBundle, report: dict[
     # directions
     for key, info in report["mappings"]["directions"].items():
         row = info["row"]
-        actual = admin_conn.execute(
+        actual = query_rows(admin_conn,
             "SELECT official_code, name, level_code, qualification_label_observed FROM prg.direction_version WHERE entity_id=%s::uuid ORDER BY recorded_at DESC LIMIT 1",
             (info["entity_id"],),
         ).fetchone()
@@ -1484,14 +1485,14 @@ def roundtrip_check(admin_conn, org_id: str, bundle: LoadedBundle, report: dict[
     # programs / profiles / programs units / designations
     for key, info in report["mappings"]["programs"].items():
         row = info["row"]
-        pv = admin_conn.execute(
+        pv = query_rows(admin_conn,
             "SELECT name FROM prg.program_version WHERE version_id=%s::uuid", (info["version_id"],)
         ).fetchone()
-        prof = admin_conn.execute(
+        prof = query_rows(admin_conn,
             "SELECT name, profile_code, profile_code_status FROM prg.profile_version WHERE version_id=%s::uuid",
             (info["profile_version_id"],),
         ).fetchone()
-        pu = admin_conn.execute(
+        pu = query_rows(admin_conn,
             "SELECT program_id, org_unit_id, relation_type FROM prg.program_unit WHERE id=%s::uuid",
             (info["program_unit_id"],),
         ).fetchone()
@@ -1505,17 +1506,17 @@ def roundtrip_check(admin_conn, org_id: str, bundle: LoadedBundle, report: dict[
     # implementations
     for key, info in report["mappings"]["implementations"].items():
         row = info["row"]
-        iv = admin_conn.execute(
+        iv = query_rows(admin_conn,
             """SELECT admission_year, study_form, study_form_status, language, language_status,
                       duration_text, campus_state, standard_state, standard_id
                FROM prg.implementation_version WHERE version_id=%s::uuid""",
             (info["version_id"],),
         ).fetchone()
-        units = admin_conn.execute(
+        units = query_rows(admin_conn,
             "SELECT count(*) FROM prg.implementation_unit WHERE implementation_id=%s::uuid",
             (info["entity_id"],),
         ).fetchone()[0]
-        campus_link = admin_conn.execute(
+        campus_link = query_rows(admin_conn,
             "SELECT count(*) FROM prg.implementation_campus WHERE implementation_id=%s::uuid",
             (info["entity_id"],),
         ).fetchone()[0]
@@ -1536,7 +1537,7 @@ def roundtrip_check(admin_conn, org_id: str, bundle: LoadedBundle, report: dict[
             errors.append(f"implementation campus mismatch {key}: {campus_link}")
     # taxonomies
     for tax_key, info in report["taxonomies"].items():
-        cats = admin_conn.execute(
+        cats = query_rows(admin_conn,
             "SELECT code, name, definition, ordinal FROM cls.taxonomy_category WHERE taxonomy_version_id=%s::uuid ORDER BY ordinal",
             (info["version_id"],),
         ).fetchall()
@@ -1545,7 +1546,7 @@ def roundtrip_check(admin_conn, org_id: str, bundle: LoadedBundle, report: dict[
         if [tuple(x) for x in cats] != expected:
             errors.append(f"taxonomy mismatch {tax_key}")
     # quarantine count reconciliation
-    qcount = admin_conn.execute(
+    qcount = query_rows(admin_conn,
         "SELECT count(*) FROM ing.quarantine_item WHERE run_id=%s::uuid", (report["run_id"],)
     ).fetchone()[0]
     checked += 1

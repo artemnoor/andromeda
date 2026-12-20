@@ -9,6 +9,8 @@ from uuid import UUID
 
 from psycopg.types.json import Jsonb
 
+from andromeda_db2._query import query_rows
+
 from .codec import decimal_text, parse_json, render_json
 from .period import BusinessPeriod
 
@@ -42,7 +44,8 @@ def describe(
     conn, token: str, organization_id, kind: str, schema_version: int | None = None
 ) -> dict:
     """Read an installed contract as editor. Omit the version to discover the latest."""
-    raw = conn.execute(
+    raw = query_rows(
+        conn,
         "SELECT ext.describe(%s,%s::uuid,%s,%s::int)::text",
         (token, organization_id, kind, schema_version),
     ).fetchone()[0]
@@ -89,7 +92,8 @@ def put_revision(
         or valid_to_open is not False
     ):
         raise ValueError("use one BusinessPeriod or individual date arguments")
-    return conn.execute(
+    return query_rows(
+        conn,
         "SELECT ext.put_revision(%s,%s::uuid,%s,%s,%s::uuid,%s::uuid,%s,%s::int,"
         "%s::uuid,%s::uuid,%s::date,%s::date,%s,%s,%s::uuid[],%s::uuid,%s::uuid,%s::jsonb)",
         (
@@ -118,7 +122,8 @@ def record_fields(
     conn, token: str, organization_id, version_id, observation_id, fields: Mapping
 ) -> dict:
     """Submit the observed fields as importer. Returns predicate -> claim UUID."""
-    return conn.execute(
+    return query_rows(
+        conn,
         "SELECT ext.record_fields(%s,%s::uuid,%s::uuid,%s::uuid,%s)",
         (token, organization_id, version_id, observation_id, Jsonb(wire(fields))),
     ).fetchone()[0]
@@ -128,7 +133,8 @@ def accept_fields(
     conn, token: str, organization_id, version_id, decision_id, claims: Mapping
 ) -> dict:
     """Bind the matching claims to this version as editor. Returns predicate -> receipt UUID."""
-    return conn.execute(
+    return query_rows(
+        conn,
         "SELECT ext.accept_fields(%s,%s::uuid,%s::uuid,%s::uuid,%s)",
         (token, organization_id, version_id, decision_id, Jsonb(wire(claims))),
     ).fetchone()[0]
@@ -141,7 +147,8 @@ def value_at(
 
     if known_at.utcoffset() is None or isinstance(valid_on, datetime):
         raise ValueError("Use a date and a timezone-aware knowledge instant")
-    data = conn.execute(
+    data = query_rows(
+        conn,
         "SELECT prv.canonical_version_at_checked(%s,%s,%s::uuid,%s::date,%s::timestamptz)::text",
         (token, kind, entity_id, valid_on, known_at),
     ).fetchone()[0]

@@ -121,14 +121,14 @@ def test_split_extension_module_and_history(db):
         ):
             put(editor, "wrong", targets[0], a, uuid4())
 
-        def write(tok, name="successor"):
+        def write(tok, name="successor", *, target=targets[0]):
             return materialize_split(
                 c,
                 tok,
                 oid,
                 kind,
                 receipt,
-                targets[0],
+                target,
                 fields={"name": name},
                 schema_version=1,
                 observation_id=org["prov"]["observation_id"],
@@ -138,7 +138,11 @@ def test_split_extension_module_and_history(db):
             )
 
         assert write(editor)["entity_id"] == str(targets[0])
-        assert write(editor) == write(editor)
+        assert (
+            write(editor)
+            == write(editor, target=str(targets[0]).upper())
+            == write(editor)
+        )
         assert write(editor)["change_id"] == receipt["change_id"]
         with pytest.raises(psycopg.errors.CheckViolation, match="idempotency_conflict"):
             write(editor, "changed")
