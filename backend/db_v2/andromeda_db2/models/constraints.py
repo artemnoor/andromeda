@@ -242,14 +242,14 @@ def register(metadata):
 
     t = metadata.tables["prg.implementation_participant"]
     t.append_constraint(
-        UniqueConstraint(
-            "implementation_id",
-            "organization_id",
-            "role",
-            "agreement_participant_id",
-            name="implementation_member_key",
-            postgresql_nulls_not_distinct=True,
-        )
+        UniqueConstraint("implementation_id", "agreement_participant_id", name="implementation_member_key")
+    )
+    Index(
+        "direct_member_key", t.c.implementation_id, t.c.organization_id, t.c.role, unique=True,
+        postgresql_where=text(
+            "agreement_participant_id IS NULL AND "
+            "id <> prg._legacy_member_id(implementation_id, organization_id, role)"
+        ),
     )
 
     t = metadata.tables["prg.implementation_version"]

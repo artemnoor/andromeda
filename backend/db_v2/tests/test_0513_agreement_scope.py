@@ -1,5 +1,6 @@
 """An agreement-only participant follows the applicable version, not its ancestor."""
 
+import psycopg
 import pytest
 from remediation_helpers import _facts, add_full_dataset, make_org, publish_release
 from test_0512_legacy import _upgrade
@@ -278,7 +279,8 @@ def test_published_agreement_upgrade_and_copy_after_new_scope(legacy):
     assert capture_rows() == old_digests
     assert verified(publish("repeat")) == frozen
     revise(old)
-    after = verified(publish("changed"))
+    publish_changed = publish("changed")
+    after = verified(publish_changed)
     assert verified(original) == frozen
     with legacy.admin() as c:
         assigned = c.execute(
@@ -301,6 +303,37 @@ def test_published_agreement_upgrade_and_copy_after_new_scope(legacy):
         for _, v, _ in assigned
         if v is not None
     )
+    # A legacy copy without a signer FK must not reserve the direct slot.
+    with legacy.admin() as c:
+        role = c.execute(
+            """SELECT role FROM prg.implementation_participant
+                WHERE implementation_id=%s AND organization_id=%s AND agreement_participant_id IS NULL""",
+            (old["entity_id"], school["org_id"]),
+        ).fetchone()[0]
+    with legacy.connect("editor", autocommit=True) as e:
+
+        def direct(key):
+            return e.execute(
+                """SELECT prg.add_implementation_participant(
+                    %s,%s,%s,%s,%s,'independent',%s,%s,%s)""",
+                (
+                    roles["editor"]["token"],
+                    oid,
+                    old["entity_id"],
+                    school["org_id"],
+                    role,
+                    prov["observation_id"],
+                    prov["decision_id"],
+                    key,
+                ),
+            ).fetchone()[0]
+
+        member = direct("independent")
+        assert direct("independent") == member
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            direct("duplicate-independent")
+    assert verified(original) == frozen
+    assert verified(publish_changed) == after
 
 
 def test_two_signer_windows_and_a_separate_direct_role(db):

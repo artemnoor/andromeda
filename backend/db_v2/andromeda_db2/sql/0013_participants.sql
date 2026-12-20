@@ -5,8 +5,19 @@
 ALTER TABLE prg.implementation_participant
     ADD COLUMN agreement_participant_id uuid REFERENCES core.joint_agreement_participant(id),
     DROP CONSTRAINT implementation_participant_implementation_id_organization_i_key,
-    ADD CONSTRAINT implementation_member_key UNIQUE NULLS NOT DISTINCT
-        (implementation_id,organization_id,role,agreement_participant_id);
+    ADD CONSTRAINT implementation_member_key UNIQUE (implementation_id,agreement_participant_id);
+
+CREATE FUNCTION prg._legacy_member_id(impl uuid,org uuid,r text) RETURNS uuid
+LANGUAGE sql IMMUTABLE STRICT
+RETURN prv.deterministic_uuid('prg._copy_joint_participants:'||impl::text,org::text||':'||r);
+REVOKE ALL ON FUNCTION prg._legacy_member_id FROM PUBLIC;
+
+-- A copied pre-upgrade row has no signer FK either. It cannot consume
+-- the slot reserved for an independently assigned role.
+CREATE UNIQUE INDEX direct_member_key ON prg.implementation_participant
+    (implementation_id,organization_id,role)
+    WHERE agreement_participant_id IS NULL
+      AND id<>prg._legacy_member_id(implementation_id,organization_id,role);
 
 CREATE FUNCTION prg._implementation_role(signer_role text) RETURNS text
 LANGUAGE sql IMMUTABLE STRICT
@@ -17,8 +28,8 @@ RETURN CASE WHEN signer_role IN ('lead','awarding') THEN 'awarding' ELSE 'partne
 -- without this evidence preserve their independent historical status.
 CREATE FUNCTION prg._inherited_role(p prg.implementation_participant) RETURNS boolean
 LANGUAGE sql STABLE
-RETURN (p).agreement_participant_id IS NOT NULL OR (p).id=prv.deterministic_uuid(
-    'prg._copy_joint_participants:'||(p).implementation_id::text,(p).organization_id::text||':'||(p).role);
+RETURN (p).agreement_participant_id IS NOT NULL OR (p).id=prg._legacy_member_id(
+    (p).implementation_id,(p).organization_id,(p).role);
 
 CREATE FUNCTION prg._verify_signer() RETURNS trigger
 LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$

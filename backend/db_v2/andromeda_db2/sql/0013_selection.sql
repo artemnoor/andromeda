@@ -77,13 +77,15 @@ LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp SET jit=off AS $$
     SELECT o.program_id FROM prg.program_owner o
      WHERE o.organization_id=org AND o.recorded_at<=k
        AND pub._period_state(o.valid_from,o.valid_to,o.valid_from_open,o.valid_to_open,v)<>'outside'
+ ), signers AS NOT MATERIALIZED (
+    SELECT * FROM core.joint_agreement_participant p
+     WHERE p.recorded_at<=k
+       AND pub._period_state(p.valid_from,p.valid_to,p.valid_from_open,p.valid_to_open,v)<>'outside'
  ), agreements AS MATERIALIZED (
     SELECT a.id FROM core.joint_agreement a
      WHERE a.organization_id=org OR a.program_id IN (SELECT id FROM programs)
     UNION
-    SELECT p.agreement_id FROM core.joint_agreement_participant p
-     WHERE p.participant_organization_id=org AND p.recorded_at<=k
-       AND pub._period_state(p.valid_from,p.valid_to,p.valid_from_open,p.valid_to_open,v)<>'outside'
+    SELECT p.agreement_id FROM signers p WHERE p.participant_organization_id=org
  ), direct_implementations AS MATERIALIZED (
     SELECT i.id FROM prg.implementation i WHERE i.program_id IN (SELECT id FROM programs)
     UNION
@@ -116,12 +118,10 @@ LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp SET jit=off AS $$
     UNION
     SELECT p.id FROM roles p
       JOIN current_agreements i ON i.entity_id=p.implementation_id
-      JOIN core.joint_agreement_participant a ON a.agreement_id=i.joint_agreement_id
+      JOIN signers a ON a.agreement_id=i.joint_agreement_id
         AND a.participant_organization_id=p.organization_id AND prg._implementation_role(a.role)=p.role
         AND a.access_scope IS NOT DISTINCT FROM p.access_scope
-     WHERE a.recorded_at<=k
-       AND pub._period_state(a.valid_from,a.valid_to,a.valid_from_open,a.valid_to_open,v)<>'outside'
-       AND (a.id=p.agreement_participant_id OR (
+     WHERE (a.id=p.agreement_participant_id OR (
             p.agreement_participant_id IS NULL AND prg._inherited_role(p.*)
             AND NOT EXISTS (SELECT FROM roles n WHERE n.implementation_id=p.implementation_id
                               AND n.agreement_participant_id=a.id)
@@ -160,9 +160,8 @@ LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp SET jit=off AS $$
  SELECT kind,id FROM subjects
  -- A current participant may have joined after the document was
  -- signed. Include the organization independently of frozen signer edges.
- UNION ALL SELECT 'organization',p.participant_organization_id FROM core.joint_agreement_participant p
-    WHERE p.agreement_id IN (SELECT id FROM agreements) AND p.recorded_at<=k
-      AND pub._period_state(p.valid_from,p.valid_to,p.valid_from_open,p.valid_to_open,v)<>'outside'
+ UNION ALL SELECT 'organization',p.participant_organization_id FROM signers p
+    WHERE p.agreement_id IN (SELECT id FROM agreements)
  UNION ALL SELECT 'organization',c.target_organization_id FROM core.campus_organization c
     WHERE c.campus_id IN (SELECT id FROM campuses) AND c.recorded_at<=k
       AND pub._period_state(c.valid_from,c.valid_to,c.valid_from_open,c.valid_to_open,v)<>'outside'
