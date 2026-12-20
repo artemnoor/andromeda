@@ -44,9 +44,9 @@ def test_orm_schema_contract_authority_and_alembic_guard(db):
     versions = list(reversed(list(history.walk_revisions())))
     assert [r.revision for r in versions] == contract["migration_chain"]
     assert [r.down_revision for r in versions] == [None, *contract["migration_chain"][:-1]]
-    assert contract["migration_chain"][11:16] == [
+    assert contract["migration_chain"][11:] == [
         "0012_extension", "0013_registry", "0014_manifest", "0015_receipts",
-        "0016_dependencies",
+        "0016_dependencies", "0017_temporal_basis",
     ]
     assert contract["alembic_autogenerate"]["include_object"].endswith("autogen.include_object")
     assert "check_constraints" in contract["sql_managed_exceptions"]

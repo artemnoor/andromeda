@@ -80,6 +80,7 @@ def register(metadata):
 
     t = metadata.tables["core.org_relation"]
     Index("org_relation_from_idx", t.c.organization_id, t.c.relation_kind, t.c.from_kind, t.c.from_id)
+    Index("org_relation_predecessor_idx", t.c.supersedes_id, postgresql_where=t.c.supersedes_id.is_not(None))
     Index("org_relation_to_idx", t.c.organization_id, t.c.relation_kind, t.c.to_kind, t.c.to_id)
 
     t = metadata.tables["core.org_unit_version"]
@@ -293,6 +294,7 @@ def register(metadata):
             name="accepted_fact_subject_kind_subject_id_fkey",
         )
     )
+    Index("accepted_fact_predecessor_idx", t.c.supersedes_id, postgresql_where=t.c.supersedes_id.is_not(None))
     Index(
         "accepted_fact_version_predicate_idx",
         t.c.canonical_target_kind,

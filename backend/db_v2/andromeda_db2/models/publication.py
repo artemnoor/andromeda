@@ -102,6 +102,7 @@ class ReleaseValidation(Base):
     coverage_report = Column(JSONB)
     required_orgs = Column(ARRAY(UUID(as_uuid=True)))
     evaluated_at = Column(TS)
+    receipt_ids = Column(ARRAY(UUID(as_uuid=True)))
 
 
 class ReleaseActivation(Base):

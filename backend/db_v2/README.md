@@ -4,12 +4,12 @@ This directory is the isolated DB 2.0 contour of the product. It does not modify
 the existing DB 1.0 schema, migrations, backend, frontend or running databases.
 It implements the first physical academic core slice (Stage 05.1) on PostgreSQL 16.12.
 
-## Stage 05.1.3 acceptance · 0016_dependencies
+## Stage 05.1.3 acceptance · 0017_temporal_basis
 
 [Start with the typed domain guide](EXTENSIONS.md) for a runnable equipment
 example, module boundaries, import retries, ownership, history, rules for
 upgrading a schema and publication of a new type. The current head is
-`0016_dependencies`. See [the upgrade checklist](#stage-0513--upgrade-checklist)
+`0017_temporal_basis`. See [the upgrade checklist](#stage-0513--upgrade-checklist)
 before applying it to an isolated database with existing rows.
 
 For existing CSV or TSV files, [draft a type from the headers and preview
@@ -194,11 +194,11 @@ external key, observation or JSONB payload raises quarantine_conflict.
 
 ## Stage 05.1.3 · upgrade checklist
 
-Apply through `0016_dependencies` with the guarded upgrade command above. Keep the
+Apply through `0017_temporal_basis` with the guarded upgrade command above. Keep the
 original clone, deployment timezone, DateStyle, a verified backup and the
 original writer settings for old releases. Test restoration separately. All
 new migrations are forward-only. Stop writers during upgrade. Check that the
-Alembic version is 0016_dependencies, rerun upgrade, then run `python -m pytest tests`
+Alembic version is 0017_temporal_basis, rerun upgrade, then run `python -m pytest tests`
 from this directory with PostgreSQL 16.12 binaries and a full Git history.
 Tests create disposable databases. Each concurrent suite needs its own cluster
 and temporary directory. Never use shared application roles as test logins.
@@ -237,6 +237,45 @@ Use [CapturedFile](EXTENSIONS.md#capture-a-complete-local-delivery) for UTF-8
 CSV, TSV and JSONL deliveries supported by a single whole-file observation.
 It uses the existing SQL endpoints in 0015. Keep the original label, time,
 bytes and row keys for retries. No additional database migration is needed.
+
+### 0017 time and evidence
+
+Use this revision with the [composite key example](EXTENSIONS.md#use-a-composite-key-and-a-multi-column-reference)
+and [delivery adapter](EXTENSIONS.md#apply-one-reviewed-decision-per-captured-file).
+The package keeps scalar source keys and prior bindings unchanged.
+
+* New linked recodes and organizational relations cannot precede their
+  predecessor's recording time. Equal instants are allowed. A warning about
+  pre-existing order requires reviewing the source and correction together.
+  The migration keeps their original timestamps. Record a new supported
+  assertion if the data owner authorizes a correction.
+* A replacement displaces its ancestors for its own business interval.
+  Unrelated roots are independent. If two successors of the same root apply
+  concurrently, publication requires review. Withdrawing a correction ends
+  its applicability without reviving an assertion already displaced in that
+  interval. Reassert it explicitly if justified. Administrative cycles require
+  an overlapping date interval and an overlapping knowledge interval. A stale
+  repeatable-read writer retries the complete operation.
+* The same validation statement checks manifest membership and receipt
+  eligibility. A receipt must refer to the issued version and field value.
+  Its recorded time and the recorded time of the claims must be within
+  the cutoff. Known business bounds on receipts and claims must include
+  the release date. All links must pass the existing support checks.
+  Unknown bounds may support publication as uncertain under the existing
+  policy. Inspect `coverage_report.receipt_snapshot.unknown_periods` and
+  `unknown_claim_periods` before using it as evidence of applicability.
+* `pub.release_validation.receipt_ids` holds the private membership of the
+  check. Only a summary and digest enter the portable report. Additional
+  late receipts cannot retroactively enter this set. A later withdrawal can
+  fail current provenance checks while the original receipt proof and the
+  manifest remain verifiable. Check `valid`, `snapshot_verified` and
+  `receipt_snapshot_verified` separately. For validations before 0017 the
+  array stays NULL and receipt-set verification stays false. Audit old
+  releases under current evidence rules before reuse. Reissue an affected
+  release with fresh evidence and a new decision. Never fill gaps by guessing.
+
+[Tests of both temporal axes and the 0016 upgrade](tests/test_0513_temporal_basis.py)
+and [adapter regressions](tests/test_0513_operational_edges.py) cover these contracts.
 
 ### 0016 dependency resolution
 
