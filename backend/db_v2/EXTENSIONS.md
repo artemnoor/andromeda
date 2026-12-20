@@ -98,7 +98,7 @@ Python UUID objects for metadata and references. Remove `--preview` to require e
 A successful offline check cannot establish database permissions, ownership
 or the contents of an observation.
 
-* Each filename in the layout must match an explicitly supplied input.
+* By default each filename in the layout must match an explicitly supplied input.
   Each entry fixes `kind`, `version` and every column, including `key`.
   CSV uses a comma by default and TSV uses a tab. An optional `separator`
   can be `semicolon`, `comma` or `tab`. Use the layout on its own without
@@ -134,6 +134,37 @@ result = writer.write(items)
 See the [end-to-end test](tests/test_0513_layout.py) for installation,
 role connections, distinct evidence per row, reversed replay, publication,
 exact decimal reads and verification.
+
+## Link to earlier files without resubmitting them
+
+With the same layout, explicitly select a subset of files. Bind the links
+to the results of a previous write. Only incoming rows need new evidence.
+For example, with the folder, bundle and adapter bindings above, send two
+separate batches to an empty library.
+
+```python
+layout = folder / "layout.json"
+shelf_evidence = {k: v for k, v in evidence_by_key.items() if k.startswith("ext_shelf:")}
+book_evidence = {k: v for k, v in evidence_by_key.items() if k.startswith("ext_volume:")}
+shelves = writer.write(bundle.read(folder / "shelves.csv", layout=layout,
+                                   partial=True, evidence=shelf_evidence))
+books = writer.write(bundle.read(folder / "volumes.tsv", layout=layout,
+                                 partial=True, known=shelves, evidence=book_evidence))
+```
+
+`known` maps source keys to matching receipts with kind, schema version,
+source key, entity UUID and version UUID. Preserve each vetted association
+in your adapter. A link uses the entity UUID. The date and channel of the
+release determine which version to include. A key in the incoming table
+must be absent from `known`. Supply corrections in `previous`. Local links
+to other input rows and links to earlier batches can share a field. For
+hand-built items use `prepare(items, known=shelves)` before passing them
+to the writer. PostgreSQL still checks the kind, owners and authorization.
+
+For offline preview use `plan --partial --known` with the original layout
+and an existing bindings file. The [example](examples/library/shelves.example.json)
+has fictitious identifiers for offline use only. The [integration test](tests/test_0513_incremental.py)
+loads the two files separately, corrects one book and checks both releases.
 
 ## Add columns and correct existing subjects
 

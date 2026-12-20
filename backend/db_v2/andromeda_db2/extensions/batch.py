@@ -126,19 +126,76 @@ def _preview_ids(index):
     return known
 
 
-def prepare(items: Iterable[Item]) -> list[Item]:
-    """Collect local shape errors before the first database write."""
-    return _ordered(items)
+def _check_receipt(key, prior, loc):
+    """Check the adapter's typed binding. The database checks the target itself."""
+    if isinstance(prior, Mapping) and prior.get("source_key") != key:
+        raise ContractError(f"{loc} requires its original source key")
+    try:
+        valid = (
+            nonempty(key)
+            and isinstance(prior, Mapping)
+            and nonempty(prior.get("kind"))
+            and type(prior.get("schema_version")) is int
+            and 1 <= prior["schema_version"] < 10**9
+            and all(
+                TYPES["uuid"].valid(prior.get(k), {})
+                for k in ("entity_id", "version_id")
+            )
+        )
+    except ValueError:
+        valid = False
+    if not valid:
+        raise ContractError(f"{loc} requires a matching typed receipt")
 
 
-def _ordered(items, *, preview=False, locations=None):
+def _bind_known(item, known):
+    """Turn previously reviewed links into literal subject IDs. Leave new links local."""
+    if item.key in known:
+        raise ContractError("a known subject is also an input, choose one binding")
+    rules = item.contract.spec()["fields"]
+
+    def convert(name, value, typ):
+        if (
+            not isinstance(value, Ref)
+            or not isinstance(value.key, str)
+            or value.key not in known
+        ):
+            return value
+        prior = known[value.key]
+        rule = rules.get(name, {})
+        if rule.get("type") != typ or rule["target"] != prior["kind"]:
+            raise ContractError(f"record.{name} has a different reference type")
+        return prior["entity_id"]
+
+    fields = {
+        name: [convert(name, v, "references") for v in raw]
+        if isinstance(raw, (tuple, list))
+        else convert(name, raw, "reference")
+        for name, raw in item.fields.items()
+    }
+    return replace(item, fields=fields)
+
+
+def prepare(items: Iterable[Item], *, known: Mapping | None = None) -> list[Item]:
+    """Resolve links to earlier batches and check local shapes before any write."""
+    return _ordered(items, known=known)
+
+
+def _ordered(items, *, preview=False, locations=None, known=None):
     """Only a count-only preview may have an unbound observation or decision."""
     index, errors, positions = {}, [], {}
     declarations = {}
+    if known is not None:
+        if not isinstance(known, Mapping):
+            raise ContractError("known must map source keys to typed receipts")
+        for number, (key, prior) in enumerate(known.items(), 1):
+            _check_receipt(key, prior, f"known entry {number}")
     for number, item in enumerate(items, 1):
         loc = locations[number - 1] if locations else f"row {number}"
         try:
             _check_envelope(item, preview=preview)
+            if known:
+                item = _bind_known(item, known)
             if item.key in index:
                 raise ContractError(
                     f"duplicate key, first seen at {positions[item.key]}"
@@ -209,16 +266,11 @@ def _bind_previous(items, previous):
             raise ContractError(f"row {number} already specifies a target")
         prior = previous[item.key]
         if prior is not None:
-            if isinstance(prior, Mapping) and prior.get("source_key") != item.key:
-                raise ContractError(f"row {number} requires its original source key")
+            _check_receipt(item.key, prior, f"row {number}")
             if (
-                not isinstance(prior, Mapping)
-                or not isinstance(item.contract, Contract)
-                or prior.get("kind") != item.contract.kind
-                or type(prior.get("schema_version")) is not int
-                or not 1 <= prior["schema_version"] <= item.contract.version
-                or prior.get("entity_id") is None
-                or prior.get("version_id") is None
+                not isinstance(item.contract, Contract)
+                or prior["kind"] != item.contract.kind
+                or prior["schema_version"] > item.contract.version
             ):
                 raise ContractError(f"row {number} requires a matching typed receipt")
             item = replace(

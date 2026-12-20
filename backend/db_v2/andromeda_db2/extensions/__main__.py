@@ -65,6 +65,14 @@ def main(argv=None):
         "--layout", type=Path, help="JSON file describing each source table"
     )
     plan.add_argument(
+        "--partial",
+        action="store_true",
+        help="Use only the named inputs from the layout",
+    )
+    plan.add_argument(
+        "--known", type=Path, help="JSON object of typed receipts for existing links"
+    )
+    plan.add_argument(
         "--preview",
         action="store_true",
         help="Report missing observations and decisions without supplying IDs",
@@ -142,6 +150,11 @@ def main(argv=None):
             columns = None
             if args.columns:
                 columns = parse_json(args.columns.read_text(encoding="utf-8-sig"))
+            known = None
+            if args.known:
+                known = parse_json(args.known.read_text(encoding="utf-8-sig"))
+                if not isinstance(known, dict):
+                    raise ContractError("expected an object of known receipts")
             result = Bundle.load(*args.paths).plan(
                 args.records,
                 *args.include,
@@ -149,6 +162,8 @@ def main(argv=None):
                 columns=columns,
                 layout=args.layout,
                 preview=args.preview,
+                partial=args.partial,
+                known=known,
             )
             print(json.dumps(result, indent=2))
         elif args.action == "evolve":

@@ -227,6 +227,15 @@ def _review_layout(layout, resolve):
     return mapping, sheets
 
 
+def select_tables(layout, paths, resolve):
+    """Explicit opt-in to a subset. Check the original layout before selecting names."""
+    mapping, _ = _review_layout(layout, resolve)
+    names = {Path(p).name for p in paths}
+    if not names <= mapping.keys():
+        raise ContractError("layout is missing a requested input")
+    return {name: mapping[name] for name in names}
+
+
 def evolve(path, layout, output, contracts, resolve):
     """Publish a draft containing all supplied versions and one additive successor."""
     path = Path(path)

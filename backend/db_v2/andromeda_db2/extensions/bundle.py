@@ -11,7 +11,7 @@ from uuid import UUID
 
 from .batch import Item, Ref, _ordered
 from .contract import Contract, ContractError, _unknown, install_order
-from .layout import Sources, evolve
+from .layout import Sources, evolve, select_tables
 from .tabular import COLUMNS
 
 _ENVELOPE = frozenset(COLUMNS) | {"fields"}
@@ -166,8 +166,21 @@ class Bundle:
         return self._resolve(data)
 
     def _scan(
-        self, paths, *, preview, delimiter=None, columns=None, layout=None, **bindings
+        self,
+        paths,
+        *,
+        preview,
+        delimiter=None,
+        columns=None,
+        layout=None,
+        partial=False,
+        known=None,
+        **bindings,
     ):
+        if type(partial) is not bool:
+            raise ContractError("partial must be a boolean")
+        if partial:
+            layout = select_tables(layout, paths, self._resolve)
         sources = Sources(paths, layout=layout, delimiter=delimiter, columns=columns)
         evidence = _Evidence(**bindings)
         errors, items, locations = [], [], []
@@ -197,7 +210,7 @@ class Bundle:
             errors.append("column mapping mentions a missing input column")
         if errors:
             raise ContractError("\n".join(errors))
-        ordered = _ordered(items, preview=preview, locations=locations)
+        ordered = _ordered(items, preview=preview, locations=locations, known=known)
         evidence.verify(ordered)
         return ordered
 
@@ -211,16 +224,22 @@ class Bundle:
         delimiter: str | None = None,
         columns=None,
         layout=None,
+        partial: bool = False,
+        known: Mapping | None = None,
     ) -> list[Item]:
         """Resolve input rows and bind all evidence before any writes.
 
         evidence maps the exact input keys to pairs (observation_id, decision_id).
         A layout pins each table to a kind and a version and namespaces its keys.
+        With partial=True only the named input tables are required. Supply previously
+        reviewed receipts in known to link existing subjects without writing them.
         """
         return self._scan(
             (path, *more),
             preview=False,
             layout=layout,
+            partial=partial,
+            known=known,
             evidence=evidence,
             observation_id=observation_id,
             decision_id=decision_id,

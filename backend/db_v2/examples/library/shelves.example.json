@@ -1,0 +1,16 @@
+{
+  "ext_shelf:001": {
+    "source_key": "ext_shelf:001",
+    "kind": "ext_shelf",
+    "schema_version": 1,
+    "entity_id": "00000000-0000-4000-8000-000000000001",
+    "version_id": "00000000-0000-4000-8000-000000000011"
+  },
+  "ext_shelf:002": {
+    "source_key": "ext_shelf:002",
+    "kind": "ext_shelf",
+    "schema_version": 1,
+    "entity_id": "00000000-0000-4000-8000-000000000002",
+    "version_id": "00000000-0000-4000-8000-000000000012"
+  }
+}
