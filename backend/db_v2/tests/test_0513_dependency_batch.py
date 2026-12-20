@@ -148,3 +148,46 @@ def test_invalid_edge_is_not_an_empty_set(db, kind, message, code):
             with pytest.raises(psycopg.Error, match=message) as err, c.transaction():
                 c.execute(query, (kind, uuid4())).fetchall()
             assert err.value.sqlstate == code
+
+
+def test_domain_point_read_checks_a_leaf_even_with_no_dependencies(db):
+    org = make_org(db, "leaf")
+    ref = uuid4()
+    lookup = "SELECT * FROM pub.entry_references('ext_leaf',%s)"
+    with db.admin() as c, c.transaction(force_rollback=True):
+        c.execute("""
+            SET LOCAL ROLE andromeda_db2_owner;
+            CREATE TABLE pub.leaf_fixture (LIKE pub.domain_revision);
+            CREATE OR REPLACE VIEW pub.domain_revision WITH (security_invoker=true)
+                AS SELECT * FROM pub.leaf_fixture;
+        """)
+
+        def rejected():
+            with (
+                pytest.raises(
+                    psycopg.errors.CheckViolation, match="invalid_domain_revision"
+                ),
+                c.transaction(),
+            ):
+                c.execute(lookup, (ref,)).fetchall()
+
+        rejected()
+        c.execute(
+            """INSERT INTO pub.leaf_fixture(
+                kind,channel,version_id,entity_id,root_org,owners,recorded_at,
+                valid_from_open,valid_to_open,observation_id,decision_id,fields,dependencies
+            ) VALUES ('ext_leaf','books',%s,gen_random_uuid(),%s,ARRAY[%s::uuid],now(),
+                      true,true,%s,%s,'{}','[]')""",
+            (
+                ref,
+                org["org_id"],
+                org["org_id"],
+                org["prov"]["observation_id"],
+                org["prov"]["decision_id"],
+            ),
+        )
+        rejected()
+        c.execute("""UPDATE pub.leaf_fixture SET fields='{"value":1}'""")
+        assert c.execute(lookup, (ref,)).fetchall() == []
+        c.execute("INSERT INTO pub.leaf_fixture SELECT * FROM pub.leaf_fixture")
+        rejected()

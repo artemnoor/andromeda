@@ -51,6 +51,16 @@ def bind_columns(header, sheet, fields, targets, bindings, *, additive):
         bindings = {}
     if not isinstance(bindings, Mapping):
         raise ContractError("bindings must map new headings to columns")
+
+    def define(label, name, rule, choice=None):
+        if additive and rule.setdefault("required", False) is not False:
+            raise ContractError(f"new field {name} must be optional")
+        if choice is not None and choice.source is not None:
+            _reference(sheet, targets, choice, rule)
+        rule.setdefault("description", label)
+        fields[name] = rule
+        columns[label] = "fields." + name
+
     for label, choice in bindings.items():
         if label not in header or label in columns:
             raise ContractError(f"expected a new, unmapped column {label!r}")
@@ -70,14 +80,7 @@ def bind_columns(header, sheet, fields, targets, bindings, *, additive):
         name = choice.name
         if not valid_field_name(name) or name in fields:
             raise ContractError(f"invalid or duplicate field name {name!r}")
-        rule = deepcopy(dict(choice.rule))
-        if additive and rule.setdefault("required", False) is not False:
-            raise ContractError(f"new field {name} must be optional")
-        if choice.source is not None:
-            _reference(sheet, targets, choice, rule)
-        rule.setdefault("description", label)
-        fields[name] = rule
-        columns[label] = "fields." + name
+        define(label, name, deepcopy(dict(choice.rule)), choice)
 
     reserved = set(header)
     generated = (f"column_{i}" for i in count(1))
@@ -87,7 +90,4 @@ def bind_columns(header, sheet, fields, targets, bindings, *, additive):
         name = label
         if not valid_field_name(name) or name in fields:
             name = next(k for k in generated if k not in fields and k not in reserved)
-        fields[name] = {"type": "text", "description": label}
-        if additive:
-            fields[name]["required"] = False
-        columns[label] = "fields." + name
+        define(label, name, {"type": "text"})

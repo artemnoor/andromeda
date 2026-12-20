@@ -307,3 +307,25 @@ def test_add_table_after_publication_keeps_original_bindings(db, tmp_path):
             "001": prior["ext_volume:002"]["entity_id"],
             "002": prior["ext_volume:001"]["entity_id"],
         }
+
+
+def test_key_plus_an_absent_optional_link_needs_explicit_field(tmp_path):
+    source = tmp_path / "sessions.csv"
+    source.write_text("Код,Книга\n001,\n", encoding="utf-8")
+    bundle = Bundle.load(SCHEMA)
+
+    def plan(key_field):
+        dest = tmp_path / ("keyed" if key_field else "empty")
+        bundle.add_table(
+            source,
+            **{**OPTIONS, "key_field": key_field},
+            output=dest,
+            bindings={"Книга": Column.link("volume", "volumes.tsv", required=False)},
+        )
+        return Bundle.load(dest / "contracts").plan(
+            source, layout=dest / "layout.json", partial=True, preview=True
+        )
+
+    with pytest.raises(ContractError, match="sessions.csv row 1.*--key-field"):
+        plan(None)
+    assert plan("code")["rows"] == 1

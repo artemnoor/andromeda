@@ -229,35 +229,51 @@ def _write_draft(output, schemas, mapping):
             out.write(data + "\n")
 
 
-def _draft_table(
-    path, kind, channel, key_column, separator, key_field, namespace, targets, bindings
-):
-    separator = default_separator(path) if separator is None else separator
-    if not isinstance(separator, str) or separator not in SEPARATORS:
-        raise ContractError("expected comma, semicolon or tab")
-    header = _header(path, SEPARATORS[separator])
-    if not isinstance(key_column, str) or key_column not in header:
-        raise ContractError("key column not found")
-    fields = {}
-    sheet = {
-        "kind": kind,
-        "version": 1,
-        "columns": {key_column: "key"},
-        "separator": separator,
-    }
-    if key_field is not None:
-        if not valid_field_name(key_field):
-            raise ContractError("key_field requires a valid field name")
-        fields[key_field] = {"type": "text", "description": key_column}
-        sheet["key_field"] = key_field
-    if namespace is not None:
-        sheet["namespace"] = _namespace(namespace)
-    bind_columns(header, sheet, fields, targets, bindings, additive=False)
-    contract = Contract(
-        {"kind": kind, "version": 1, "channel": channel, "fields": fields}
-    )
-    Sheet.from_spec(path, sheet, lambda _: contract)
-    return contract, sheet
+@dataclass(frozen=True, kw_only=True)
+class NewTable:
+    """One header, its source identity and explicit mapping choices."""
+
+    kind: str
+    channel: str
+    key_column: str
+    key_field: str | None = None
+    separator: str | None = None
+    namespace: str | None = None
+    bindings: Mapping | None = None
+
+    def draft(self, path, targets):
+        separator = (
+            default_separator(path) if self.separator is None else self.separator
+        )
+        if not isinstance(separator, str) or separator not in SEPARATORS:
+            raise ContractError("expected comma, semicolon or tab")
+        header = _header(path, SEPARATORS[separator])
+        if not isinstance(self.key_column, str) or self.key_column not in header:
+            raise ContractError("key column not found")
+        fields = {}
+        sheet = {
+            "kind": self.kind,
+            "version": 1,
+            "columns": {self.key_column: "key"},
+            "separator": separator,
+        }
+        if self.key_field is not None:
+            if not valid_field_name(self.key_field):
+                raise ContractError("key_field requires a valid field name")
+            fields[self.key_field] = {"type": "text", "description": self.key_column}
+            sheet["key_field"] = self.key_field
+        if self.namespace is not None:
+            sheet["namespace"] = _namespace(self.namespace)
+        bind_columns(header, sheet, fields, targets, self.bindings, additive=False)
+        if not fields:
+            raise ContractError(
+                "add a field or preserve the source key with --key-field"
+            )
+        contract = Contract(
+            {"kind": self.kind, "version": 1, "channel": self.channel, "fields": fields}
+        )
+        Sheet.from_spec(path, sheet, lambda _: contract)
+        return contract, sheet
 
 
 def scaffold(
@@ -274,9 +290,16 @@ def scaffold(
 ):
     """Draft an editable schema using the header alone. Never infer types from data."""
     path = Path(path)
-    contract, sheet = _draft_table(
-        path, kind, channel, key_column, separator, key_field, namespace, {}, bindings
+    table = NewTable(
+        kind=kind,
+        channel=channel,
+        key_column=key_column,
+        key_field=key_field,
+        separator=separator,
+        namespace=namespace,
+        bindings=bindings,
     )
+    contract, sheet = table.draft(path, {})
     _write_draft(output, {contract.kind: contract.spec()}, {path.name: sheet})
 
 
@@ -309,39 +332,15 @@ def _write_package(output, contracts, new_contract, mapping):
     return new_contract
 
 
-def add_table(
-    path,
-    layout,
-    output,
-    contracts,
-    resolve,
-    *,
-    kind,
-    channel,
-    key_column,
-    separator,
-    key_field,
-    namespace,
-    bindings,
-):
+def add_table(path, layout, output, contracts, resolve, table):
     """Append a source to a copy of the complete reviewed layout."""
     path = Path(path)
     mapping, sheets = _review_layout(layout, resolve)
     if path.name in sheets:
         raise ContractError("source filename is already in the layout")
-    if any(c.kind == kind for c in contracts):
+    if any(c.kind == table.kind for c in contracts):
         raise ContractError("kind already exists, use evolve for new columns")
-    contract, mapping[path.name] = _draft_table(
-        path,
-        kind,
-        channel,
-        key_column,
-        separator,
-        key_field,
-        namespace,
-        sheets,
-        bindings,
-    )
+    contract, mapping[path.name] = table.draft(path, sheets)
     return _write_package(output, contracts, contract, mapping)
 
 

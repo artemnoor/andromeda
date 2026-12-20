@@ -132,6 +132,11 @@ def records(stream, contracts, resolve, delimiter, columns, unused, *, sheet=Non
                         fields[key] = _cell(value, name, rules[key]["type"])
                 if sheet is not None and sheet.key_field is not None:
                     fields[sheet.key_field] = raw["key"]
+                if sheet is not None and not fields:
+                    raise ContractError(
+                        "record requires a nonempty field object. Supply a field or "
+                        "keep the source key as a text field with --key-field when drafting."
+                    )
                 data["fields"] = fields
                 yield data
             except ContractError as exc:

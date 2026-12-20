@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 from .bundle import Bundle
@@ -129,7 +130,7 @@ def _bindings(args):
         if header in values:
             raise ContractError(f"duplicate mapping of {header!r}")
         if header in optional and isinstance(value, Column):
-            value = Column(value.name, {**value.rule, "required": False}, value.source)
+            value = replace(value, rule={**value.rule, "required": False})
             optional.remove(header)
         values[header] = value
 

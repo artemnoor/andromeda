@@ -158,8 +158,11 @@ including any of the built-in kinds listed by `andromeda-types targets`.
 for an explicitly named field or link that can be absent. Use
 `--metadata HEADER valid_from` and `--metadata HEADER valid_to` to map dates
 that govern the whole row. These options also work when drafting the first
-sheet with `scaffold`, except for links to other input files. Omitted
-headings become text fields. Check the draft before installing it.
+sheet with `scaffold`, except for links to other input files. Unspecified
+headings become text fields. Each row needs a nonempty field object. When
+a key and an optional link are the only two columns, use `--key-field code`
+to preserve the original code on rows with an empty link. The lookup key
+alone does not become an asserted field. Check the draft before installing it.
 
 The same operation in Python permits a full field definition, including
 an exact decimal bound, an enumeration or an ordering constraint.

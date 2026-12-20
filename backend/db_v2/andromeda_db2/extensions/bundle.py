@@ -15,7 +15,7 @@ from .batch import Item, Ref, _ordered
 from .codec import render_json
 from .columns import Column
 from .contract import Contract, ContractError, _unknown, install_order
-from .layout import Sources, add_table, evolve, scoped_layout, select_tables
+from .layout import NewTable, Sources, add_table, evolve, scoped_layout, select_tables
 from .tabular import COLUMNS
 
 
@@ -124,20 +124,16 @@ class Bundle:
         bindings: Mapping[str, Column | str] | None = None,
     ) -> Contract:
         """Draft a linked type alongside every prior contract, preserving all inputs."""
-        return add_table(
-            path,
-            layout,
-            output,
-            self.contracts,
-            self._resolve,
+        table = NewTable(
             kind=kind,
             channel=channel,
             key_column=key_column,
-            separator=separator,
             key_field=key_field,
+            separator=separator,
             namespace=namespace,
             bindings=bindings,
         )
+        return add_table(path, layout, output, self.contracts, self._resolve, table)
 
     def evolve(
         self,
