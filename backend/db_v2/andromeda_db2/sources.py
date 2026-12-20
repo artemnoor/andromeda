@@ -286,18 +286,17 @@ def claim_files(
     stored = {key: file.store(importer, token, org) for key, file in ordered.items()}
     artifacts = sorted({f.artifact_id for f in stored.values()})
     with claim_run(importer, token, org, run_key, revision, digest, artifacts) as run:
-        evidence = {}
-        if run.result is None:
-            observations = _observe_files(run.writer(importer, token, "ingest"), stored)
-            evidence = {
-                key: FileEvidence(
-                    item.source_id,
-                    item.artifact_id,
-                    observations[key],
-                    key,
-                    digest,
-                    run.run_id,
-                )
-                for key, item in stored.items()
-            }
-        yield run, evidence
+        yield run, _delivery_evidence(run, importer, token, stored, digest)
+
+
+def _delivery_evidence(run, importer, token, stored, digest):
+    """Observe exactly the files staged by either delivery coordinator."""
+    if run.result is not None:
+        return {}
+    observations = _observe_files(run.writer(importer, token, "ingest"), stored)
+    return {
+        key: FileEvidence(
+            item.source_id, item.artifact_id, observations[key], key, digest, run.run_id
+        )
+        for key, item in stored.items()
+    }

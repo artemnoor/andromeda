@@ -9,7 +9,9 @@ from .codec import render_json
 from .columns import Column
 from .compare import compare_releases, compare_schemas, read_release_json
 from .contract import Contract, ContractError, builtin_kinds, install_order
+from .delivery import Delivery
 from .draft import scaffold_bundle
+from .journal import Journal, Record
 from .layout import scaffold
 from .period import BusinessPeriod
 from .project import init_project, preview_project
@@ -23,7 +25,10 @@ __all__ = [
     "Column",
     "Contract",
     "ContractError",
+    "Delivery",
     "Item",
+    "Journal",
+    "Record",
     "Ref",
     "Role",
     "Writer",

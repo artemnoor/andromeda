@@ -2,11 +2,11 @@
 
 from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from uuid import UUID
 
-from .batch import Item, _bind_previous, previous_for
+from .batch import Item, Ref, _bind_known, _bind_previous, previous_for
 from .bindings import _compact
 from .bundle import Bundle
 from .codec import ContractError
@@ -20,10 +20,36 @@ def _uuid(value, field):
         raise ContractError(f"invalid {field} in release") from exc
 
 
-def _item(key, receipt, entry, bundle, org, channel):
+def _partners(partner_ids, org):
+    if not isinstance(partner_ids, (list, tuple, set, frozenset)):
+        raise ContractError("partner_ids must list the approved partner organizations")
+    approved = frozenset(_uuid(v, "partner") for v in partner_ids)
+    if len(approved) != len(partner_ids) or org in approved:
+        raise ContractError(
+            "partner_ids must be distinct and exclude the root organization"
+        )
+    return approved
+
+
+def _check_scope(owners, approved):
+    if not owners <= approved:
+        if not approved:
+            raise ContractError(
+                "channel editing requires a single owner unless partner_ids are approved"
+            )
+        raise ContractError("partner outside the approved organization scope")
+
+
+def _item(key, receipt, entry, bundle, org, channel, approved):
     data = entry["canonical"]
-    if data.get("owners") != [org]:
-        raise ContractError("channel editing requires a single owner")
+    owners = data.get("owners")
+    if not isinstance(owners, list):
+        raise ContractError("expected the published owner list")
+    ids = {_uuid(v, "owner") for v in owners}
+    if org not in ids or len(ids) != len(owners):
+        raise ContractError("invalid published owners")
+    partners = ids - {org}
+    _check_scope(partners, approved)
     kind = receipt["kind"]
     version = receipt["schema_version"]
     if (
@@ -62,18 +88,22 @@ def _item(key, receipt, entry, bundle, org, channel):
         valid_from_open=data["valid_from_open"],
         valid_to_open=data["valid_to_open"],
         entity_id=receipt["entity_id"],
+        partners=tuple(sorted(partners)),
     )
 
 
-def restore_state(bundle, release, bindings, *, organization_id, channel):
+def restore_state(
+    bundle, release, bindings, *, organization_id, channel, partner_ids=()
+):
     """Use read_release(exact=True) and the original, private binding map.
 
-    A complete single-owner typed channel is required. Never infer absence or
+    A complete typed channel for one root organization is required. Never infer absence or
     source keys from a partial response. This checks correspondence, not trust
     in the caller's JSON. Use edit_channel for an authoritative read.
     """
     prior = _compact(bindings)
     org = _uuid(organization_id, "organization")
+    approved = _partners(partner_ids, org)
     if (
         not isinstance(release, Mapping)
         or release.get("coverage_kind") != "full"
@@ -98,7 +128,7 @@ def restore_state(bundle, release, bindings, *, organization_id, channel):
                 "incomplete or stale bindings: reload the exact map for this release"
             )
         rows = tuple(
-            _item(k, b, by_version[b["version_id"]], bundle, org, channel)
+            _item(k, b, by_version[b["version_id"]], bundle, org, channel, approved)
             for k, b in prior.items()
         )
         validate_rules(rows, (), contracts=bundle.contracts)
@@ -117,6 +147,7 @@ class _Policy:
     channel: str
     rules: Sequence[Mapping]
     extra_check: Callable | None
+    partner_ids: frozenset[str]
 
     def validate(self, rows):
         validate_rules(
@@ -127,14 +158,50 @@ class _Policy:
         )
 
 
-def _overlay(policy, base, changes, bindings, additions):
+def _linked_partners(item, state, known):
+    # Local Ref targets have already been visited in dependency order.
+    # An external UUID can have further historical owners only SQL knows.
+    for name, spec in item.contract.spec()["fields"].items():
+        if spec["type"] not in ("reference", "references") or name not in item.fields:
+            continue
+        value = item.fields[name]
+        for target in value if spec["type"] == "references" else [value]:
+            key = (
+                target.key
+                if isinstance(target, Ref)
+                else known.get(str(target).lower())
+            )
+            if key in state:
+                yield from state[key].partners
+
+
+def _overlay(policy, base, changes, bindings, additions, *, preview=False):
     bundle, channel = policy.bundle, policy.channel
     selected = previous_for(changes, bindings, additions=additions)
-    bound = _bind_previous(changes, selected)
+    retained = {k: v for k, v in bindings.items() if k not in selected}
+    if retained:
+        changes = [
+            _bind_known(row, retained) if isinstance(row.fields, Mapping) else row
+            for row in changes
+        ]
+    bound = _bind_previous(changes, selected, preview=preview)
+    known = {row.entity_id: row.key for row in base}
+    declared_partners = {}
     state = {row.key: row for row in base}
     for item in bound:
-        if item.partners:
-            raise ContractError("channel editing requires a single owner")
+        prior = state.get(item.key)
+        previous = set(prior.partners) if prior else set()
+        # The default empty tuple means inherit. A nonempty assignment is
+        # explicit and must retain every previous owner, including linked ones.
+        partners = (
+            {_uuid(v, "partner") for v in item.partners} if item.partners else previous
+        )
+        _check_scope(partners, policy.partner_ids)
+        if not previous <= partners:
+            raise ContractError("cannot remove a published partner")
+        declared_partners[item.key] = tuple(sorted(partners))
+        effective = partners.union(_linked_partners(item, state, known))
+        item = replace(item, partners=tuple(sorted(effective)))
         c = item.contract
         declared = bundle.lookup(c.kind, c.version)
         if (
@@ -145,7 +212,8 @@ def _overlay(policy, base, changes, bindings, additions):
             raise ContractError(f"{c.kind}: use the reviewed bundle and channel")
         state[item.key] = item
     policy.validate(state.values())
-    return selected, tuple(state.values())
+    prepared = [replace(row, partners=declared_partners[row.key]) for row in changes]
+    return selected, tuple(state.values()), prepared
 
 
 def preview_patch(
@@ -159,17 +227,25 @@ def preview_patch(
     additions=(),
     rules=(),
     extra_check=None,
+    partner_ids=(),
 ):
     """Validate an overlay including retained rows. No database or file writes."""
     prior = _compact(bindings)
+    approved = _partners(partner_ids, _uuid(organization_id, "organization"))
     base = restore_state(
-        bundle, release, prior, organization_id=organization_id, channel=channel
+        bundle,
+        release,
+        prior,
+        organization_id=organization_id,
+        channel=channel,
+        partner_ids=approved,
     )
-    _, rows = _overlay(
-        _Policy(bundle, channel, rules, extra_check),
+    _, rows, _ = _overlay(
+        _Policy(bundle, channel, rules, extra_check, approved),
         base,
         list(changes),
         prior,
         additions,
+        preview=True,
     )
     return rows

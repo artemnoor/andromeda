@@ -21,7 +21,7 @@ import os
 from pathlib import Path
 
 try:
-    from andromeda_db2.extensions.project import preview_project
+    from andromeda_db2.extensions import Delivery, preview_project
 except ModuleNotFoundError as exc:
     if exc.name != "andromeda_db2":
         raise
@@ -35,6 +35,11 @@ ROOT = Path(__file__).resolve().parent
 
 def extra_check(items):
     """Add domain checks here. Raise ContractError if any check fails."""
+
+
+def open_delivery(journal, **options):
+    """Reuse this same check during managed publication with application roles."""
+    return Delivery.from_project(ROOT, journal, extra_check=extra_check, **options)
 
 
 def check(folder=None):
@@ -139,8 +144,9 @@ $env:DB2_INPUT_DIR = 'D:/deliveries/first'
 
 Этот проект проверяет полную поставку без сервера БД. Проверка не создаёт
 основания для записи. При реальном импорте проверьте те же правила и
-передайте extra_check в edit_channel для повторной проверки полного
-состояния до записи и перед активацией. См. CHANNEL.ru.md в SDK.
+используйте open_delivery из validate.py. Она подключит extra_check
+и настройки проекта к журналу поставок. См. DELIVERY.ru.md в SDK.
+Храните журнал и архив входов в отдельном закрытом каталоге вне Git.
 """
 
 
@@ -223,7 +229,7 @@ def init_project(definition, output, *, input_dir=None, rules=None, copy_inputs=
         report = preview_project(draft, temp)
         shutil.copyfile(spec, draft / spec.name)
         for file, text in {
-            ".gitignore": "/inputs/\n/.venv/\n__pycache__/\n",
+            ".gitignore": "/inputs/\n/.venv/\n__pycache__/\n*.sqlite*\n*.zip\n",
             "README.md": _GUIDE,
             "validate.py": _VALIDATOR,
             "setup_env.py": _SETUP,

@@ -14,6 +14,7 @@ from .columns import Column
 from .compare import compare_releases, compare_schemas, read_release_json
 from .contract import Contract, ContractError, builtin_kinds, parse_json
 from .draft import scaffold_bundle
+from .journal import Journal
 from .layout import SEPARATORS, default_separator, scaffold
 from .project import init_project
 from .tabular import template
@@ -217,6 +218,19 @@ def _draft(args):
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__)
     commands = cli.add_subparsers(dest="action", required=True)
+    status = commands.add_parser(
+        "journal-status",
+        help="Show the local pending phase without keys or source data",
+    )
+    status.add_argument("journal", type=Path)
+    status.add_argument("--namespace", required=True)
+    status.add_argument("--organization", required=True)
+    status.add_argument("--channel", required=True)
+    backup = commands.add_parser(
+        "journal-backup", help="Back up the entire journal, including every namespace"
+    )
+    backup.add_argument("journal", type=Path)
+    backup.add_argument("-o", "--output", type=Path, required=True)
     project = commands.add_parser(
         "new-project", help="Generate a domain package, validation command and tests"
     )
@@ -349,7 +363,21 @@ def main(argv=None):
     records.add_argument("records", type=Path)
     args = cli.parse_args(argv)
     try:
-        if args.action == "new-project":
+        if args.action == "journal-status":
+            journal = Journal(args.journal, namespace=args.namespace, create=False)
+            pending = journal.pending(args.organization, args.channel)
+            print(
+                render_json(
+                    {
+                        "pending": pending is not None,
+                        "phase": pending.phase if pending else None,
+                    }
+                )
+            )
+        elif args.action == "journal-backup":
+            Journal(args.journal, namespace="backup", create=False).backup(args.output)
+            print(render_json({"backup": True}))
+        elif args.action == "new-project":
             report = init_project(
                 args.definition,
                 args.output,

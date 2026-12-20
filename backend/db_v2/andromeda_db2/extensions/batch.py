@@ -264,7 +264,7 @@ def _edition_key(edition, key):
     return "revision-v1:" + hashlib.sha256(label.encode("utf-8")).hexdigest()
 
 
-def _bind_previous(items, previous):
+def _bind_previous(items, previous, *, preview=False):
     if not isinstance(previous, Mapping):
         raise ContractError("previous must map every input key to a receipt or None")
     bound = []
@@ -293,7 +293,7 @@ def _bind_previous(items, previous):
         bound.append(item)
     if {item.key for item in bound} != set(previous):
         raise ContractError("previous contains keys absent from the input")
-    return prepare(bound)
+    return _ordered(bound, preview=preview)
 
 
 @dataclass(frozen=True, repr=False)

@@ -1,5 +1,8 @@
 # Adding a type to Andromeda DB 2.0
 
+For file-level evidence use [managed delivery](DELIVERY.ru.md) with
+[versioned bindings](JOURNAL.ru.md) and [shared ownership](JOINT.ru.md).
+
 For a standalone package see [project setup](PROJECT.ru.md), [declarative rules](RULES.ru.md),
 [version comparisons](COMPARE.ru.md) and [guarded partial updates](CHANNEL.ru.md).
 

@@ -18,7 +18,7 @@ from .batch import Writer
 from .bindings import _compact
 from .client import describe
 from .codec import ContractError
-from .state import _overlay, _Policy, restore_state
+from .state import _overlay, _partners, _Policy, restore_state
 
 
 @dataclass(frozen=True, repr=False)
@@ -122,6 +122,7 @@ class _Change:
             bindings,
             organization_id=self.org,
             channel=self.policy.channel,
+            partner_ids=self.policy.partner_ids,
         )
         # Match local declarations against the immutable installed revisions.
         checked = set()
@@ -139,6 +140,22 @@ class _Change:
                 if actual != c.spec():
                     raise ContractError(f"{c.kind}: reload the installed declaration")
                 checked.add((c.kind, c.version))
+        return rows
+
+    def preview(self, items, *, additions=()):
+        """Validate a complete prospective state before binding import evidence."""
+        return deepcopy(self._preview(items, additions=additions))
+
+    def _preview(self, items, *, additions):
+        self._active()
+        _, rows, _ = _overlay(
+            self.policy,
+            self._base,
+            deepcopy(list(items)),
+            self._prior,
+            additions,
+            preview=True,
+        )
         return rows
 
     def write(self, writer, items, *, edition, additions=()):
@@ -160,7 +177,7 @@ class _Change:
         ):
             raise ContractError("writer must use the locked editor and organization")
         changes = deepcopy(list(items))
-        selected, _ = _overlay(
+        selected, _, changes = _overlay(
             self.policy,
             self._base,
             changes,
@@ -216,21 +233,38 @@ class _Change:
             raise ContractError(
                 "publication validation failed: inspect the full scope and versions"
             )
-        rid = result["release_id"]
+        result["activation"] = self._activate(result["release_id"], bindings)
+        return result
+
+    def _activate(self, rid, bindings, *, idempotency_key=None):
+        self._active()
         candidate = pub.read_release(
             self.reader.connection, self.reader.token, rid, exact=True
         )
         rows = self._restore(candidate, bindings)
+        previous = {row.key: row for row in self._base}
+        current = {row.key: row for row in rows}
+        for key, row in previous.items():
+            successor = current.get(key)
+            if (
+                successor is None
+                or successor.entity_id != row.entity_id
+                or successor.contract.kind != row.contract.kind
+            ):
+                raise ContractError("candidate changed a prior identity")
+            if not set(row.partners) <= set(successor.partners):
+                raise ContractError("cannot remove a published partner")
         self.policy.validate(rows)
         self._active()
-        result["activation"] = pub.activate_release(
+        activation = pub.activate_release(
             self.editor.connection,
             self.editor.token,
             rid,
             "Reviewed typed channel edit",
+            idempotency_key=idempotency_key,
         )
         self._closed = True
-        return result
+        return activation
 
 
 @contextmanager
@@ -245,8 +279,9 @@ def edit_channel(
     bindings,
     rules,
     extra_check=None,
+    partner_ids=(),
 ):
-    """Guard one full, single-owner typed channel. Pass None for its first release.
+    """Guard one root organization and its approved partners in a full typed channel. Pass None for its first release.
 
     Use dedicated sessions against the same database. All participants must
     cooperate. This serializes publication, not arbitrary out-of-band writes.
@@ -268,7 +303,13 @@ def edit_channel(
         raise ContractError("use separate reader and editor sessions")
     with _exclusive(editor, org, channel):
         change = _Change(
-            _Policy(bundle, channel, deepcopy(rules), extra_check),
+            _Policy(
+                bundle,
+                channel,
+                deepcopy(rules),
+                extra_check,
+                _partners(partner_ids, org),
+            ),
             org,
             editor,
             reader,
