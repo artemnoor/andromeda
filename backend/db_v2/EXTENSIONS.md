@@ -1,5 +1,8 @@
 # Adding a type to Andromeda DB 2.0
 
+For a standalone package see [project setup](PROJECT.ru.md), [declarative rules](RULES.ru.md),
+[version comparisons](COMPARE.ru.md) and [guarded partial updates](CHANNEL.ru.md).
+
 A new kind such as `ext_instrument` belongs to a publication channel such as
 `equipment`. Its complete declaration lives in a TOML or JSON file. The same
 file drives input checks, PostgreSQL DDL, provenance, dependency traversal,

@@ -11,9 +11,11 @@ from pathlib import Path
 from .bundle import Bundle
 from .codec import render_json
 from .columns import Column
+from .compare import compare_releases, compare_schemas, read_release_json
 from .contract import Contract, ContractError, builtin_kinds, parse_json
 from .draft import scaffold_bundle
 from .layout import SEPARATORS, default_separator, scaffold
+from .project import init_project
 from .tabular import template
 
 
@@ -215,6 +217,26 @@ def _draft(args):
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__)
     commands = cli.add_subparsers(dest="action", required=True)
+    project = commands.add_parser(
+        "new-project", help="Generate a domain package, validation command and tests"
+    )
+    project.add_argument("definition", type=Path)
+    project.add_argument("-o", "--output", type=Path, required=True)
+    project.add_argument("--rules", type=Path)
+    project.add_argument("--input-dir", type=Path)
+    project.add_argument(
+        "--copy-inputs",
+        action="store_true",
+        help="Include private source files in the local workspace",
+    )
+    for mode, desc in (
+        ("diff-schema", "Explain a proposed change to the set of contracts"),
+        ("diff-release", "Compare two exact publication payloads"),
+    ):
+        diff = commands.add_parser(mode, help=desc)
+        diff.add_argument("before", type=Path)
+        diff.add_argument("after", type=Path)
+        diff.add_argument("-o", "--output", type=Path)
     commands.add_parser("targets", help="List built-in kinds for reference fields")
     plan = commands.add_parser(
         "plan", help="Check JSONL and delimited tables, including references and dates"
@@ -327,7 +349,27 @@ def main(argv=None):
     records.add_argument("records", type=Path)
     args = cli.parse_args(argv)
     try:
-        if args.action == "targets":
+        if args.action == "new-project":
+            report = init_project(
+                args.definition,
+                args.output,
+                input_dir=args.input_dir,
+                rules=args.rules,
+                copy_inputs=args.copy_inputs,
+            )
+            print(render_json(report))
+        elif args.action in ("diff-schema", "diff-release"):
+            if args.action == "diff-schema":
+                report = compare_schemas(
+                    Bundle.load(args.before), Bundle.load(args.after)
+                )
+            else:
+                report = compare_releases(
+                    read_release_json(args.before), read_release_json(args.after)
+                )
+            _output(args.output, render_json(report) + "\n")
+            return int(bool(report["conflicts"]))
+        elif args.action == "targets":
             print("\n".join(builtin_kinds()))
         elif args.action == "plan":
             result = Bundle.load(*args.paths).plan(

@@ -233,7 +233,10 @@ and temporary directory. Never use shared application roles as test logins.
 
 ### Draft a new domain from linked source tables
 
-The SDK revision `0.2.0.dev18` uses the same `0017_temporal_basis` database.
+SDK `0.2.0.dev19` uses the same `0017_temporal_basis` database.
+Start a [standalone project](PROJECT.ru.md), define [cross-row rules](RULES.ru.md),
+[preview schema and release changes](COMPARE.ru.md) and
+[edit an active channel](CHANNEL.ru.md).
 The [Russian quickstart](QUICKSTART.ru.md) and [input definition](examples/herbarium/tables.toml)
 show how to prepare multiple linked types in one offline operation.
 Run `andromeda-types bundle examples/herbarium/tables.toml --strict -o herbarium`
