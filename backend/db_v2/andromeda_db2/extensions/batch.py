@@ -45,32 +45,45 @@ class Item:
     supersedes_version_id: str | UUID | None = None
 
 
-def _resolve(item, index, ids):
-    result, parents = {}, set()
+def _map_references(item, lookup, *, keep_local=False):
+    """Apply the same field cardinality and target rules to both kinds of link."""
     rules = item.contract.spec()["fields"]
 
-    def convert(key, value, many):
+    def convert(name, value, typ):
         if not isinstance(value, Ref):
             return value
-        rule = rules.get(key, {})
-        typ = "references" if many else "reference"
-        if (
-            rule.get("type") != typ
-            or not isinstance(value.key, str)
-            or value.key not in index
-        ):
-            raise ContractError(f"record.{key} has an unresolved local reference")
-        if rule["target"] != index[value.key].contract.kind:
-            raise ContractError(f"record.{key} requires a {rule['target']} reference")
-        parents.add(value.key)
-        return ids[value.key]
+        rule = rules.get(name, {})
+        if rule.get("type") == typ and isinstance(value.key, str):
+            target = lookup(value.key)
+            if target is not None:
+                kind, entity_id = target
+                if kind != rule["target"]:
+                    raise ContractError(
+                        f"record.{name} requires a {rule['target']} reference"
+                    )
+                return entity_id
+            if keep_local:
+                return value
+        raise ContractError(f"record.{name} has an unresolved local reference")
 
-    for name, value in item.fields.items():
-        if isinstance(value, (tuple, list)):
-            result[name] = [convert(name, x, True) for x in value]
-        else:
-            result[name] = convert(name, value, False)
-    return item.contract.validate(result), parents
+    return {
+        name: [convert(name, v, "references") for v in raw]
+        if isinstance(raw, (tuple, list))
+        else convert(name, raw, "reference")
+        for name, raw in item.fields.items()
+    }
+
+
+def _resolve(item, index, ids):
+    parents = set()
+
+    def local(key):
+        if key not in index:
+            return None
+        parents.add(key)
+        return index[key].contract.kind, ids[key]
+
+    return item.contract.validate(_map_references(item, local)), parents
 
 
 def _check_envelope(item, *, preview):
@@ -152,28 +165,14 @@ def _bind_known(item, known):
     """Turn previously reviewed links into literal subject IDs. Leave new links local."""
     if item.key in known:
         raise ContractError("a known subject is also an input, choose one binding")
-    rules = item.contract.spec()["fields"]
 
-    def convert(name, value, typ):
-        if (
-            not isinstance(value, Ref)
-            or not isinstance(value.key, str)
-            or value.key not in known
-        ):
-            return value
-        prior = known[value.key]
-        rule = rules.get(name, {})
-        if rule.get("type") != typ or rule["target"] != prior["kind"]:
-            raise ContractError(f"record.{name} has a different reference type")
-        return prior["entity_id"]
+    def previous(key):
+        if key not in known:
+            return None
+        prior = known[key]
+        return prior["kind"], prior["entity_id"]
 
-    fields = {
-        name: [convert(name, v, "references") for v in raw]
-        if isinstance(raw, (tuple, list))
-        else convert(name, raw, "reference")
-        for name, raw in item.fields.items()
-    }
-    return replace(item, fields=fields)
+    return replace(item, fields=_map_references(item, previous, keep_local=True))
 
 
 def prepare(items: Iterable[Item], *, known: Mapping | None = None) -> list[Item]:

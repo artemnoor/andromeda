@@ -81,15 +81,17 @@ def test_old_and_new_draft_entries_keep_exact_replay_and_duplicate_checks(legacy
     _upgrade(legacy.migrator_dsn, legacy.database, "0013_registry")
     with legacy.connect("editor", autocommit=True) as e:
         new = entry(e, ("organization", org["org_version_id"]))
-    with legacy.admin() as c:
-        rows = c.execute(
-            """SELECT id, subject_ref, content_digest FROM pub.release_manifest_entry
+
+    def manifest_snapshot():
+        with legacy.admin() as c:
+            return c.execute(
+                """SELECT id, subject_ref, content_digest FROM pub.release_manifest_entry
                WHERE release_id=%s ORDER BY id""",
-            (rid,),
-        ).fetchall()
-        assert len(rows) == 2 and {i for i, subject, _ in rows if subject is None} == {
-            old
-        }
+                (rid,),
+            ).fetchall()
+
+    rows = manifest_snapshot()
+    assert len(rows) == 2 and {i for i, subject, _ in rows if subject is None} == {old}
     for _ in range(2):
         _upgrade(legacy.migrator_dsn, legacy.database, "head")
     with legacy.connect("editor", autocommit=True) as e:
@@ -114,15 +116,7 @@ def test_old_and_new_draft_entries_keep_exact_replay_and_duplicate_checks(legacy
             psycopg.errors.CheckViolation, match="manifest_duplicate_entity_version"
         ):
             entry(e, ("program", other))
-    with legacy.admin() as c:
-        assert (
-            c.execute(
-                """SELECT id, subject_ref, content_digest FROM pub.release_manifest_entry
-               WHERE release_id=%s ORDER BY id""",
-                (rid,),
-            ).fetchall()
-            == rows
-        )
+    assert manifest_snapshot() == rows
 
 
 def test_inline_scalars_match_the_published_truth_table_and_transaction_key(legacy):
