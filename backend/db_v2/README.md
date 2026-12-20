@@ -126,6 +126,26 @@ cd backend/db_v2
 python -m alembic -c alembic.ini upgrade head
 ```
 
+### Retrying an interrupted upgrade
+
+Use the standard `alembic upgrade` command above. Each attempt rechecks the
+isolated target, assumes the owner role for one transaction, and acquires a
+database-local transaction advisory lock before reading installed extensions
+or the Alembic revision. A second runner waits, then sees the committed head at
+READ COMMITTED. A failed upgrade rolls back all revisions in that invocation.
+Historical migration scripts and stored evidence remain unchanged.
+
+On PostgreSQL [transaction aborts](https://www.postgresql.org/docs/16/mvcc-serialization-failure-handling.html)
+`40P01` or `40001` the CLI retries the complete operation on a fresh connection,
+at most three attempts in total. The log records the SQLSTATE and attempt.
+If contention persists, stop concurrent schema work, inspect the cause, then
+run the same command again. Data errors, an unverified target, disconnects
+and an uncertain commit result require inspection. Read the actual revision
+before deciding how to proceed. Custom commands and programmatic calls
+without the CLI upgrade command do not automatically retry. Keep external
+effects outside the transaction and schedule time for PostgreSQL DDL locks.
+See the [concurrent upgrade tests](tests/test_0513_migration_retry.py).
+
 ## Tests
 
 The test suite creates a disposable PostgreSQL 16.12 cluster per session and checks

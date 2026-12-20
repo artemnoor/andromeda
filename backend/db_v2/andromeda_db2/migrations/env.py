@@ -1,4 +1,5 @@
 """Alembic environment for DB 2.0 isolated migration chain."""
+
 from __future__ import annotations
 
 import os
@@ -6,19 +7,18 @@ import sys
 from logging.config import fileConfig
 from pathlib import Path
 
-from alembic import context
+from alembic import command, context
 from sqlalchemy import create_engine
+from sqlalchemy.engine import Connection
+from sqlalchemy.pool import NullPool
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from andromeda_db2.config import (
-    ROLE_OWNER,
-    assert_safe_migration_target,
-    target_from_env,
-)
+from andromeda_db2.config import target_from_env
 from andromeda_db2.migrations.autogen import include_object, metadata_for
+from andromeda_db2.migrations.transaction import run_transaction
 
 config = context.config
 
@@ -35,31 +35,40 @@ def _url() -> str:
 
 
 def run_migrations_offline() -> None:
-    raise RuntimeError("DB 2.0 migrations refuse offline mode: target database must be verified")
+    raise RuntimeError(
+        "DB 2.0 migrations refuse offline mode: target database must be verified"
+    )
+
+
+def _migrate(connection: Connection) -> None:
+    context.configure(
+        connection=connection,
+        target_metadata=metadata_for(connection),
+        include_schemas=True,
+        compare_type=True,
+        include_object=include_object,
+        version_table_schema="db2_meta",
+        version_table="alembic_version_db2",
+        transaction_per_migration=False,
+    )
+    with context.begin_transaction():
+        context.run_migrations()
 
 
 def run_migrations_online() -> None:
-    engine = create_engine(_url(), pool_pre_ping=True, future=True)
-    with engine.connect() as connection:
-        assert_safe_migration_target(connection)
-        raw = connection.connection.driver_connection
-        raw.execute(f'SET ROLE "{ROLE_OWNER}"')
-        if raw.execute("SELECT current_user").fetchone()[0] != ROLE_OWNER:
-            raise RuntimeError("unsafe_migration_target: failed to assume owner role")
-        context.configure(
-            connection=connection,
-            target_metadata=metadata_for(connection),
-            include_schemas=True,
-            compare_type=True,
-            include_object=include_object,
-            version_table_schema="db2_meta",
-            version_table="alembic_version_db2",
-            transaction_per_migration=True,
-        )
-        with context.begin_transaction():
-            context.run_migrations()
-        connection.commit()
-    engine.dispose()
+    # Each attempt obtains a fresh session. The outer transaction owns all
+    # revisions, the advisory lock and the version table update.
+    engine = create_engine(_url(), isolation_level="READ COMMITTED", poolclass=NullPool)
+    try:
+        # CLI autogeneration and custom commands can have effects outside SQL.
+        # Only the standard upgrade command is automatically replayed.
+        cmd = getattr(config.cmd_opts, "cmd", None)
+        run_transaction(engine, _migrate, retry=bool(cmd and cmd[0] is command.upgrade))
+    finally:
+        engine.dispose()
 
 
-run_migrations_online()
+if context.is_offline_mode():
+    run_migrations_offline()
+else:
+    run_migrations_online()
