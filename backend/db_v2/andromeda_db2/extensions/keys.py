@@ -22,6 +22,17 @@ def key_columns(headings):
     return tuple(headings)
 
 
+def link_columns(headings):
+    """A link may reuse just one previously mapped heading."""
+    if (
+        isinstance(headings, (tuple, list))
+        and len(headings) == 1
+        and nonempty(headings[0])
+    ):
+        return tuple(headings)
+    return key_columns(headings)
+
+
 def source_key(namespace, kind, value, width=1):
     """Keep scalar bindings byte-for-byte, even for JSON-looking codes.
 
@@ -99,7 +110,7 @@ class KeyLayout:
                 )
         return cls(
             primary,
-            {f: key_columns(labels) for f, labels in groups.items()},
+            {f: link_columns(labels) for f, labels in groups.items()},
             dict(widths),
         )
 

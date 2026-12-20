@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .codec import ContractError, parse_json, render_json
-from .columns import bind_columns
+from .columns import Column, bind_columns
 from .contract import Contract, install_order, valid_field_name
 from .fields import nonempty
 from .keys import KeyLayout, key_columns, link_value, source_key
@@ -214,7 +214,10 @@ class Sheet:
                 name,
                 {
                     "$ref": source_key(
-                        namespace, rules[name]["target"], parts, len(parts)
+                        namespace,
+                        rules[name]["target"],
+                        parts[0] if len(parts) == 1 else parts,
+                        len(parts),
                     )
                 },
             )
@@ -391,7 +394,11 @@ def evolve(path, layout, output, contracts, resolve, *, bindings=None):
     if not target.headers <= set(header):
         raise ContractError("missing previous columns, review renames explicitly")
     if target.headers == set(header) and not (
-        isinstance(bindings, Mapping) and any(isinstance(k, tuple) for k in bindings)
+        isinstance(bindings, Mapping)
+        and any(
+            isinstance(choice, Column) and choice.source is not None
+            for choice in bindings.values()
+        )
     ):
         raise ContractError("no new columns")
     spec = parent.spec()

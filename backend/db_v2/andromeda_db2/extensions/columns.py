@@ -9,7 +9,7 @@ from itertools import count
 
 from .codec import ContractError
 from .contract import valid_field_name
-from .keys import key_columns
+from .keys import link_columns
 from .tabular import COLUMNS
 
 
@@ -31,7 +31,7 @@ class Column:
         )
 
 
-def _reference(sheet, targets, binding, rule, headings):
+def _reference(sheet, targets, binding, rule, headings, *, grouped):
     name, source = binding.name, binding.source
     if not isinstance(source, str) or source not in targets:
         raise ContractError(f"unknown source table {source!r} for {name}")
@@ -41,7 +41,7 @@ def _reference(sheet, targets, binding, rule, headings):
     if rule.setdefault("target", target.contract.kind) != target.contract.kind:
         raise ContractError(f"{name} target does not match {source!r}")
     width = len(target.keys.primary) or 1
-    if len(headings) > 1:
+    if grouped:
         if rule["type"] != "reference" or len(headings) != width:
             raise ContractError(
                 f"{name} requires a single reference to {width} key columns"
@@ -62,19 +62,20 @@ def bind_columns(header, sheet, fields, targets, bindings, *, additive):
     if not isinstance(bindings, Mapping):
         raise ContractError("bindings must map new headings to columns")
 
-    def define(headings, name, rule, choice=None):
+    def define(headings, name, rule, choice=None, *, grouped=False):
         if additive and rule.setdefault("required", False) is not False:
             raise ContractError(f"new field {name} must be optional")
         if choice is not None and choice.source is not None:
-            _reference(sheet, targets, choice, rule, headings)
+            _reference(sheet, targets, choice, rule, headings, grouped=grouped)
         rule.setdefault("description", ", ".join(headings))
-        if len(headings) == 1:
+        if not grouped:
             columns[headings[0]] = "fields." + name
         fields[name] = rule
 
     for label, choice in bindings.items():
-        if isinstance(label, tuple):
-            headings = key_columns(label)
+        grouped = isinstance(label, tuple)
+        if grouped:
+            headings = link_columns(label)
             if (
                 not set(headings) <= set(header)
                 or not isinstance(choice, Column)
@@ -84,7 +85,13 @@ def bind_columns(header, sheet, fields, targets, bindings, *, additive):
                     "a column group must link existing headings to a source table"
                 )
         else:
-            if label not in header or label in columns:
+            # A scalar foreign key can also be the primary key or a field
+            # that already exists in the previous schema. Preserve its mapping.
+            grouped = label in columns
+            if label not in header or (
+                grouped
+                and not (isinstance(choice, Column) and choice.source is not None)
+            ):
                 raise ContractError(f"expected a new, unmapped column {label!r}")
             headings = (label,)
         if isinstance(choice, str):
@@ -103,7 +110,7 @@ def bind_columns(header, sheet, fields, targets, bindings, *, additive):
         name = choice.name
         if not valid_field_name(name) or name in fields:
             raise ContractError(f"invalid or duplicate field name {name!r}")
-        define(headings, name, deepcopy(dict(choice.rule)), choice)
+        define(headings, name, deepcopy(dict(choice.rule)), choice, grouped=grouped)
 
     reserved = set(header)
     generated = (f"column_{i}" for i in count(1))

@@ -328,7 +328,7 @@ class Writer:
         return self._write(_bind_previous(items, previous), edition)
 
     def _write(self, ordered, edition):
-        org = self.organization_id
+        org = UUID(str(self.organization_id))
         for endpoint, operation in ((self.editor, "edit"), (self.importer, "ingest")):
             conn = endpoint.connection if isinstance(endpoint, RunWriter) else endpoint
             if (
@@ -337,7 +337,7 @@ class Writer:
             ):
                 raise ValueError("batch needs idle autocommit connections")
             if isinstance(endpoint, RunWriter) and (
-                str(endpoint.organization_id) != str(org)
+                UUID(str(endpoint.organization_id)) != org
                 or endpoint.operation != operation
             ):
                 raise ValueError("run writer must match the organization and operation")

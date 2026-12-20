@@ -90,7 +90,7 @@ def _draft_commands(commands):
             nargs="+",
             action="append",
             metavar="PART",
-            help="Link by several columns in order: NAME TABLE HEADER HEADER [HEADER ...]",
+            help="Link by existing columns in order: NAME TABLE HEADER [HEADER ...]",
         )
         for option, description in (
             ("--link", "Link a source key to an earlier table"),
@@ -162,9 +162,9 @@ def _bindings(args):
             bind(header, Column.link(name, table, many=flag == "link_list"))
     for flag in ("link_key", "optional_link_key"):
         for group in getattr(args, flag, None) or ():
-            if len(group) < 4:
+            if len(group) < 3:
                 raise ContractError(
-                    "a composite link requires NAME TABLE and two or more headers"
+                    "a key link requires NAME TABLE and at least one header"
                 )
             name, table, *headings = group
             options = {"required": False} if flag == "optional_link_key" else {}
