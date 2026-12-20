@@ -82,6 +82,18 @@ def test_locked_partial_update_and_recovery(db):
         ):
             with pytest.raises(ContractError, match="full release"):
                 restore_state(bundle, {**old_release, attribute: value}, prior, **scope)
+        shared = deepcopy(old_release)
+        shared["entries"][0]["canonical"]["owners"].append(str(uuid4()))
+        with pytest.raises(ContractError, match="single owner"):
+            restore_state(bundle, shared, prior, **scope)
+        with pytest.raises(ContractError, match="single owner"):
+            preview_patch(
+                bundle,
+                old_release,
+                prior,
+                [replace(first, partners=(uuid4(),))],
+                **scope,
+            )
         duplicate = deepcopy(old_release)
         duplicate["entries"][1] = duplicate["entries"][0]
         with pytest.raises(ContractError, match="incomplete"):

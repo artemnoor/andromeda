@@ -103,6 +103,12 @@ class Bundle:
         self._index = {(c.kind, c.version): c for c in self.contracts}
         self._latest = {c.kind: c.version for c in self.contracts}
 
+    def lookup(self, kind: str, version: int) -> Contract | None:
+        """Find the exact reviewed declaration, without falling back to latest."""
+        if not isinstance(kind, str) or type(version) is not int:
+            return None
+        return self._index.get((kind, version))
+
     @classmethod
     def load(cls, *paths: str | Path) -> Bundle:
         """Load individual files or the TOML and JSON files in a schema directory."""
@@ -215,9 +221,10 @@ class Bundle:
         if not isinstance(kind, str) or kind not in self._latest:
             raise ContractError("kind is missing from this bundle")
         version = data.get("version", self._latest[kind])
-        if type(version) is not int or (kind, version) not in self._index:
+        contract = self.lookup(kind, version)
+        if contract is None:
             raise ContractError(f"unknown version of {kind}")
-        return self._index[kind, version]
+        return contract
 
     def _table_contract(self, data):
         if "kind" not in data and len(self._latest) == 1:

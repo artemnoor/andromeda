@@ -1,12 +1,14 @@
 """Reconstruct a typed snapshot from verified publication data, without source files."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import date
 from uuid import UUID
 
 from .batch import Item, _bind_previous, previous_for
 from .bindings import _compact
+from .bundle import Bundle
 from .codec import ContractError
 from .rules import validate_rules
 
@@ -18,8 +20,10 @@ def _uuid(value, field):
         raise ContractError(f"invalid {field} in release") from exc
 
 
-def _item(key, receipt, entry, contracts, org, channel):
+def _item(key, receipt, entry, bundle, org, channel):
     data = entry["canonical"]
+    if data.get("owners") != [org]:
+        raise ContractError("channel editing requires a single owner")
     kind = receipt["kind"]
     version = receipt["schema_version"]
     if (
@@ -36,7 +40,7 @@ def _item(key, receipt, entry, contracts, org, channel):
         raise ContractError(
             f"{kind}: binding does not match published identity, owner or schema"
         )
-    contract = contracts.get((kind, version))
+    contract = bundle.lookup(kind, version)
     if contract is None or contract.channel != channel:
         raise ContractError(
             f"load the published declaration for {kind} v{version} in {channel}"
@@ -79,7 +83,6 @@ def restore_state(bundle, release, bindings, *, organization_id, channel):
         raise ContractError(
             "expected a full release of the requested organization and channel"
         )
-    contracts = {(c.kind, c.version): c for c in bundle.contracts}
     try:
         entries = release["entries"]
         if not isinstance(entries, list):
@@ -95,7 +98,7 @@ def restore_state(bundle, release, bindings, *, organization_id, channel):
                 "incomplete or stale bindings: reload the exact map for this release"
             )
         rows = tuple(
-            _item(k, b, by_version[b["version_id"]], contracts, org, channel)
+            _item(k, b, by_version[b["version_id"]], bundle, org, channel)
             for k, b in prior.items()
         )
         validate_rules(rows, (), contracts=bundle.contracts)
@@ -108,14 +111,32 @@ def restore_state(bundle, release, bindings, *, organization_id, channel):
         ) from exc
 
 
-def _overlay(bundle, base, changes, bindings, additions, rules, channel, extra_check):
+@dataclass(frozen=True)
+class _Policy:
+    bundle: Bundle
+    channel: str
+    rules: Sequence[Mapping]
+    extra_check: Callable | None
+
+    def validate(self, rows):
+        validate_rules(
+            rows,
+            self.rules,
+            contracts=self.bundle.contracts,
+            extra_check=self.extra_check,
+        )
+
+
+def _overlay(policy, base, changes, bindings, additions):
+    bundle, channel = policy.bundle, policy.channel
     selected = previous_for(changes, bindings, additions=additions)
     bound = _bind_previous(changes, selected)
     state = {row.key: row for row in base}
-    contracts = {(c.kind, c.version): c for c in bundle.contracts}
     for item in bound:
+        if item.partners:
+            raise ContractError("channel editing requires a single owner")
         c = item.contract
-        declared = contracts.get((c.kind, c.version))
+        declared = bundle.lookup(c.kind, c.version)
         if (
             c.channel != channel
             or declared is None
@@ -123,9 +144,7 @@ def _overlay(bundle, base, changes, bindings, additions, rules, channel, extra_c
         ):
             raise ContractError(f"{c.kind}: use the reviewed bundle and channel")
         state[item.key] = item
-    validate_rules(
-        state.values(), rules, contracts=bundle.contracts, extra_check=extra_check
-    )
+    policy.validate(state.values())
     return selected, tuple(state.values())
 
 
@@ -147,6 +166,10 @@ def preview_patch(
         bundle, release, prior, organization_id=organization_id, channel=channel
     )
     _, rows = _overlay(
-        bundle, base, list(changes), prior, additions, rules, channel, extra_check
+        _Policy(bundle, channel, rules, extra_check),
+        base,
+        list(changes),
+        prior,
+        additions,
     )
     return rows

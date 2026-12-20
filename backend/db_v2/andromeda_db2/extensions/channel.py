@@ -18,8 +18,7 @@ from .batch import Writer
 from .bindings import _compact
 from .client import describe
 from .codec import ContractError
-from .rules import validate_rules
-from .state import _overlay, restore_state
+from .state import _overlay, _Policy, restore_state
 
 
 @dataclass(frozen=True, repr=False)
@@ -85,17 +84,12 @@ def _idle(role):
 
 
 class _Change:
-    def __init__(
-        self, bundle, org, channel, editor, reader, prior, rules, expected, extra_check
-    ):
-        self.bundle = bundle
+    def __init__(self, policy, org, editor, reader, prior, expected):
+        self.policy = policy
         self.org = org
-        self.channel = channel
         self.editor = editor
         self.reader = reader
         self._prior = prior
-        self._rules = rules
-        self._extra_check = extra_check
         self._expected = expected
         self._closed = False
         self._written = None
@@ -109,7 +103,7 @@ class _Change:
             self.reader.connection,
             self.reader.token,
             self.org,
-            self.channel,
+            self.policy.channel,
             exact=True,
         )
         if current.get("status") == "no_active_release":
@@ -123,11 +117,11 @@ class _Change:
 
     def _restore(self, payload, bindings):
         rows = restore_state(
-            self.bundle,
+            self.policy.bundle,
             payload,
             bindings,
             organization_id=self.org,
-            channel=self.channel,
+            channel=self.policy.channel,
         )
         # Match local declarations against the immutable installed revisions.
         checked = set()
@@ -167,14 +161,11 @@ class _Change:
             raise ContractError("writer must use the locked editor and organization")
         changes = deepcopy(list(items))
         selected, _ = _overlay(
-            self.bundle,
+            self.policy,
             self._base,
             changes,
             self._prior,
             additions,
-            self._rules,
-            self.channel,
-            self._extra_check,
         )
         result = writer.revise(changes, previous=selected, edition=edition)
         self._written = {**self._prior, **_compact(result)}
@@ -213,7 +204,7 @@ class _Change:
             reviewer.connection,
             reviewer.token,
             self.org,
-            self.channel,
+            self.policy.channel,
             release_key,
             refs,
             valid_on=valid_on,
@@ -230,12 +221,7 @@ class _Change:
             self.reader.connection, self.reader.token, rid, exact=True
         )
         rows = self._restore(candidate, bindings)
-        validate_rules(
-            rows,
-            self._rules,
-            contracts=self.bundle.contracts,
-            extra_check=self._extra_check,
-        )
+        self.policy.validate(rows)
         self._active()
         result["activation"] = pub.activate_release(
             self.editor.connection,
@@ -282,15 +268,12 @@ def edit_channel(
         raise ContractError("use separate reader and editor sessions")
     with _exclusive(editor, org, channel):
         change = _Change(
-            bundle,
+            _Policy(bundle, channel, deepcopy(rules), extra_check),
             org,
-            channel,
             editor,
             reader,
             prior,
-            deepcopy(rules),
             expected,
-            extra_check,
         )
         try:
             payload = change._active()

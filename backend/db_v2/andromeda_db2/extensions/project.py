@@ -94,14 +94,19 @@ def main():
     if not ((sdk.is_file() and sdk.suffix == ".whl") or (sdk / "pyproject.toml").is_file()):
         cli.error("supply a local SDK wheel or Python package directory")
     root = Path(__file__).resolve().parent / ".venv"
+    marker = root / ".andromeda-setup-incomplete"
     try:
         root.mkdir()
     except FileExistsError:
-        cli.error(".venv already exists. Use its Python or choose a fresh project")
+        if root.resolve() != root or not marker.is_file() or marker.read_text(encoding="utf-8") != str(root):
+            cli.error(".venv already exists. Use its Python or choose a fresh project")
+    else:
+        marker.write_text(str(root), encoding="utf-8")
     venv.create(root, with_pip=True)
     python = root / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     subprocess.run([python, "-I", "-m", "pip", "install", str(sdk)], check=True)
     subprocess.run([python, "-I", "-m", "pip", "check"], check=True)
+    marker.unlink()
     print(python)
 
 

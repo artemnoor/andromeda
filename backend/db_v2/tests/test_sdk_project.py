@@ -2,9 +2,11 @@
 
 import json
 import os
+import runpy
 import shutil
 import subprocess
 import sys
+import venv
 from pathlib import Path
 
 import pytest
@@ -129,6 +131,29 @@ def test_rejects_bad_rules_before_creating_output(tmp_path):
     with pytest.raises(ContractError):
         project.init_project(DATA / "tables.toml", output, rules=rules)
     assert not output.exists()
+
+
+def test_setup_resumes_only_in_its_own_incomplete_environment(tmp_path, monkeypatch):
+    folder = tmp_path / "project"
+    project.init_project(DATA / "tables.toml", folder)
+    setup = runpy.run_path(str(folder / "setup_env.py"))["main"]
+    monkeypatch.setattr(sys, "argv", ["setup_env.py", str(PKG)])
+    calls = []
+
+    def install(command, *, check):
+        calls.append(command)
+        if len(calls) == 1:
+            raise subprocess.CalledProcessError(1, command)
+
+    monkeypatch.setattr(venv, "create", lambda *a, **kw: None)
+    monkeypatch.setattr(subprocess, "run", install)
+    with pytest.raises(subprocess.CalledProcessError):
+        setup()
+    setup()
+    assert len(calls) == 3
+    with pytest.raises(SystemExit):
+        setup()
+    assert len(calls) == 3
 
 
 def test_unknown_columns_rejected_before_publication(tmp_path):

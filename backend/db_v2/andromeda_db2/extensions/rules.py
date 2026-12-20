@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from copy import deepcopy
+from dataclasses import dataclass
 from decimal import Decimal
 from fractions import Fraction
 from itertools import chain, pairwise
@@ -18,12 +19,6 @@ from .codec import ContractError
 from .contract import Contract, _unknown, read_definition, valid_field_name
 from .fields import TYPES, nonempty
 
-_PARAMS = {
-    "unique": {"fields"},
-    "no_overlap": {"group", "start", "end"},
-    "member": {"via", "value", "allowed"},
-    "budget": {"via", "amount"},
-}
 _NUMBER = {"integer", "decimal"}
 _TIME = {"instant", "date"}
 _SCALAR = set(TYPES) - {"texts", "references"}
@@ -41,13 +36,11 @@ def _checked(rules):
                 raise ContractError(f"{path}.name must be nonempty")
             path += f" ({rule['name']})"
         op, kind = rule.get("op"), rule.get("kind")
-        if not nonempty(op) or op not in _PARAMS:
-            raise ContractError(f"{path}.op must be one of {', '.join(_PARAMS)}")
+        if not nonempty(op) or op not in _OPERATIONS:
+            raise ContractError(f"{path}.op must be one of {', '.join(_OPERATIONS)}")
         if not nonempty(kind) or not re.fullmatch("ext_[a-z][a-z0-9_]{0,39}", kind):
             raise ContractError(f"{path}.kind must name an extension type")
-        params = _PARAMS[op]
-        if op == "budget":
-            params = params | ({"limit"} if "limit" in rule else {"start", "end"})
+        params = _OPERATIONS[op].parameters(rule)
         errors = list(_unknown(rule, params | {"op", "kind", "name"}, path))
         if errors:
             raise ContractError(", ".join(errors))
@@ -101,15 +94,22 @@ def _check_types(schema, rule):
     if "start" in rule:
         temporal = field(owner, rule["start"], _TIME)["type"]
         field(owner, rule["end"], {temporal})
-    if rule["op"] == "member":
-        ref = field(kind, rule["value"], {"reference"})
-        allowed = field(owner, rule["allowed"], {"references"})
-        if ref["target"] != allowed["target"]:
-            raise ContractError("value and allowed must reference the same type")
-    if rule["op"] == "budget":
-        field(kind, rule["amount"], _NUMBER)
-        if "limit" in rule:
-            field(owner, rule["limit"], _NUMBER)
+    check = _OPERATIONS[rule["op"]].check
+    if check is not None:
+        check(field, kind, owner, rule)
+
+
+def _membership_fields(field, kind, owner, rule):
+    ref = field(kind, rule["value"], {"reference"})
+    allowed = field(owner, rule["allowed"], {"references"})
+    if ref["target"] != allowed["target"]:
+        raise ContractError("value and allowed must reference the same type")
+
+
+def _budget_fields(field, kind, owner, rule):
+    field(kind, rule["amount"], _NUMBER)
+    if "limit" in rule:
+        field(owner, rule["limit"], _NUMBER)
 
 
 def _schemas(contracts, items):
@@ -262,6 +262,29 @@ def _budget(state, rows, rule):
             )
 
 
+@dataclass(frozen=True)
+class _Operation:
+    parameters: Callable
+    apply: Callable
+    check: Callable | None = None
+
+
+_OPERATIONS = {
+    "unique": _Operation(lambda _: {"fields"}, _unique),
+    "no_overlap": _Operation(lambda _: {"group", "start", "end"}, _no_overlap),
+    "member": _Operation(
+        lambda _: {"via", "value", "allowed"}, _member, _membership_fields
+    ),
+    "budget": _Operation(
+        lambda rule: (
+            {"via", "amount"} | ({"limit"} if "limit" in rule else {"start", "end"})
+        ),
+        _budget,
+        _budget_fields,
+    ),
+}
+
+
 def validate_rules(
     items: Iterable[Item],
     rules: Sequence[Mapping],
@@ -275,16 +298,10 @@ def validate_rules(
     Provide all contracts if a declared type may have no rows.
     """
     state = _State(items, contracts)
-    checks = {
-        "unique": _unique,
-        "no_overlap": _no_overlap,
-        "member": _member,
-        "budget": _budget,
-    }
     for path, rule in _checked(rules):
         try:
             _check_types(state.schema, rule)
-            checks[rule["op"]](state, state.by_kind[rule["kind"]], rule)
+            _OPERATIONS[rule["op"]].apply(state, state.by_kind[rule["kind"]], rule)
         except ContractError as exc:
             raise ContractError(f"{path}: {exc}") from exc
     # A domain callback sees all rows but cannot mutate what gets written.
