@@ -408,7 +408,8 @@ def register(metadata):
     )
 
     t = metadata.tables["pub.release_manifest_entry"]
-    Index("manifest_subject_idx", t.c.release_id, t.c.component_kind, t.c.subject_ref, unique=True)
+    Index("manifest_subject_idx", t.c.subject_ref, t.c.release_id, t.c.component_kind, unique=True)
+    Index("manifest_legacy_subject_idx", t.c.release_id, t.c.component_kind, postgresql_where=text("(subject_ref IS NULL)"))
     Index("release_legacy_entry_idx", t.c.release_id, postgresql_where=text("(canonicalization_version = 1)"))
     t.append_constraint(
         UniqueConstraint(

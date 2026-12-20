@@ -4,12 +4,12 @@ This directory is the isolated DB 2.0 contour of the product. It does not modify
 the existing DB 1.0 schema, migrations, backend, frontend or running databases.
 It implements the first physical academic core slice (Stage 05.1) on PostgreSQL 16.12.
 
-## Stage 05.1.3 acceptance · 0013_registry
+## Stage 05.1.3 acceptance · 0014_manifest
 
 [Start with the typed domain guide](EXTENSIONS.md) for a runnable equipment
 example, module boundaries, import retries, ownership, history, rules for
 upgrading a schema and publication of a new type. The current head is
-`0013_registry`. See [the upgrade checklist](#stage-0513--upgrade-checklist)
+`0014_manifest`. See [the upgrade checklist](#stage-0513--upgrade-checklist)
 before applying it to an isolated database with existing rows.
 
 For existing CSV or TSV files, [draft a type from the headers and preview
@@ -172,11 +172,11 @@ external key, observation or JSONB payload raises quarantine_conflict.
 
 ## Stage 05.1.3 · upgrade checklist
 
-Apply through `0013_registry` with the guarded upgrade command above. Keep the
+Apply through `0014_manifest` with the guarded upgrade command above. Keep the
 original clone, deployment timezone, DateStyle, a verified backup and the
 original writer settings for old releases. Test restoration separately. All
 new migrations are forward-only. Stop writers during upgrade. Check that the
-Alembic version is 0013_registry, rerun upgrade, then run `python -m pytest tests`
+Alembic version is 0014_manifest, rerun upgrade, then run `python -m pytest tests`
 from this directory with PostgreSQL 16.12 binaries and a full Git history.
 Tests create disposable databases. Each concurrent suite needs its own cluster
 and temporary directory. Never use shared application roles as test logins.
@@ -208,6 +208,21 @@ and temporary directory. Never use shared application roles as test logins.
   Use create_successor for legacy drafts, then revalidate. New manifests use
   UTC and freeze the two mutable projections org_relation and joint_agreement.
   Current authorization and evidence checks still apply to historical reads.
+
+### 0014 manifest lookup paths
+
+Allow a maintenance window and temporary space for a second unique index
+on `pub.release_manifest_entry`. The forward migration creates it in one
+transaction before replacing the old index. The unique triple is unchanged.
+The new index starts with the subject. A partial index serves pre-0012
+entries with no recorded subject. No historical release is rewritten.
+
+Three invoker-only SQL expressions for scope matching, missing context
+and the import transaction key now use SQL-standard bodies. They bind
+built-ins at definition time. Every authorization and run check still
+executes. [Regression tests](tests/test_0513_manifest_paths.py) compare
+the previous truth table, replay a mixed draft and measure tuple reads
+before autovacuum can observe the inserts.
 
 ### 0013 registry upgrade
 
