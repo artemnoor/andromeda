@@ -84,7 +84,8 @@ columns. `source` names a table and defaults the rule to `reference`. A link can
 reuse a primary key or a previously bound field. A one-element column list
 is useful when a regular field already consumes the same heading. `references`
 takes a JSON array in a single cell. To build a hierarchy, point `source` at the
-same table and make a parent reference optional. The usual cycle checks apply.
+same table and make a parent reference optional. Keep a nonempty field for the
+root, such as `key_field = "code"`. The usual cycle checks apply.
 For UUID references to installed kinds use `type` and `target` directly.
 `metadata` maps headers to row attributes, such as `valid_from`.
 

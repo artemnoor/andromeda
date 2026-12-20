@@ -311,7 +311,9 @@ class NewTable:
         # Include this table for hierarchical sources, even when it is the first.
         if path.name not in targets:
             targets = {**targets, path.name: self}
-        bind_columns(header, sheet, fields, targets, self.bindings, additive=False)
+        implicit = bind_columns(
+            header, sheet, fields, targets, self.bindings, additive=False
+        )
         if not fields:
             raise ContractError(
                 "add a field or preserve the source key with --key-field"
@@ -320,7 +322,7 @@ class NewTable:
             {"kind": self.kind, "version": 1, "channel": self.channel, "fields": fields}
         )
         Sheet.from_spec(path, sheet, lambda _: contract)
-        return contract, sheet
+        return contract, sheet, implicit
 
 
 def scaffold(
@@ -346,7 +348,7 @@ def scaffold(
         namespace=namespace,
         bindings=bindings,
     )
-    contract, sheet = table.draft(path, {})
+    contract, sheet, _ = table.draft(path, {})
     _write_draft(output, {contract.kind: contract.spec()}, {path.name: sheet})
 
 
@@ -372,10 +374,14 @@ def select_tables(layout, paths, resolve):
     return {name: mapping[name] for name in names}
 
 
-def _write_package(output, contracts, new_contract, mapping):
-    reviewed = install_order((*contracts, new_contract))
+def write_package(output, reviewed, mapping):
+    """Emit declarations in validated dependency order, preserving earlier versions."""
     schemas = {f"{c.kind}.v{c.version}": c.spec() for c in reviewed}
     _write_draft(output, schemas, mapping)
+
+
+def _extend_package(output, contracts, new_contract, mapping):
+    write_package(output, install_order((*contracts, new_contract)), mapping)
     return new_contract
 
 
@@ -387,8 +393,8 @@ def add_table(path, layout, output, contracts, resolve, table):
         raise ContractError("source filename is already in the layout")
     if any(c.kind == table.kind for c in contracts):
         raise ContractError("kind already exists, use evolve for new columns")
-    contract, mapping[path.name] = table.draft(path, sheets)
-    return _write_package(output, contracts, contract, mapping)
+    contract, mapping[path.name], _ = table.draft(path, sheets)
+    return _extend_package(output, contracts, contract, mapping)
 
 
 def evolve(path, layout, output, contracts, resolve, *, bindings=None):
@@ -428,4 +434,4 @@ def evolve(path, layout, output, contracts, resolve, *, bindings=None):
     for name, sheet in sheets.items():
         if sheet.contract.kind == parent.kind:
             mapping[name]["version"] = successor.version
-    return _write_package(output, contracts, successor, mapping)
+    return _extend_package(output, contracts, successor, mapping)

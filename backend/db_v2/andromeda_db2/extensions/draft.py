@@ -10,7 +10,7 @@ from .columns import Column
 from .contract import _unknown, read_definition
 from .fields import nonempty
 from .keys import link_columns
-from .layout import NewTable, _write_draft
+from .layout import NewTable, write_package
 
 _TABLE = {
     "kind",
@@ -122,27 +122,18 @@ def scaffold_bundle(
         if not path.is_file() or path.resolve().parent != root:
             raise ContractError(f"expected a file in the input directory: {name}")
         try:
-            contract, sheet = table.draft(path, tables)
+            contract, sheet, implicit = table.draft(path, tables)
         except ContractError as exc:
             raise ContractError(f"{name} {exc}") from exc
-        named = {v.name for v in table.bindings.values() if isinstance(v, Column)}
-        extra = set(contract.spec()["fields"]) - named - {table.key_field}
-        if extra:
+        if implicit:
             if strict:
-                unmapped = [
-                    src
-                    for src, dest in sheet["columns"].items()
-                    if dest.removeprefix("fields.") in extra
-                    and dest.startswith("fields.")
-                ]
-                raise ContractError(f"{name} unmapped columns: {', '.join(unmapped)}")
-            generated[name] = sorted(extra)
+                raise ContractError(f"{name} unmapped columns: {', '.join(implicit)}")
+            generated[name] = sorted(implicit.values())
         contracts.append(contract)
         layout[name] = sheet
         paths.append(path)
     package = Bundle(contracts)
     summary = package.plan(*paths, layout=layout, preview=True)
     summary["generated_fields"] = generated
-    schemas = {f"{c.kind}.v{c.version}": c.spec() for c in package.contracts}
-    _write_draft(output, schemas, layout)
+    write_package(output, package.contracts, layout)
     return summary

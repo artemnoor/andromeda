@@ -112,6 +112,7 @@ def bind_columns(header, sheet, fields, targets, bindings, *, additive):
             raise ContractError(f"invalid or duplicate field name {name!r}")
         define(headings, name, deepcopy(dict(choice.rule)), choice, grouped=grouped)
 
+    implicit = {}
     reserved = set(header)
     generated = (f"column_{i}" for i in count(1))
     link_only = set().union(*sheet.get("link_columns", {}).values()) - set(
@@ -124,3 +125,5 @@ def bind_columns(header, sheet, fields, targets, bindings, *, additive):
         if not valid_field_name(name) or name in fields:
             name = next(k for k in generated if k not in fields and k not in reserved)
         define((label,), name, {"type": "text"})
+        implicit[label] = name
+    return implicit

@@ -146,6 +146,20 @@ parent = {column = "Parent", source = "places.csv", required = false}
         ),
         ('"ext_card"', '"ext_specimen"', "duplicate contract"),
     ],
+    ids=[
+        "missing-file",
+        "filename",
+        "repeated-table",
+        "missing-target",
+        "unknown-option",
+        "repeated-column",
+        "wrong-width",
+        "missing-column",
+        "decimal-bound",
+        "field-object",
+        "enum-option",
+        "repeated-kind",
+    ],
 )
 def test_bad_definition_or_rows_leave_no_partial_draft(tmp_path, old, bad, error):
     content = DEFINITION.read_text(encoding="utf-8")
@@ -230,3 +244,28 @@ def test_bundle_preserves_both_links_and_exact_receipt_membership(db, tmp_path):
             (release,),
         ).fetchone()[0]
         assert len(actual) == 30 and {str(x) for x in actual} == expected
+
+
+def test_empty_root_and_malformed_input_give_actionable_diagnostics(tmp_path):
+    places = tmp_path / "places.csv"
+    places.write_text("Code,Parent\nD,C\nC,\n", encoding="utf-8")
+    config = tmp_path / "places.toml"
+    config.write_text(
+        """channel = "geography"
+[[tables]]
+kind = "ext_place"
+file = "places.csv"
+key = "Code"
+[tables.fields]
+parent = {column = "Parent", source = "places.csv", required = false}
+""",
+        encoding="utf-8",
+    )
+    out = tmp_path / "tree"
+    with pytest.raises(ContractError, match=r"places\.csv row 2 .*key_field"):
+        scaffold_bundle(config, out)
+    assert not out.exists()
+    places.write_text('Code,Parent\nD,"unclosed\nC,\n', encoding="utf-8")
+    with pytest.raises(ContractError, match=r"places\.csv malformed table at line 3"):
+        scaffold_bundle(config, out)
+    assert not out.exists()
