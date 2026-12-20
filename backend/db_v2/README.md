@@ -4,12 +4,12 @@ This directory is the isolated DB 2.0 contour of the product. It does not modify
 the existing DB 1.0 schema, migrations, backend, frontend or running databases.
 It implements the first physical academic core slice (Stage 05.1) on PostgreSQL 16.12.
 
-## Stage 05.1.3 acceptance · 0014_manifest
+## Stage 05.1.3 acceptance · 0015_receipts
 
 [Start with the typed domain guide](EXTENSIONS.md) for a runnable equipment
 example, module boundaries, import retries, ownership, history, rules for
 upgrading a schema and publication of a new type. The current head is
-`0014_manifest`. See [the upgrade checklist](#stage-0513--upgrade-checklist)
+`0015_receipts`. See [the upgrade checklist](#stage-0513--upgrade-checklist)
 before applying it to an isolated database with existing rows.
 
 For existing CSV or TSV files, [draft a type from the headers and preview
@@ -172,11 +172,11 @@ external key, observation or JSONB payload raises quarantine_conflict.
 
 ## Stage 05.1.3 · upgrade checklist
 
-Apply through `0014_manifest` with the guarded upgrade command above. Keep the
+Apply through `0015_receipts` with the guarded upgrade command above. Keep the
 original clone, deployment timezone, DateStyle, a verified backup and the
 original writer settings for old releases. Test restoration separately. All
 new migrations are forward-only. Stop writers during upgrade. Check that the
-Alembic version is 0014_manifest, rerun upgrade, then run `python -m pytest tests`
+Alembic version is 0015_receipts, rerun upgrade, then run `python -m pytest tests`
 from this directory with PostgreSQL 16.12 binaries and a full Git history.
 Tests create disposable databases. Each concurrent suite needs its own cluster
 and temporary directory. Never use shared application roles as test logins.
@@ -208,6 +208,33 @@ and temporary directory. Never use shared application roles as test logins.
   Use create_successor for legacy drafts, then revalidate. New manifests use
   UTC and freeze the two mutable projections org_relation and joint_agreement.
   Current authorization and evidence checks still apply to historical reads.
+
+### 0015 receipts and lineage
+
+Apply after 0014. This migration changes functions and the trigger for
+primary claims. It preserves all existing keys, sealed results and releases.
+New commands pin the exact selected claim and evidence link even when both
+already existed. A later equivalent link cannot redirect a repeat. An
+unbound repeat of an old key still returns its original result. Attributing
+an old receipt with no link key and several matching links to a new run raises
+`ambiguous_primary_evidence`. Review the original sources and start a fresh
+claim command with its own key if a new selection is warranted.
+
+Both direct registration and recoding use the same interval classifier.
+Known overlap remains a conflict without the required separate resolution.
+Unknown periods require review. Reuse by another entity takes precedence over
+a disjoint period on the same entity. Recoding still requires its own decision
+and rejects an exact duplicate. Previous assignments are retained.
+
+`canonical_identity_checked` follows the latest applied merge pointers.
+Use `resolve_identity_at_checked` for an effective instant and
+`resolve_identity_targets_at_checked` for a possible split. An unmerge dated
+in the future immediately removes the applied pointer. A historical query
+before that boundary still follows the merge. A scalar historical read
+rejects a split even if all branches later converge. The set operation
+deduplicates converging paths. An acyclic chain can exceed 64 edges.
+Run the [identity](tests/test_0513_identifier_consistency.py) and
+[receipt](tests/test_0513_receipt_keys.py) regressions after upgrading.
 
 ### 0014 manifest lookup paths
 

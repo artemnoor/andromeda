@@ -15,7 +15,8 @@
     "0011_hardening",
     "0012_extension",
     "0013_registry",
-    "0014_manifest"
+    "0014_manifest",
+    "0015_receipts"
   ],
   "create_all_policy": "forbidden_for_deployment",
   "orm_scope": [
