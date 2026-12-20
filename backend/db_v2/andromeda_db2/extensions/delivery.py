@@ -9,13 +9,15 @@ from datetime import date
 from hashlib import sha256
 from pathlib import Path
 
+from psycopg.errors import UniqueViolation
+
 from andromeda_db2 import operations_publication as pub
 from andromeda_db2.intake import claim_run
 from andromeda_db2.sources import _delivery_evidence, delivery_inputs
 
 from .batch import Writer
 from .bundle import Bundle
-from .channel import Role, _idle, edit_channel
+from .channel import Role, _idle, _require_day, edit_channel
 from .codec import ContractError, parse_json, render_json
 from .contract import read_definition
 from .fields import nonempty
@@ -181,8 +183,8 @@ class Delivery:
         """Attach an existing trusted map only after checking the exact active release."""
         rid = _uuid(release_id, "release")
         with self._edit(rid, bindings) as change:
-            change.policy.validate(change._base)
-            self.journal.adopt(self.org, self.channel, rid, change._prior)
+            change.validate_base()
+            self.journal.adopt(self.org, self.channel, rid, change.bindings())
 
     def _request(self, files, decisions, additions, partners, *, preview=False):
         ordered, digest = delivery_inputs(files)
@@ -205,7 +207,7 @@ class Delivery:
         return _Request(ordered, digest, accepted, _additions(additions), assignments)
 
     def _check(self, change, request):
-        prior = change._prior
+        prior = change.bindings()
         options = {
             "layout": self.layout,
             "partial": bool(prior),
@@ -217,20 +219,20 @@ class Delivery:
         approved = request.additions
         if approved is None:
             approved = [] if prior else [row.key for row in items]
-        change._preview(items, additions=approved)
-        return options, approved, len(items)
+        change.check_batch(items, additions=approved)
+        return options, approved, len(items), len(prior)
 
     def preview(self, files, *, expected_release_id, additions=None, partners=None):
         """Check the overlay under the activation lock, without registering files or decisions."""
         request = self._request(files, None, additions, partners, preview=True)
         with self._edit(expected_release_id) as change:
-            _, approved, total = self._check(change, request)
+            _, approved, total, before = self._check(change, request)
             updated = total - len(approved)
             return {
                 "added": len(approved),
                 "updated": updated,
-                "retained": len(change._prior) - updated,
-                "total": len(change._prior) + len(approved),
+                "retained": before - updated,
+                "total": before + len(approved),
             }
 
     def deliver(
@@ -282,14 +284,16 @@ class Delivery:
                 raise ContractError("another delivery is pending for this channel")
             _idle(self.importer)
             _idle(self.reviewer)
-            options, approved, _ = self._check(change, request)
+            options, approved, _, _ = self._check(change, request)
             if self.recovery_dir is not None and prior is None:
                 save_inputs(self.recovery_dir, fingerprint, request)
+            reservation = self._reserve(key, fingerprint)
             stored = {
                 k: f.store(self.importer.connection, self.importer.token, self.org)
                 for k, f in request.files.items()
             }
             context = {
+                "reservation": reservation,
                 "config": config,
                 "day": valid_on.isoformat(),
                 "digest": request.digest,
@@ -337,10 +341,31 @@ class Delivery:
                 )
                 change.write(writer, rows, edition=fingerprint, additions=approved)
                 record = self.journal.advance(
-                    record, "written", bindings=change._written
+                    record, "written", bindings=change.bindings(written=True)
                 )
                 record = self._finish(record, context, run)
             return self._publish(change, record, valid_on)
+
+    def _reserve(self, key, fingerprint):
+        """Claim a unique release key before importing any rows."""
+        try:
+            return pub.create_release(
+                self.editor.connection,
+                self.editor.token,
+                self.org,
+                self.channel,
+                key,
+                idempotency_key="sdk-create:" + fingerprint,
+            )
+        except UniqueViolation as error:
+            if (
+                error.diag.constraint_name
+                != "release_scope_org_id_channel_release_key_key"
+            ):
+                raise
+            raise ContractError(
+                "release key already used, choose a fresh operation key"
+            ) from error
 
     def _claim(self, record, context):
         return claim_run(
@@ -366,8 +391,7 @@ class Delivery:
             raise ContractError("the bound import did not succeed")
         return self.journal.advance(record, "finished")
 
-    def resume(self, key=None) -> Record:
-        """Resume the pending delivery, including a lost activation acknowledgement."""
+    def _load(self, key):
         record = (
             self.pending()
             if key is None
@@ -380,6 +404,36 @@ class Delivery:
             raise ContractError(
                 "restore the original adapter revision, policy and declarations"
             )
+        return record, context
+
+    def reissue(self, key, *, candidate_id, new_release_key) -> Record:
+        """Explicitly replace an interrupted candidate without repeating its sealed import."""
+        record, context = self._load(key)
+        expected = _uuid(candidate_id, "candidate")
+        if not nonempty(new_release_key):
+            raise ContractError("choose a new release key")
+        history = context.get("replaced", [])
+        if (
+            history
+            and history[-1]["release_id"] == expected
+            and context["release_key"] == new_release_key
+        ):
+            return self.resume(key)
+        if record.phase not in {"draft", "validated"} or record.release_id != expected:
+            raise ContractError("expected the current interrupted candidate")
+        with self._edit(record.base) as change:
+            if self.pending() != record:
+                raise ContractError("the interrupted candidate changed")
+            rid = self._reserve(
+                new_release_key,
+                _digest(["replacement", record.fingerprint, expected, new_release_key]),
+            )
+            record = self.journal._replace_candidate(record, rid, new_release_key)
+            return self._publish(change, record, date.fromisoformat(context["day"]))
+
+    def resume(self, key=None) -> Record:
+        """Resume the pending delivery, including a lost activation acknowledgement."""
+        record, context = self._load(key)
         if record.phase == "started":
             if self.recovery_dir is not None:
                 inputs = read_inputs(self.recovery_dir, record.fingerprint)
@@ -396,6 +450,7 @@ class Delivery:
             release = pub.read_release(
                 self.reader.connection, self.reader.token, record.release_id, exact=True
             )
+            _require_day(release, date.fromisoformat(context["day"]))
             restore_state(
                 self.bundle,
                 release,
@@ -415,7 +470,7 @@ class Delivery:
             )
             if current.get("id") == record.release_id:
                 with self._edit(record.release_id, record.bindings) as change:
-                    change.policy.validate(change._base)
+                    change.validate_base(valid_on=date.fromisoformat(context["day"]))
                     return self.journal.advance(record, "active")
         with self._edit(record.base) as change:
             if record.phase == "written":
@@ -426,19 +481,14 @@ class Delivery:
     def _publish(self, change, record, day):
         editor, reviewer = self.editor, self.reviewer
         _idle(reviewer)
-        key = record.fingerprint
+        context = parse_json(record.context)
+        key = _digest([record.fingerprint, context["reservation"]])
+        release_key = context.get("release_key", record.key)
         if record.phase == "finished":
-            # Acknowledgement loss can leave a complete draft. Replaying all
-            # three operations is safe until the separate validation starts.
+            # The reservation is already durable. Reapply the same declaration
+            # and entries if the draft commit was not acknowledged.
+            rid = context["reservation"]
             with editor.connection.transaction():
-                rid = pub.create_release(
-                    editor.connection,
-                    editor.token,
-                    self.org,
-                    self.channel,
-                    record.key,
-                    idempotency_key="sdk-create:" + key,
-                )
                 pub.declare_coverage(editor.connection, editor.token, rid, valid_on=day)
                 pub.add_manifest_entries(
                     editor.connection,
@@ -458,7 +508,7 @@ class Delivery:
                     reviewer.token,
                     self.org,
                     "publish",
-                    f"Validate {record.key} under {self.policy_key} v{self.policy_version}",
+                    f"Validate {release_key} under {self.policy_key} v{self.policy_version}",
                     [rid],
                     idempotency_key="sdk-review:" + key,
                 )
@@ -479,6 +529,9 @@ class Delivery:
         if record.phase != "validated":
             raise ContractError("expected a validated candidate")
         change._activate(
-            record.release_id, record.bindings, idempotency_key="sdk-activate:" + key
+            record.release_id,
+            record.bindings,
+            valid_on=day,
+            idempotency_key="sdk-activate:" + key,
         )
         return self.journal.advance(record, "active")

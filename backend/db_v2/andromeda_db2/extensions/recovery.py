@@ -12,6 +12,8 @@ from andromeda_db2.sources import CapturedFile
 
 from .codec import ContractError, parse_json, render_json
 
+_OPTIONS = ("decisions", "partners", "additions")
+
 
 def _path(directory, fingerprint):
     root = Path(directory)
@@ -25,6 +27,7 @@ def _path(directory, fingerprint):
 def save_inputs(directory, fingerprint, request):
     """Seal the exact approved captures under their request fingerprint."""
     target = _path(directory, fingerprint)
+    options = {name: getattr(request, name) for name in _OPTIONS}
     index = []
     with NamedTemporaryFile(dir=target.parent, delete=False) as handle:
         temp = Path(handle.name)
@@ -45,14 +48,7 @@ def save_inputs(directory, fingerprint, request):
                     )
                 archive.writestr(
                     "request.json",
-                    render_json(
-                        {
-                            "index": index,
-                            "decisions": request.decisions,
-                            "partners": request.partners,
-                            "additions": request.additions,
-                        }
-                    ),
+                    render_json({"index": index, **options}),
                 )
             stream.flush()
             os.fsync(stream.fileno())
@@ -61,9 +57,7 @@ def save_inputs(directory, fingerprint, request):
         except FileExistsError:
             if read_inputs(directory, fingerprint) != {
                 "files": request.files,
-                "decisions": request.decisions,
-                "partners": request.partners,
-                "additions": request.additions,
+                **options,
             }:
                 raise ContractError("conflicting input snapshot")
     finally:
@@ -95,7 +89,7 @@ def read_inputs(directory, fingerprint):
                     edition=edition,
                     observed_at=datetime.fromisoformat(observed),
                 )
-            if set(data) != {"decisions", "partners", "additions"}:
+            if set(data) != set(_OPTIONS):
                 raise ContractError("unexpected recovery metadata")
             return {"files": files, **data}
     except (

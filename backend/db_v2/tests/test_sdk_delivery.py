@@ -222,3 +222,78 @@ def test_managed_delivery_recovery(db, tmp_path, monkeypatch):
                 ).fetchone()[0]
                 == 12
             )
+
+    # A previously used release key must not strand newly committed revisions.
+    with open_sdk() as sdk:
+        last = sdk.resume("archived")
+        pub.create_release(
+            sdk.editor.connection, sdk.editor.token, oid, "ledgers", "legacy"
+        )
+        with pytest.raises(ContractError, match="release key"):
+            sdk.deliver("legacy", **request("prior-key", last.release_id))
+        assert sdk.pending() is None
+        with db.admin() as owner:
+            assert (
+                owner.execute(
+                    "SELECT count(*) FROM ext.revision WHERE kind='ext_ledgeritem'"
+                ).fetchone()[0]
+                == 12
+            )
+    # A different editor may correct the draft while our sessions are down.
+    with open_sdk() as sdk, monkeypatch.context() as patch:
+        last = sdk.resume("archived")
+        patch.setattr(pub, "create_decision", lost)
+        with pytest.raises(ConnectionError):
+            sdk.deliver("date-change", **request("last", last.release_id))
+        assert sdk.pending().phase == "draft"
+    with open_sdk() as sdk:
+        pub.declare_coverage(
+            sdk.editor.connection,
+            sdk.editor.token,
+            sdk.pending().release_id,
+            valid_on=date(2026, 1, 2),
+        )
+        with pytest.raises(ContractError, match="business date"):
+            sdk.resume()
+        assert (
+            pub.read_active_release(
+                sdk.reader.connection, sdk.reader.token, oid, "ledgers"
+            )["id"]
+            == last.release_id
+        )
+
+        interrupted = sdk.pending()
+        with pytest.raises(ContractError, match="candidate"):
+            sdk.reissue(
+                "date-change", candidate_id=uuid4(), new_release_key="unreviewed"
+            )
+        options = {
+            "candidate_id": interrupted.release_id,
+            "new_release_key": "replacement",
+        }
+        fixed = sdk.reissue("date-change", **options)
+        assert sdk.pending() is None and sdk.reissue("date-change", **options) == fixed
+        assert (
+            fixed.bindings == interrupted.bindings
+            and fixed.release_id != interrupted.release_id
+        )
+        restored = pub.read_active_release(
+            sdk.reader.connection, sdk.reader.token, oid, "ledgers", exact=True
+        )
+        assert restored["id"] == fixed.release_id
+        assert restored["coverage_criteria"] == {"valid_on": "2026-01-01"}
+        assert restored["release_key"] == "replacement"
+        with db.admin() as owner:
+            assert (
+                owner.execute(
+                    "SELECT count(*) FROM ext.revision WHERE kind='ext_ledgeritem'"
+                ).fetchone()[0]
+                == 14
+            )
+            assert (
+                owner.execute(
+                    "SELECT count(*) FROM pub.release_activation WHERE release_id=%s",
+                    (interrupted.release_id,),
+                ).fetchone()[0]
+                == 0
+            )

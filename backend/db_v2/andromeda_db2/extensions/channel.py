@@ -83,6 +83,15 @@ def _idle(role):
         raise ContractError("channel edits require idle dedicated autocommit sessions")
 
 
+def _require_day(payload, day):
+    if payload.get("coverage_kind") != "full" or payload.get("coverage_criteria") != {
+        "valid_on": day.isoformat()
+    }:
+        raise ContractError(
+            "release scope or business date differs from the original request"
+        )
+
+
 class _Change:
     def __init__(self, policy, org, editor, reader, prior, expected):
         self.policy = policy
@@ -141,6 +150,24 @@ class _Change:
                     raise ContractError(f"{c.kind}: reload the installed declaration")
                 checked.add((c.kind, c.version))
         return rows
+
+    def validate_base(self, *, valid_on=None):
+        """Recheck the active state before adopting a map or acknowledging activation."""
+        current = self._active()
+        if valid_on is not None:
+            _require_day(current, valid_on)
+        self.policy.validate(self._base)
+
+    def bindings(self, *, written=False):
+        """Detach a complete checkpoint without exposing mutable session state."""
+        result = self._written if written else self._prior
+        if result is None:
+            raise ContractError("no batch has been written")
+        return deepcopy(result)
+
+    def check_batch(self, items, *, additions=()):
+        """Validate without retaining a second copy of the complete preview."""
+        self._preview(items, additions=additions)
 
     def preview(self, items, *, additions=()):
         """Validate a complete prospective state before binding import evidence."""
@@ -233,14 +260,17 @@ class _Change:
             raise ContractError(
                 "publication validation failed: inspect the full scope and versions"
             )
-        result["activation"] = self._activate(result["release_id"], bindings)
+        result["activation"] = self._activate(
+            result["release_id"], bindings, valid_on=valid_on
+        )
         return result
 
-    def _activate(self, rid, bindings, *, idempotency_key=None):
+    def _activate(self, rid, bindings, *, valid_on, idempotency_key=None):
         self._active()
         candidate = pub.read_release(
             self.reader.connection, self.reader.token, rid, exact=True
         )
+        _require_day(candidate, valid_on)
         rows = self._restore(candidate, bindings)
         previous = {row.key: row for row in self._base}
         current = {row.key: row for row in rows}

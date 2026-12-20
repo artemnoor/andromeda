@@ -267,6 +267,34 @@ class Journal:
             )
             return _read(db, scope, key)
 
+    def _replace_candidate(self, record, reservation, release_key):
+        """Keep the original request, map and all abandoned candidate references."""
+        if record.namespace != self.namespace or record.phase not in {
+            "draft",
+            "validated",
+        }:
+            raise ContractError("expected an unfinished publication")
+        context = parse_json(record.context)
+        history = context.setdefault("replaced", [])
+        history.append(
+            {
+                "release_id": record.release_id,
+                "phase": record.phase,
+                "release_key": context.get("release_key", record.key),
+            }
+        )
+        context.update(
+            reservation=_id(reservation), release_key=_text(release_key, "release key")
+        )
+        with self._transaction(write=True) as db:
+            if _read(db, record._scope, record.key) != record:
+                raise ContractError("stale journal record: reread the operation")
+            db.execute(
+                f"UPDATE deliveries SET phase='finished',release_id=NULL,context=? WHERE {_SCOPE} AND operation=?",
+                (json.dumps(context), *record._scope, record.key),
+            )
+            return _read(db, record._scope, record.key)
+
     def advance(self, record: Record, phase: str, *, bindings=None, release_id=None):
         """Compare and advance exactly one phase, or acknowledge the identical transition."""
         if not isinstance(record, Record) or record.namespace != self.namespace:
