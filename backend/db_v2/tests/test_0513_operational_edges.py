@@ -13,7 +13,7 @@ from test_0513_files import FILE
 from test_0513_ingest import Intake
 
 from andromeda_db2 import operations_publication as pub
-from andromeda_db2.extensions import Item, Writer
+from andromeda_db2.extensions import Item, Writer, describe
 from andromeda_db2.intake import claim_run
 from andromeda_db2.operations_identity import materialize_split, reserve_split
 from andromeda_db2.sources import claim_files
@@ -117,6 +117,22 @@ def test_typed_delivery_and_publication_keep_application_row_factory(db):
         assert pub.verify_release(reader, rd, active["id"])["valid"]
         for c in (i, e, r, reader):
             assert c.execute("SELECT 1 AS n").fetchone() == {"n": 1}
+
+
+def test_describe_preserves_cursor_rows(db):
+    org = make_org(db, "cursor")
+    et, _, _, _ = _roles(org)
+    with db.admin() as owner:
+        owner.execute("SET LOCAL ROLE andromeda_db2_owner")
+        ASSET.install(owner)
+    with (
+        db.connect("editor", autocommit=True) as e,
+        e.cursor(row_factory=dict_row) as cur,
+    ):
+        cur.execute("SELECT 2 AS saved")
+        assert describe(cur, et, org["org_id"], ASSET.kind)
+        assert cur.fetchone() == {"saved": 2}
+        assert cur.execute("SELECT 1 AS n").fetchone() == {"n": 1}
 
 
 def test_recode_respects_predecessor_knowledge_time(db):

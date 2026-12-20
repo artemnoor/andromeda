@@ -34,7 +34,7 @@ def _check_receipt(key, prior, loc):
         raise ContractError(f"{loc} requires a matching typed receipt")
 
 
-def _matches(prior, kind, version, loc):
+def _require_compatible_binding(prior, kind, version, loc):
     if prior["kind"] != kind or prior["schema_version"] > version:
         raise ContractError(f"{loc} requires a matching typed receipt")
 
@@ -73,7 +73,9 @@ def save_bindings(path: str | Path, written: Mapping, *, prior=None) -> dict:
     for number, (key, row) in enumerate(updates.items(), 1):
         if key in result:
             old = result[key]
-            _matches(old, row["kind"], row["schema_version"], f"update {number}")
+            _require_compatible_binding(
+                old, row["kind"], row["schema_version"], f"update {number}"
+            )
             if row["entity_id"] != old["entity_id"]:
                 raise ContractError(f"update {number} would reassign an existing key")
         result[key] = row

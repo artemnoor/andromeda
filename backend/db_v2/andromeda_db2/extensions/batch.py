@@ -14,7 +14,7 @@ from psycopg.pq import TransactionStatus
 
 from andromeda_db2.intake import RunWriter
 
-from .bindings import _check_receipt, _compact, _matches
+from .bindings import _check_receipt, _compact, _require_compatible_binding
 from .client import accept_fields, put_revision, record_fields
 from .contract import Contract, ContractError
 from .fields import TYPES, nonempty
@@ -153,7 +153,7 @@ def _partition(items, prior):
             raise ContractError(f"row {number} already specifies a target")
         binding = external.pop(item.key, None)
         if binding is not None:
-            _matches(
+            _require_compatible_binding(
                 binding, item.contract.kind, item.contract.version, f"row {number}"
             )
         subset[item.key] = binding
@@ -282,7 +282,9 @@ def _bind_previous(items, previous):
             _check_receipt(item.key, prior, f"row {number}")
             if not isinstance(item.contract, Contract):
                 raise ContractError(f"row {number} requires a matching typed receipt")
-            _matches(prior, item.contract.kind, item.contract.version, f"row {number}")
+            _require_compatible_binding(
+                prior, item.contract.kind, item.contract.version, f"row {number}"
+            )
             item = replace(
                 item,
                 entity_id=prior["entity_id"],

@@ -657,7 +657,9 @@ Finish or change roles only after leaving the previous writer's context.
 The bound worker rejects nested operations before they can wait on their
 own row. Separate workers remain subject to PostgreSQL coordination.
 Internal SDK result cursors read tuples even if the application's connection
-returns mappings. The connection keeps its original row factory.
+returns mappings. The connection keeps its original row factory. A regular
+psycopg cursor passed to a scalar reader such as `describe` keeps its
+existing result and row format. Use dedicated connections for run writers.
 
 ## Install, write, correct and publish
 
