@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import date
@@ -406,6 +407,20 @@ class Delivery:
             )
         return record, context
 
+    @contextmanager
+    def _continue(self, record, *, activated=False):
+        # A concurrent worker may have replaced the candidate or completed a
+        # handoff between _load and the channel lock. Recheck before any effects.
+        base, bindings = (
+            (record.release_id, record.bindings) if activated else (record.base, None)
+        )
+        with self._edit(base, bindings) as change:
+            if self.pending() != record:
+                raise ContractError(
+                    "the interrupted candidate changed, reload the operation"
+                )
+            yield change
+
     def reissue(self, key, *, candidate_id, new_release_key) -> Record:
         """Explicitly replace an interrupted candidate without repeating its sealed import."""
         record, context = self._load(key)
@@ -421,9 +436,7 @@ class Delivery:
             return self.resume(key)
         if record.phase not in {"draft", "validated"} or record.release_id != expected:
             raise ContractError("expected the current interrupted candidate")
-        with self._edit(record.base) as change:
-            if self.pending() != record:
-                raise ContractError("the interrupted candidate changed")
+        with self._continue(record) as change:
             rid = self._reserve(
                 new_release_key,
                 _digest(["replacement", record.fingerprint, expected, new_release_key]),
@@ -469,10 +482,10 @@ class Delivery:
                 exact=True,
             )
             if current.get("id") == record.release_id:
-                with self._edit(record.release_id, record.bindings) as change:
+                with self._continue(record, activated=True) as change:
                     change.validate_base(valid_on=date.fromisoformat(context["day"]))
                     return self.journal.advance(record, "active")
-        with self._edit(record.base) as change:
+        with self._continue(record) as change:
             if record.phase == "written":
                 with self._claim(record, context) as run:
                     record = self._finish(record, context, run)

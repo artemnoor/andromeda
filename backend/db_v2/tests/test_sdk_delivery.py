@@ -297,3 +297,42 @@ def test_managed_delivery_recovery(db, tmp_path, monkeypatch):
                 ).fetchone()[0]
                 == 0
             )
+
+    # A worker can be paused between reading its checkpoint and taking the lock.
+    # Replace the candidate using a second set of real application connections.
+    with open_sdk() as old_worker, open_sdk() as replacement:
+        with monkeypatch.context() as patch:
+            patch.setattr(pub, "activate_release", lost)
+            with pytest.raises(ConnectionError):
+                old_worker.deliver("race", **request("race", fixed.release_id))
+        candidate = old_worker.pending().release_id
+        acquire = old_worker._edit
+
+        def interleave(*args, **kwargs):
+            with monkeypatch.context() as patch:
+                patch.setattr(pub, "add_manifest_entries", lost)
+                with pytest.raises(ConnectionError):
+                    replacement.reissue(
+                        "race", candidate_id=candidate, new_release_key="race-new"
+                    )
+            return acquire(*args, **kwargs)
+
+        monkeypatch.setattr(old_worker, "_edit", interleave)
+        with pytest.raises(ContractError, match="candidate changed"):
+            old_worker.resume()
+        assert (
+            pub.read_active_release(
+                replacement.reader.connection, replacement.reader.token, oid, "ledgers"
+            )["id"]
+            == fixed.release_id
+        )
+        recovered = replacement.resume()
+        assert recovered.release_id != candidate and recovered.phase == "active"
+        with db.admin() as owner:
+            assert (
+                owner.execute(
+                    "SELECT count(*) FROM pub.release_activation WHERE release_id=%s",
+                    (candidate,),
+                ).fetchone()[0]
+                == 0
+            )
