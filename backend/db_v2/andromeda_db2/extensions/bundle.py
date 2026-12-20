@@ -9,6 +9,7 @@ from datetime import date
 from pathlib import Path
 from uuid import UUID
 
+from ..sources import CapturedFile
 from .batch import Item, Ref, _ordered
 from .codec import render_json
 from .contract import Contract, ContractError, _unknown, install_order
@@ -183,15 +184,23 @@ class Bundle:
             raise ContractError("partial must be a boolean")
         if namespace is not None:
             layout = scoped_layout(layout, namespace)
+        names = tuple(
+            Path(p.name) if isinstance(p, CapturedFile) else Path(p) for p in paths
+        )
         if partial:
-            layout = select_tables(layout, paths, self._resolve)
-        sources = Sources(paths, layout=layout, delimiter=delimiter, columns=columns)
+            layout = select_tables(layout, names, self._resolve)
+        sources = Sources(names, layout=layout, delimiter=delimiter, columns=columns)
         evidence = _Evidence(**bindings)
         errors, items, locations = [], [], []
-        for source in sources.paths:
+        for value, source in zip(paths, sources.paths, strict=True):
             count = 0
             try:
-                with source.open(encoding="utf-8-sig", newline="") as src:
+                stream = (
+                    value.open_text()
+                    if isinstance(value, CapturedFile)
+                    else source.open(encoding="utf-8-sig", newline="")
+                )
+                with stream as src:
                     rows = sources.rows(
                         source, src, self.contracts, self._table_contract
                     )
@@ -220,7 +229,7 @@ class Bundle:
 
     def read(
         self,
-        path: str | Path,
+        path: str | Path | CapturedFile,
         *more,
         observation_id=None,
         decision_id=None,
@@ -255,7 +264,12 @@ class Bundle:
         )
 
     def plan(
-        self, path: str | Path, *more, preview=False, evidence_template=None, **options
+        self,
+        path: str | Path | CapturedFile,
+        *more,
+        preview=False,
+        evidence_template=None,
+        **options,
     ) -> dict:
         """Check shapes and links and return counts only.
 

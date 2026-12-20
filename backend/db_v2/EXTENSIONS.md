@@ -368,6 +368,83 @@ a separate claim. Keep independent business facts under `fact`. For example
 the room's host is a structural link, its capacity an accepted fact. Both
 link types contribute dependencies and owners regardless of evidence mode.
 
+## Capture a complete local delivery
+
+For a small UTF-8 CSV, TSV or JSONL export observed as one document, use
+[CapturedFile](andromeda_db2/sources.py). This path stores the original bytes
+once and reuses the same in-memory copy for parsing. File-level observations
+preserve the BOM, line endings and trailing whitespace. Parsing skips a UTF-8
+BOM. The recorded locator is `file` with the basename. The supplier is stable
+within the organization. The dataset, basename and edition label identify a
+document edition under that source. Keep all four labels stable on retry.
+Reusing one edition with different content fails. Two suppliers delivering
+identical bytes have separate artifacts.
+
+```python
+from datetime import datetime, timezone
+from andromeda_db2.extensions import Bundle
+from andromeda_db2.sources import CapturedFile
+
+library = Bundle.load("examples/library/contracts")
+file = CapturedFile.read(
+    "examples/library/shelves.csv", supplier="east", dataset="library",
+    edition="december", observed_at=datetime(2026, 12, 12, tzinfo=timezone.utc),
+)
+options = {"layout": "examples/library/layout.json", "partial": True, "namespace": "east"}
+assert library.plan(file, preview=True, **options)["rows"] == 2
+```
+
+Use the real local acquisition time with an explicit UTC offset. The SDK
+records it as the observation time. For an identical artifact, storage keeps
+the first acquisition. The source has unknown authority and no inferred
+publication date. The adapter independently chooses the key namespace for
+rows. Use the same namespace on every retry and correction for these rows.
+
+After reviewing the schema and installing the bundle, the following function
+needs an idle importer, an idle editor and the application's explicit review
+step. The supplied `review` function should look up or record an authorized,
+idempotent decision on the observation and return its ID. It uses a separate
+reviewer connection and `run.writer(reviewer, reviewer_token, "decide")`.
+If the decision is pending, exit the attempt with an exception and resume it later.
+The adapter also supplies `save_receipts`, an idempotent store keyed by the
+run and the source keys. It must preserve the original IDs on retry.
+
+```python
+from andromeda_db2.extensions import Writer
+from andromeda_db2.intake import claim_run
+
+def submit_shelves(org, importer, it, editor, et, run_key, review, save_receipts):
+    stored = file.store(importer, it, org)
+    with claim_run(importer, it, org, run_key, file.edition, file.digest,
+                   [stored.artifact_id]) as run:
+        if run.result is not None:
+            return run.result
+        ingest = run.writer(importer, it, "ingest")
+        observation_id = stored.observe(ingest)
+        decision_id = review(run, stored, observation_id)
+        rows = library.read(file, observation_id=observation_id,
+                            decision_id=decision_id, **options)
+        writer = Writer(org, run.writer(editor, et, "edit"), et, ingest, it)
+        written = writer.write(rows)
+        save_receipts(run_key, written)  # persist idempotently before closing
+        return run.finish(editor, et, "succeeded", {"canonical_total": 1})
+```
+
+There are two shelves and one observation in this example. The SQL source
+and artifact registrations precede the claim. The edition, observation and
+writes participate in its effect ledger. Pass the original captured file,
+timestamp, bindings and run key again after an interrupted attempt. Use a
+fresh key and `Writer.revise` with saved receipts for a corrected edition.
+See [concurrent delivery tests](tests/test_0513_files.py) for the exact
+bytes, double registration, separate attempts, conflicts and recovery.
+
+Only choose this path when one observation and decision support the entire
+file. File storage, fragment text, observation text and the in-memory copy
+all take space. For large deliveries or decisions per row, use the
+[source adapter pattern](andromeda_db2/adapters/bmstu.py) with individual
+locators and the evidence map. The original source, its meaning and the
+review remain the adapter's responsibility.
+
 ## Install, write, correct and publish
 
 First follow the [isolated upgrade instructions](README.md#stage-0513--upgrade-checklist).

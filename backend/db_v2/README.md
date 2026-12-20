@@ -209,6 +209,13 @@ and temporary directory. Never use shared application roles as test logins.
   UTC and freeze the two mutable projections org_relation and joint_agreement.
   Current authorization and evidence checks still apply to historical reads.
 
+### Register a local export
+
+Use [CapturedFile](EXTENSIONS.md#capture-a-complete-local-delivery) for UTF-8
+CSV, TSV and JSONL deliveries supported by a single whole-file observation.
+It uses the existing SQL endpoints in 0015. Keep the original label, time,
+bytes and row keys for retries. No additional database migration is needed.
+
 ### 0015 receipts and lineage
 
 Apply after 0014. This migration changes functions and the trigger for
