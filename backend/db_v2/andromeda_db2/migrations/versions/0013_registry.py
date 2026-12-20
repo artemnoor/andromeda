@@ -11,6 +11,7 @@ depends_on = None
 def upgrade() -> None:
     run_sql("0013_registry.sql")
     run_sql("0013_basis.sql")
+    run_sql("0013_participants.sql")
     run_sql("0013_selection.sql")
 
 

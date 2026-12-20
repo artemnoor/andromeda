@@ -174,14 +174,15 @@ def test_scoped_selection_matches_0012_including_partner_dependencies(db):
     with db.admin() as c, c.transaction(force_rollback=True):
         # Run the published implementation on the very same visible rows.
         for signature in (
+            "CREATE OR REPLACE FUNCTION pub._academic_scope(",
             "CREATE FUNCTION pub._visible_versions(",
             "CREATE OR REPLACE FUNCTION pub._selection(",
         ):
             sql = source[source.index(signature) :].split("$$;", 1)[0] + "$$;"
             c.execute(
-                sql.replace("pub._visible_versions(", "pg_temp.old_visible(").replace(
-                    "pub._selection(", "pg_temp.old_selection("
-                )
+                sql.replace("pub._academic_scope(", "pg_temp.old_scope(")
+                .replace("pub._visible_versions(", "pg_temp.old_visible(")
+                .replace("pub._selection(", "pg_temp.old_selection(")
             )
         after = c.execute("SELECT clock_timestamp()").fetchone()[0]
         for org in (lead["org_id"], partner["org_id"]):

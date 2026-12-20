@@ -334,6 +334,7 @@ class ImplementationCampus(Base):
 class ImplementationParticipant(Base):
     __tablename__ = "implementation_participant"
     __table_args__ = {"schema": "prg"}
+    agreement_participant_id = Column(UUID(as_uuid=True), ForeignKey("core.joint_agreement_participant.id"))
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
     implementation_id = Column(UUID(as_uuid=True), ForeignKey("prg.implementation.id"), nullable=False)
     organization_id = Column(UUID(as_uuid=True), ForeignKey("core.organization.id"), nullable=False)

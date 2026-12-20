@@ -11,17 +11,22 @@ CREATE VIEW pub._basis_sources WITH (security_invoker=true) AS
  SELECT kind,version_id,observation_id,decision_id,NULL::jsonb,schema_version FROM ext.revision;
 REVOKE ALL ON pub._basis_sources FROM PUBLIC;
 
+-- Bind the field rule once at definition time. Keep manifest keys in its
+-- arguments so the typed lookup still depends on the selected entry.
+CREATE FUNCTION pub._receipt_fields(inline_fields jsonb,k text,v integer,ref uuid)
+RETURNS jsonb LANGUAGE sql STABLE
+RETURN CASE WHEN v IS NULL THEN inline_fields ELSE ext._fields_at(k,v,ref) END;
+REVOKE ALL ON FUNCTION pub._receipt_fields FROM PUBLIC;
+
 CREATE OR REPLACE VIEW pub.entry_basis WITH (security_invoker=true) AS
  SELECT kind,version_id,observation_id,decision_id,
-        CASE WHEN schema_version IS NULL THEN receipt_fields
-             ELSE ext._fields_at(kind,schema_version,version_id) END AS receipt_fields
+        pub._receipt_fields(receipt_fields,kind,schema_version,version_id) AS receipt_fields
    FROM pub._basis_sources;
 
 CREATE VIEW pub._release_basis WITH (security_invoker=true) AS
  SELECT e.release_id,e.component_kind,e.row_version_ref,e.content_digest,
         b.observation_id,b.decision_id,
-        CASE WHEN b.schema_version IS NULL THEN b.receipt_fields
-             ELSE ext._fields_at(e.component_kind,b.schema_version,e.row_version_ref) END AS receipt_fields
+        pub._receipt_fields(b.receipt_fields,e.component_kind,b.schema_version,e.row_version_ref) AS receipt_fields
    FROM pub.release_manifest_entry e
    LEFT JOIN pub._basis_sources b ON b.kind=e.component_kind AND b.version_id=e.row_version_ref;
 REVOKE ALL ON pub._release_basis FROM PUBLIC;

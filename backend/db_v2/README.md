@@ -232,6 +232,32 @@ that set, recursive selection resolves them across the catalog. See the
 same [tests](tests/test_0513_registry.py) for per-transaction read counts
 and comparison with 0012 on dated joint programs.
 
+### Scope of an academic release after 0013
+
+* Independent participation still has its own identity and period. An
+  implementation role copied from a signer now has an immutable foreign key
+  to that signer. It is included only when the implementation uses that
+  agreement and the signer is in scope. Two disjoint windows and a direct
+  assignment can coexist. Each independent role remains unique. The
+  application still checks authority over the full history of the object.
+* On an upgrade, 0006–0012 used deterministic IDs for copied roles. For
+  those legacy keys, selection requires a matching role and access scope on
+  a current signer. No signer ID is fabricated. A later exact reference
+  takes precedence. Untagged older IDs cannot prove the method of creation
+  and retain their prior treatment. Review the original records before
+  relying on them as evidence of independent participation. Old canonical
+  entries and ingestion digests omit the new nullable field. The
+  [upgrade test](tests/test_0513_agreement_scope.py) compares both.
+* A correction also displaces earlier ancestors through an intermediate
+  version that does not apply on the business date. The rule covers
+  implementation and campus ownership, designations and taxonomy editions.
+  Inclusion can therefore differ from 0012 on these histories. Earlier
+  validations still refer to the original manifests and evidence.
+* Ordinary field names including `x`, `v`, `t` and SQL keywords are valid.
+  [The import tests](tests/test_0513_names.py) cover typed normalization,
+  receipts on replay, publication and readback. Retry a failed operation
+  with its original keys and unchanged input after the upgrade.
+
 ### 0012 application contracts
 
 * Migrations 0001–0012 remain immutable. Use a dedicated test clone, verify

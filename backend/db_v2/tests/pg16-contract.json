@@ -225,7 +225,7 @@
   "prg.implementation i implementation_pkey": "CREATE UNIQUE INDEX implementation_pkey ON prg.implementation USING btree (id)",
   "prg.implementation_campus i implementation_campus_pkey": "CREATE UNIQUE INDEX implementation_campus_pkey ON prg.implementation_campus USING btree (id)",
   "prg.implementation_participant c implementation_participant_role_check": "CHECK ((role = ANY (ARRAY['awarding'::text, 'partner'::text, 'participant'::text])))",
-  "prg.implementation_participant i implementation_participant_implementation_id_organization_i_key": "CREATE UNIQUE INDEX implementation_participant_implementation_id_organization_i_key ON prg.implementation_participant USING btree (implementation_id, organization_id, role)",
+  "prg.implementation_participant i implementation_member_key": "CREATE UNIQUE INDEX implementation_member_key ON prg.implementation_participant USING btree (implementation_id, organization_id, role, agreement_participant_id) NULLS NOT DISTINCT",
   "prg.implementation_participant i implementation_participant_pkey": "CREATE UNIQUE INDEX implementation_participant_pkey ON prg.implementation_participant USING btree (id)",
   "prg.implementation_unit c implementation_unit_relation_type_check": "CHECK ((relation_type = ANY (ARRAY['delivery'::text, 'responsible'::text, 'other'::text])))",
   "prg.implementation_unit i implementation_unit_pkey": "CREATE UNIQUE INDEX implementation_unit_pkey ON prg.implementation_unit USING btree (id)",

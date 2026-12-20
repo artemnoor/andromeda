@@ -105,7 +105,7 @@ def main(argv=None):
         cmd.add_argument(
             "--complete",
             action="store_true",
-            help="Require a self-contained bundle on a fresh 0012",
+            help="Require a self-contained bundle on a fresh installation",
         )
         if name == "compile":
             cmd.add_argument(

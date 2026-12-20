@@ -246,7 +246,9 @@ def register(metadata):
             "implementation_id",
             "organization_id",
             "role",
-            name="implementation_participant_implementation_id_organization_i_key",
+            "agreement_participant_id",
+            name="implementation_member_key",
+            postgresql_nulls_not_distinct=True,
         )
     )
 
