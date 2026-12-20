@@ -63,6 +63,28 @@ def _names(header, columns, allowed, unused):
     return names
 
 
+def _allowed(schema, pinned):
+    allowed = set(COLUMNS)
+    if pinned:
+        allowed.difference_update({"kind", "version"})
+    for fields in schema.values():
+        allowed.update("fields." + field for field in fields)
+    return allowed
+
+
+def check_bindings(columns, contract, key_field):
+    """Check a pinned layout without opening or reading any data rows."""
+    fields = contract.spec()["fields"]
+    names = _names(list(columns), columns, _allowed({contract: fields}, True), set())
+    missing = [
+        k
+        for k, rule in fields.items()
+        if rule.get("required", True) and k != key_field and "fields." + k not in names
+    ]
+    if missing:
+        raise ContractError("unmapped required fields: " + ", ".join(sorted(missing)))
+
+
 def _cell(value, name, typ):
     try:
         return TYPES[typ].cell(value)
@@ -72,14 +94,8 @@ def _cell(value, name, typ):
 
 def records(stream, contracts, resolve, delimiter, columns, unused, *, sheet=None):
     """Yield data or a row error. Never echo the original data in diagnostics."""
-    allowed = set(COLUMNS)
-    if sheet is not None:
-        allowed.difference_update({"kind", "version"})
-    schema = {}
-    for c in contracts:
-        fields = c.spec()["fields"]
-        schema[c] = fields
-        allowed.update("fields." + field for field in fields)
+    schema = {c: c.spec()["fields"] for c in contracts}
+    allowed = _allowed(schema, sheet is not None)
     reader = csv.reader(stream, delimiter=_delimiter(delimiter), strict=True)
     try:
         header = next(reader, [])

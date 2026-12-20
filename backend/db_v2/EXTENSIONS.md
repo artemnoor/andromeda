@@ -133,6 +133,61 @@ See the [end-to-end test](tests/test_0513_layout.py) for installation,
 role connections, distinct evidence per row, reversed replay, publication,
 exact decimal reads and verification.
 
+## Add columns and correct existing subjects
+
+The next [library export](examples/library/revised/volumes.tsv) reorders the
+original columns, adds a binding description and supplies one extra volume.
+To draft an additive change from a reviewed layout, run the following from
+`backend/db_v2` with a new destination directory.
+
+```powershell
+andromeda-types evolve examples/library/revised/volumes.tsv examples/library/contracts --layout examples/library/layout.json -o library-next
+andromeda-types check library-next/contracts --complete
+andromeda-types plan examples/library/revised/volumes.tsv library-next/contracts --include examples/library/shelves.csv --layout library-next/layout.json --preview
+```
+
+The preview covers two shelves at version 1 and three volumes at version 2.
+Only the header is read by `evolve`. It copies the supplied declarations to
+JSON, preserves old rules and adds optional text fields to one new version.
+The new directory contains its own layout. Source names, links, precise
+decimal constraints, mapped keys and prior versions are retained. The source
+filename identifies a sheet. All sheets of the affected kind must use the
+latest supplied version and will advance together. Removed or renamed
+columns require explicit review. Check the names, types and evidence for the
+new fields before installation. Repeat with the next layout for another
+table. To perform the same operation in Python, call
+`bundle.evolve(path, layout=layout_path, output=destination)`.
+
+For a reviewed set of corrections, use the actual result of the previous
+write. Provide exactly one binding for each input key. A previous receipt
+identifies the subject and version being corrected. Explicit `None` at a
+key requests the ordinary create operation with its original replay key.
+Missing bindings, extra keys and pre-specified targets are rejected. The
+example assumes an installed second package, fresh row evidence, a writer
+and a prior result from the first package.
+
+```python
+next_bundle = Bundle.load("library-next/contracts")
+items = next_bundle.read(
+    "examples/library/revised/volumes.tsv", "examples/library/shelves.csv",
+    layout="library-next/layout.json", evidence=new_evidence,
+)
+bindings = {**previous_result, "ext_volume:003": None}
+updated = writer.revise(items, previous=bindings, edition="release-02")
+```
+
+The four carried rows each make a new assertion with their own evidence,
+even if a field value stayed the same. The fifth row creates a subject.
+No missing row is interpreted as a deletion. When correcting only a subset,
+supply that subset with the corresponding bindings and resolve outside
+links to their reviewed UUIDs. Check key-to-subject correspondence before
+writing. A mapping from a source code to its subject is adapter input.
+The database checks the supplied identity, parent, period, organization,
+access and provenance. Reuse the same edition, bindings and inputs after
+an interruption. A change to a completed correction needs a new edition
+and the correct parent. The [end-to-end test](tests/test_0513_evolve.py)
+shows both releases, a replay in reverse order and a conflicting retry.
+
 ## Import a spreadsheet export
 
 Start with a UTF-8 table. The header includes the input key, business

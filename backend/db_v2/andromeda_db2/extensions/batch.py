@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Iterable, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from uuid import UUID
 
@@ -186,6 +188,48 @@ def _phase(endpoint):
             yield endpoint
 
 
+def _edition_key(edition, key):
+    """Bound the database key. The tuple keeps source labels unambiguous."""
+    label = json.dumps([edition, key], ensure_ascii=False, separators=(",", ":"))
+    return "revision-v1:" + hashlib.sha256(label.encode("utf-8")).hexdigest()
+
+
+def _bind_previous(items, previous):
+    if not isinstance(previous, Mapping):
+        raise ContractError("previous must map every input key to a receipt or None")
+    bound = []
+    for number, item in enumerate(items, 1):
+        if (
+            not isinstance(item, Item)
+            or not nonempty(item.key)
+            or item.key not in previous
+        ):
+            raise ContractError(f"row {number} requires an explicit previous binding")
+        if item.entity_id is not None or item.supersedes_version_id is not None:
+            raise ContractError(f"row {number} already specifies a target")
+        prior = previous[item.key]
+        if prior is not None:
+            if (
+                not isinstance(prior, Mapping)
+                or not isinstance(item.contract, Contract)
+                or prior.get("kind") != item.contract.kind
+                or type(prior.get("schema_version")) is not int
+                or not 1 <= prior["schema_version"] <= item.contract.version
+                or prior.get("entity_id") is None
+                or prior.get("version_id") is None
+            ):
+                raise ContractError(f"row {number} requires a matching typed receipt")
+            item = replace(
+                item,
+                entity_id=prior["entity_id"],
+                supersedes_version_id=prior["version_id"],
+            )
+        bound.append(item)
+    if {item.key for item in bound} != set(previous):
+        raise ContractError("previous contains keys absent from the input")
+    return prepare(bound)
+
+
 @dataclass(frozen=True, repr=False)
 class Writer:
     """Use independent application connections or two writers from one bound import.
@@ -202,7 +246,22 @@ class Writer:
     importer_token: str
 
     def write(self, items: Iterable[Item]) -> dict[str, dict]:
-        ordered = prepare(items)
+        return self._write(prepare(items), None)
+
+    def revise(
+        self, items: Iterable[Item], *, previous: Mapping, edition: str
+    ) -> dict[str, dict]:
+        """Apply reviewed corrections while preserving business keys and local references.
+
+        Supply the prior result at each corrected key and explicit None at
+        each new key. Reuse edition and previous unchanged to retry this request.
+        This operation never infers deletion, equality or permission.
+        """
+        if not nonempty(edition):
+            raise ContractError("a stable edition label is required")
+        return self._write(_bind_previous(items, previous), edition)
+
+    def _write(self, ordered, edition):
         org = self.organization_id
         for endpoint, operation in ((self.editor, "edit"), (self.importer, "ingest")):
             conn = endpoint.connection if isinstance(endpoint, RunWriter) else endpoint
@@ -244,7 +303,10 @@ class Writer:
                         observation_id=item.observation_id,
                         decision_id=item.decision_id,
                         schema_version=item.contract.version,
-                        key=item.key,
+                        key=_edition_key(edition, item.key)
+                        if edition is not None
+                        and item.supersedes_version_id is not None
+                        else item.key,
                         entity_id=item.entity_id,
                         supersedes_version_id=item.supersedes_version_id,
                         period=BusinessPeriod.from_item(item),

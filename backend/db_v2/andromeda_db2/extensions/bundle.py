@@ -11,7 +11,7 @@ from uuid import UUID
 
 from .batch import Item, Ref, _ordered
 from .contract import Contract, ContractError, _unknown, install_order
-from .layout import Sources
+from .layout import Sources, evolve
 from .tabular import COLUMNS
 
 _ENVELOPE = frozenset(COLUMNS) | {"fields"}
@@ -95,6 +95,10 @@ class Bundle:
                     yield path
 
         return cls(Contract.load(p) for p in sources())
+
+    def evolve(self, path: str | Path, *, layout, output: str | Path) -> Contract:
+        """Draft a new package from a changed header and a reviewed layout."""
+        return evolve(path, layout, output, self.contracts, self._resolve)
 
     def prerequisites(self) -> list[tuple[str, int]]:
         """Minimum installed prerequisites missing from the package itself."""

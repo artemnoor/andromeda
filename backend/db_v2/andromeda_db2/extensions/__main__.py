@@ -69,6 +69,16 @@ def main(argv=None):
         action="store_true",
         help="Report missing observations and decisions without supplying IDs",
     )
+    change = commands.add_parser(
+        "evolve",
+        help="Draft the next schema from extra columns without rewriting earlier versions",
+    )
+    change.add_argument("table", type=Path)
+    change.add_argument("paths", nargs="+", type=Path)
+    change.add_argument("--layout", type=Path, required=True)
+    change.add_argument(
+        "-o", "--output", type=Path, required=True, help="New package directory"
+    )
     draft = commands.add_parser(
         "scaffold", help="Draft a contract and mapping from a CSV or TSV header"
     )
@@ -141,6 +151,14 @@ def main(argv=None):
                 preview=args.preview,
             )
             print(json.dumps(result, indent=2))
+        elif args.action == "evolve":
+            bundle = Bundle.load(*args.paths)
+            successor = bundle.evolve(
+                args.table, layout=args.layout, output=args.output
+            )
+            print(
+                f"{successor.kind} v{successor.version} drafted. Review the new optional text fields."
+            )
         elif args.action == "scaffold":
             scaffold(
                 args.table,

@@ -15,6 +15,8 @@ before applying it to an isolated database with existing rows.
 For existing CSV or TSV files, [draft a type from the headers and preview
 linked tables](EXTENSIONS.md#start-from-a-table-you-already-have) offline.
 
+Для нового источника данных см. [пошаговый пример на русском](QUICKSTART.ru.md).
+
 ## Layout
 
 - `andromeda_db2/config.py` — isolated target guard. Migrations require:

@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 import csv
-import json
 from collections.abc import Mapping
+from copy import deepcopy
 from dataclasses import dataclass
 from itertools import count
 from pathlib import Path
 
-from .codec import ContractError, parse_json
+from .codec import ContractError, parse_json, render_json
 from .contract import Contract, valid_field_name
 from .fields import nonempty
-from .tabular import header_map, json_lines, records
+from .tabular import check_bindings, header_map, json_lines, records
 
 SEPARATORS = {"comma": ",", "semicolon": ";", "tab": "\t"}
 
@@ -117,6 +117,7 @@ class Sheet:
             or "fields." + key_field in columns.values()
         ):
             raise ContractError("key_field requires an otherwise unmapped text field")
+        check_bindings(columns, contract, key_field)
         return cls(contract, columns, SEPARATORS[sep], frozenset(links), key_field)
 
     def resolve(self, data):
@@ -143,23 +144,58 @@ class Sheet:
         return [key(v) for v in values]
 
 
+def _header(path, delimiter):
+    if path.suffix.lower() not in (".csv", ".tsv"):
+        raise ContractError("expected CSV or TSV input")
+    with path.open(encoding="utf-8-sig", newline="") as src:
+        try:
+            header = next(csv.reader(src, delimiter=delimiter, strict=True), [])
+        except csv.Error:
+            raise ContractError("malformed header") from None
+    if not header or not all(map(nonempty, header)) or len(set(header)) != len(header):
+        raise ContractError("missing or duplicate column")
+    return header
+
+
+def _add_fields(header, columns, fields, *, optional):
+    """Reuse the reviewed mapping, including generated names, through reordering."""
+    reserved = set(header)
+    generated = (f"column_{i}" for i in count(1))
+    for label in header:
+        if label in columns:
+            continue
+        name = label
+        if not valid_field_name(name) or name in fields:
+            name = next(k for k in generated if k not in fields and k not in reserved)
+        fields[name] = {"type": "text", "description": label}
+        if optional:
+            fields[name]["required"] = False
+        columns[label] = "fields." + name
+
+
+def _write_draft(output, schemas, mapping):
+    """Serialize exact numerics before creating a new output directory."""
+    output = Path(output)
+    files = {
+        f"contracts/{name}.json": render_json(spec) for name, spec in schemas.items()
+    }
+    files["layout.json"] = render_json(mapping)
+    output.mkdir()
+    (output / "contracts").mkdir()
+    for name, data in files.items():
+        with (output / name).open("x", encoding="utf-8", newline="\n") as out:
+            out.write(data + "\n")
+
+
 def scaffold(
     path, kind, channel, key_column, output, separator=None, *, key_field=None
 ):
     """Draft an editable schema using the header alone. Never infer types from data."""
-    path, output = Path(path), Path(output)
-    if path.suffix.lower() not in (".csv", ".tsv"):
-        raise ContractError("expected CSV or TSV input")
+    path = Path(path)
     separator = separator or default_separator(path)
-    with path.open(encoding="utf-8-sig", newline="") as src:
-        try:
-            header = next(
-                csv.reader(src, delimiter=SEPARATORS[separator], strict=True), []
-            )
-        except csv.Error:
-            raise ContractError("malformed header") from None
-    if not all(map(nonempty, header)) or len(set(header)) != len(header):
-        raise ContractError("missing or duplicate column")
+    if separator not in SEPARATORS:
+        raise ContractError("expected comma, semicolon or tab")
+    header = _header(path, SEPARATORS[separator])
     if key_column not in header:
         raise ContractError("key column not found")
     columns = {key_column: "key"}
@@ -168,28 +204,60 @@ def scaffold(
         if not valid_field_name(key_field):
             raise ContractError("key_field requires a valid field name")
         fields[key_field] = {"type": "text", "description": key_column}
-    reserved = set(header)
-    generated = (f"column_{i}" for i in count(1))
-    for label in header:
-        if label == key_column:
-            continue
-        name = label
-        if not valid_field_name(name) or name in fields:
-            name = next(k for k in generated if k not in fields and k not in reserved)
-        fields[name] = {"type": "text", "description": label}
-        columns[label] = "fields." + name
+    _add_fields(header, columns, fields, optional=False)
     schema = {"kind": kind, "version": 1}
     contract = Contract({**schema, "channel": channel, "fields": fields})
     mapping = {path.name: {**schema, "columns": columns, "separator": separator}}
     if key_field is not None:
         mapping[path.name]["key_field"] = key_field
-    output.mkdir()
-    folder = output / "contracts"
-    folder.mkdir()
-    for dest, data in (
-        (folder / f"{contract.kind}.json", contract.spec()),
-        (output / "layout.json", mapping),
+    _write_draft(output, {contract.kind: contract.spec()}, mapping)
+
+
+def _review_layout(layout, resolve):
+    if isinstance(layout, (str, Path)):
+        layout = parse_json(Path(layout).read_text(encoding="utf-8-sig"))
+    if not isinstance(layout, Mapping) or not all(isinstance(k, str) for k in layout):
+        raise ContractError("a layout with named sources is required")
+    paths = [Path(name) for name in layout]
+    mapping = {name: deepcopy(sheet) for name, sheet in layouts(layout, paths).items()}
+    sheets = {}
+    for path in paths:
+        sheet = Sheet.from_spec(path, mapping[path.name], resolve)
+        sheets[path.name] = sheet
+    return mapping, sheets
+
+
+def evolve(path, layout, output, contracts, resolve):
+    """Publish a draft containing all supplied versions and one additive successor."""
+    path = Path(path)
+    mapping, sheets = _review_layout(layout, resolve)
+    if path.name not in sheets:
+        raise ContractError("the updated table must keep its source filename")
+    target = sheets[path.name]
+    parent = target.contract
+    latest = max(c.version for c in contracts if c.kind == parent.kind)
+    if any(
+        s.contract.kind == parent.kind and s.contract.version != latest
+        for s in sheets.values()
     ):
-        with dest.open("x", encoding="utf-8", newline="\n") as out:
-            json.dump(data, out, ensure_ascii=False, indent=2)
-            out.write("\n")
+        raise ContractError(
+            "all sheets of this type must use the latest version in the bundle"
+        )
+    header = _header(path, target.delimiter)
+    if not target.columns.keys() <= set(header):
+        raise ContractError("missing previous columns, review renames explicitly")
+    if target.columns.keys() == set(header):
+        raise ContractError("no new columns")
+    spec = parent.spec()
+    spec["version"] += 1
+    columns = dict(target.columns)
+    _add_fields(header, columns, spec["fields"], optional=True)
+    successor = Contract(spec)
+    successor.successor_fields(parent)
+    for name, sheet in sheets.items():
+        if sheet.contract.kind == parent.kind:
+            mapping[name]["version"] = successor.version
+    mapping[path.name]["columns"] = columns
+    schemas = {f"{c.kind}.v{c.version}": c.spec() for c in (*contracts, successor)}
+    _write_draft(output, schemas, mapping)
+    return successor
