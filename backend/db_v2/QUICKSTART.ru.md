@@ -64,6 +64,33 @@ andromeda-types compile library-next/contracts --complete --transaction -o libra
 
 Проверьте `library-next/contracts/ext_volume.v2.json` и `library-next/layout.json`. Ожидаются две полки первой версии и три книги второй. Новая колонка становится необязательным текстом. Для переименования или удаления столбца потребуется явное сопоставление. Пакет сохраняет прежние версии. Проверяйте новую декларацию до установки. Сгенерированный SQL предназначен для проверки и плановой установки владельцем в изолированной DB 2.0.
 
+## Подключить совершенно новую таблицу
+
+Проведём [две встречи с читателями](examples/library/readings.tsv). Каждой встрече нужна ссылка на книгу. Исходные коды встреч и книг совпадают. В карте у них разные типы, поэтому ключи остаются разными.
+
+Продолжите в каталоге, где выполнили `evolve`. Если начали сразу с этого шага, замените `library-next` на `examples/library`, а `revised/volumes.tsv` на `volumes.tsv`. Так получится шесть строк вместо семи.
+
+```powershell
+andromeda-types add examples/library/readings.tsv library-next/contracts --layout library-next/layout.json --kind ext_reading --channel library --key-column "Код" --key-field code --link "Книга" volume volumes.tsv --field "Дата" day date --field "Мест" seats integer -o library-events
+andromeda-types check library-events/contracts --complete
+andromeda-types plan examples/library/readings.tsv library-events/contracts --include examples/library/revised/volumes.tsv --include examples/library/shelves.csv --layout library-events/layout.json --preview
+andromeda-types compile library-events/contracts --complete --transaction -o library-events/install.sql
+```
+
+В `library-events` сохраняются обе схемы книги и схема полки. Добавляется только тип `ext_reading` с первой версией. Команда `add` читает заголовок новой таблицы и ранее проверенную карту. `plan` читает строки, проверяет даты, целые числа и все ссылки. Для реальной записи потребуются подтверждения происхождения.
+
+| Что есть в таблице | Как задать при создании |
+|---|---|
+| Код из другой таблицы | `--link "Книга" volume volumes.tsv` берёт тип и поставщика из карты книг |
+| Несколько кодов в одной ячейке | `--link-list "Книги" books volumes.tsv` ожидает массив JSON из строк |
+| Готовый UUID организации | `--reference "Вуз" university organization` проверяет формат и объявляет целевой тип |
+| Необязательное значение | `--field "Мест" seats integer --optional "Мест"` |
+| Предметный интервал строки | `--metadata "С" valid_from --metadata "До" valid_to` задаёт включённое начало и исключённый конец |
+
+Остальные столбцы по умолчанию становятся текстом. Если нужно добавить к старой таблице ссылку или поле другого типа, укажите `--link`, `--link-list`, `--reference` или `--field` в команде `evolve`. Такие новые поля всегда необязательны. Для другого поставщика укажите `--namespace` при создании его таблицы.
+
+Если книги уже записаны, передайте `plan` только файл встреч с `--partial --known` и квитанциями книг. [Сквозной тест](tests/test_0513_add_table.py) проверяет этот путь, сохранность старого выпуска и повторную публикацию.
+
 ## Как записывать и исправлять
 
 Владелец устанавливает пакет одной транзакцией через `Bundle.install` либо проверенную миграцию. Для повторяющейся загрузки нужны роли редактора и импортёра. Пакет связывает каждую строку с наблюдением и решением по её ключу. Для завершённого импорта используйте `RunWriter` в обеих ролях, сохраняйте ключи и повторяйте неизменённые команды при восстановлении.
@@ -77,7 +104,7 @@ andromeda-types compile library-next/contracts --complete --transaction -o libra
 Подробные примеры работы с соединениями есть в [руководстве SDK](EXTENSIONS.md) и [сквозном тесте](tests/test_0513_evolve.py). Для проверки от первого импорта до повторной верификации обоих выпусков выполните в подготовленной [изолированной среде PostgreSQL 16.12](README.md#tests) следующую команду.
 
 ```powershell
-python -m pytest -q tests/test_0513_evolve.py tests/test_0513_layout.py tests/test_0513_names.py tests/test_0513_incremental.py tests/test_0513_source_names.py
+python -m pytest -q tests/test_0513_evolve.py tests/test_0513_layout.py tests/test_0513_names.py tests/test_0513_incremental.py tests/test_0513_source_names.py tests/test_0513_add_table.py
 ```
 
 Универсальная декларация покрывает перечисленные типы и правила. Для нового физического типа, собственной процедуры согласования, циклического создания связанных сущностей или нового бизнес-инварианта понадобится отдельная проверяемая реализация. Историю уже опубликованных данных сохраняйте вместе с исходными свидетельствами.

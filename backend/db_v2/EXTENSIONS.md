@@ -74,8 +74,8 @@ python -m andromeda_db2.extensions plan examples/library/shelves.csv draft/contr
 ```
 
 `scaffold` reads only the UTF-8 header and produces an editable JSON
-contract under `draft/contracts` plus a separate input mapping. The initial
-fields are required text. Review their types, names, descriptions, evidence
+contract under `draft/contracts` plus a separate input mapping. By default, the
+initial fields are required text. Review their types, names, descriptions, evidence
 and optionality. If you rename a field, update its mapping too. The selected
 key is used for idempotency. The optional `--key-field code` also preserves
 it as a text field without a kind prefix. In a hand-written layout set
@@ -134,6 +134,65 @@ result = writer.write(items)
 See the [end-to-end test](tests/test_0513_layout.py) for installation,
 role connections, distinct evidence per row, reversed replay, publication,
 exact decimal reads and verification.
+
+## Add a linked table to a reviewed package
+
+The [reading sessions](examples/library/readings.tsv) have their own codes,
+a book code, a date and a seat count. Keep the two original files unchanged.
+Starting from the original two-table layout, run
+
+```powershell
+andromeda-types add examples/library/readings.tsv examples/library/contracts --layout examples/library/layout.json --kind ext_reading --channel library --key-column "Код" --key-field code --link "Книга" volume volumes.tsv --field "Дата" day date --field "Мест" seats integer -o readings
+andromeda-types check readings/contracts --complete
+andromeda-types plan examples/library/readings.tsv readings/contracts --include examples/library/volumes.tsv --include examples/library/shelves.csv --layout readings/layout.json --preview
+```
+
+This produces a third kind. Preview covers two sessions, two volumes and
+two shelves. Specify the target **file label** in `--link`. The draft uses
+its reviewed kind and supplier namespace, even when the new table has a
+different namespace. `--link-list` accepts a JSON array of source codes.
+Use `--reference HEADER FIELD KIND` for a UUID already assigned to a subject,
+including any of the built-in kinds listed by `andromeda-types targets`.
+
+`--field HEADER FIELD TYPE` specifies a typed column. Use `--optional HEADER`
+for an explicitly named field or link that can be absent. Use
+`--metadata HEADER valid_from` and `--metadata HEADER valid_to` to map dates
+that govern the whole row. These options also work when drafting the first
+sheet with `scaffold`, except for links to other input files. Omitted
+headings become text fields. Check the draft before installing it.
+
+The same operation in Python permits a full field definition, including
+an exact decimal bound, an enumeration or an ordering constraint.
+
+```python
+from andromeda_db2.extensions import Bundle, Column
+
+catalog = Bundle.load("examples/library/contracts")
+new_type = catalog.add_table(
+    "examples/library/readings.tsv",
+    layout="examples/library/layout.json", output="reading-draft",
+    kind="ext_reading", channel="library", key_column="Код", key_field="code",
+    bindings={
+        "Книга": Column.link("volume", "volumes.tsv"),
+        "Дата": Column("day", {"type": "date"}),
+        "Мест": Column("seats", {"type": "integer", "min": 1}),
+    },
+)
+```
+
+The input bundle stays unchanged. Load the new contracts directory before
+using the new layout. Each source label and each kind being added must be
+new. Input data is read during preview or import. The draft operation reads
+the new header and the reviewed specifications only. Existing customers
+can keep their previous typed receipts. Send just the new file with
+`partial=True` and `known=prior_receipts`, as illustrated in the
+[installation and replay test](tests/test_0513_add_table.py).
+
+To add typed fields or links to an existing sheet, pass the same `bindings`
+to `Bundle.evolve` or use `--field`, `--reference`, `--link`, `--link-list`
+with `evolve`. New columns in that path are optional. An existing field or
+row-level metadata cannot be remapped this way. Preserve all earlier
+versions of the supplied package when reviewing changes.
 
 ## Keep overlapping supplier codes distinct
 
@@ -211,7 +270,7 @@ andromeda-types plan examples/library/revised/volumes.tsv library-next/contracts
 
 The preview covers two shelves at version 1 and three volumes at version 2.
 Only the header is read by `evolve`. It copies the supplied declarations to
-JSON, preserves old rules and adds optional text fields to one new version.
+JSON, preserves old rules and by default adds optional text fields to one new version.
 The new directory contains its own layout. Source names, links, precise
 decimal constraints, mapped keys and prior versions are retained. The source
 filename identifies a sheet. All sheets of the affected kind must use the

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .bundle import Bundle
 from .codec import render_json
+from .columns import Column
 from .contract import Contract, ContractError, builtin_kinds, parse_json
 from .layout import SEPARATORS, default_separator, scaffold
 from .tabular import template
@@ -48,6 +49,134 @@ def _records(path: Path, contract: Contract) -> int:
                 print(f"{path.name}:{index}: {error}", file=sys.stderr)
     print(f"{contract.kind} v{contract.version}: {checked} rows, {bad} invalid")
     return int(bool(bad) or checked == 0)
+
+
+def _draft_commands(commands):
+    draft = commands.add_parser(
+        "scaffold", help="Draft a contract and mapping from a CSV or TSV header"
+    )
+    add = commands.add_parser(
+        "add", help="Add a linked source and type to a reviewed package"
+    )
+    change = commands.add_parser(
+        "evolve",
+        help="Draft the next schema from extra columns without rewriting earlier versions",
+    )
+    for command in (draft, add, change):
+        command.add_argument("table", type=Path)
+        command.add_argument(
+            "-o", "--output", type=Path, required=True, help="New package directory"
+        )
+        command.add_argument(
+            "--field",
+            nargs=3,
+            action="append",
+            metavar=("HEADER", "NAME", "TYPE"),
+            help="Declare a typed source column, e.g. --field Count copies integer",
+        )
+        command.add_argument(
+            "--reference",
+            nargs=3,
+            action="append",
+            metavar=("HEADER", "NAME", "KIND"),
+            help="Reference an existing subject by UUID",
+        )
+    for command in (add, change):
+        command.add_argument("paths", nargs="+", type=Path)
+        command.add_argument("--layout", type=Path, required=True)
+        for option, description in (
+            ("--link", "Link a source key to an earlier table"),
+            ("--link-list", "Link a JSON array of keys to an earlier table"),
+        ):
+            command.add_argument(
+                option,
+                nargs=3,
+                action="append",
+                metavar=("HEADER", "NAME", "TABLE"),
+                help=description,
+            )
+    for command in (draft, add):
+        command.add_argument("--kind", required=True)
+        command.add_argument("--channel", required=True)
+        command.add_argument("--key-column", required=True)
+        command.add_argument(
+            "--key-field", help="Keep a separate text field with the source key"
+        )
+        command.add_argument("--separator", choices=SEPARATORS)
+        command.add_argument(
+            "--namespace", help="Stable source name for keys and links"
+        )
+        command.add_argument(
+            "--metadata",
+            nargs=2,
+            action="append",
+            metavar=("HEADER", "ATTRIBUTE"),
+            help="Map metadata, e.g. --metadata Start valid_from",
+        )
+        command.add_argument(
+            "--optional",
+            action="append",
+            metavar="HEADER",
+            help="Allow an explicitly mapped field or link to be absent",
+        )
+
+
+def _bindings(args):
+    values = {}
+    optional = set(getattr(args, "optional", None) or ())
+
+    def bind(header, value):
+        if header in values:
+            raise ContractError(f"duplicate mapping of {header!r}")
+        if header in optional and isinstance(value, Column):
+            value = Column(value.name, {**value.rule, "required": False}, value.source)
+            optional.remove(header)
+        values[header] = value
+
+    for header, name, typ in args.field or ():
+        bind(header, Column(name, {"type": typ}))
+    for header, name, target in args.reference or ():
+        bind(header, Column(name, {"type": "reference", "target": target}))
+    for flag in ("link", "link_list"):
+        for header, name, table in getattr(args, flag, None) or ():
+            bind(header, Column.link(name, table, many=flag == "link_list"))
+    for header, attribute in getattr(args, "metadata", None) or ():
+        bind(header, attribute)
+    if optional:
+        raise ContractError(
+            f"--optional needs an explicit field or link for {sorted(optional)}"
+        )
+    return values
+
+
+def _draft(args):
+    options = {"output": args.output, "bindings": _bindings(args)}
+    if args.action == "evolve":
+        contract = Bundle.load(*args.paths).evolve(
+            args.table, layout=args.layout, **options
+        )
+        print(
+            f"{contract.kind} v{contract.version} drafted. Review the new optional fields."
+        )
+        return
+
+    options.update(
+        kind=args.kind,
+        channel=args.channel,
+        key_column=args.key_column,
+        separator=args.separator,
+        key_field=args.key_field,
+        namespace=args.namespace,
+    )
+    if args.action == "scaffold":
+        scaffold(args.table, **options)
+    else:
+        contract = Bundle.load(*args.paths).add_table(
+            args.table, layout=args.layout, **options
+        )
+        print(
+            f"{contract.kind} v{contract.version} added to draft. Review fields and links."
+        )
 
 
 def main(argv=None):
@@ -97,35 +226,10 @@ def main(argv=None):
         action="store_true",
         help="Report missing observations and decisions without supplying IDs",
     )
-    change = commands.add_parser(
-        "evolve",
-        help="Draft the next schema from extra columns without rewriting earlier versions",
+    _draft_commands(commands)
+    plan.add_argument(
+        "--namespace", help="Stable source name for keys and links in a table layout"
     )
-    change.add_argument("table", type=Path)
-    change.add_argument("paths", nargs="+", type=Path)
-    change.add_argument("--layout", type=Path, required=True)
-    change.add_argument(
-        "-o", "--output", type=Path, required=True, help="New package directory"
-    )
-    draft = commands.add_parser(
-        "scaffold", help="Draft a contract and mapping from a CSV or TSV header"
-    )
-    draft.add_argument("table", type=Path)
-    draft.add_argument("--kind", required=True)
-    draft.add_argument("--channel", required=True)
-    draft.add_argument("--key-column", required=True)
-    draft.add_argument(
-        "--key-field", help="Keep a separate text field with the source key"
-    )
-    draft.add_argument("--separator", choices=SEPARATORS)
-    draft.add_argument(
-        "-o", "--output", type=Path, required=True, help="New directory for the drafts"
-    )
-    for command in (draft, plan):
-        command.add_argument(
-            "--namespace",
-            help="Stable source name for keys and links in a table layout",
-        )
     sheet = commands.add_parser(
         "template", help="Create a flat CSV or TSV input from a declaration"
     )
@@ -186,25 +290,8 @@ def main(argv=None):
                 evidence_template=args.evidence_template,
             )
             print(json.dumps(result, indent=2))
-        elif args.action == "evolve":
-            bundle = Bundle.load(*args.paths)
-            successor = bundle.evolve(
-                args.table, layout=args.layout, output=args.output
-            )
-            print(
-                f"{successor.kind} v{successor.version} drafted. Review the new optional text fields."
-            )
-        elif args.action == "scaffold":
-            scaffold(
-                args.table,
-                args.kind,
-                args.channel,
-                args.key_column,
-                args.output,
-                args.separator,
-                key_field=args.key_field,
-                namespace=args.namespace,
-            )
+        elif args.action in ("scaffold", "add", "evolve"):
+            _draft(args)
         elif args.action == "template":
             default = default_separator(args.output)
             _output(

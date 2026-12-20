@@ -7,11 +7,11 @@ import re
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass
-from itertools import count
 from pathlib import Path
 
 from .codec import ContractError, parse_json, render_json
-from .contract import Contract, valid_field_name
+from .columns import bind_columns
+from .contract import Contract, install_order, valid_field_name
 from .fields import nonempty
 from .tabular import check_bindings, header_map, json_lines, records
 
@@ -215,22 +215,6 @@ def _header(path, delimiter):
     return header
 
 
-def _add_fields(header, columns, fields, *, optional):
-    """Reuse the reviewed mapping, including generated names, through reordering."""
-    reserved = set(header)
-    generated = (f"column_{i}" for i in count(1))
-    for label in header:
-        if label in columns:
-            continue
-        name = label
-        if not valid_field_name(name) or name in fields:
-            name = next(k for k in generated if k not in fields and k not in reserved)
-        fields[name] = {"type": "text", "description": label}
-        if optional:
-            fields[name]["required"] = False
-        columns[label] = "fields." + name
-
-
 def _write_draft(output, schemas, mapping):
     """Serialize exact numerics before creating a new output directory."""
     output = Path(output)
@@ -245,6 +229,37 @@ def _write_draft(output, schemas, mapping):
             out.write(data + "\n")
 
 
+def _draft_table(
+    path, kind, channel, key_column, separator, key_field, namespace, targets, bindings
+):
+    separator = default_separator(path) if separator is None else separator
+    if not isinstance(separator, str) or separator not in SEPARATORS:
+        raise ContractError("expected comma, semicolon or tab")
+    header = _header(path, SEPARATORS[separator])
+    if not isinstance(key_column, str) or key_column not in header:
+        raise ContractError("key column not found")
+    fields = {}
+    sheet = {
+        "kind": kind,
+        "version": 1,
+        "columns": {key_column: "key"},
+        "separator": separator,
+    }
+    if key_field is not None:
+        if not valid_field_name(key_field):
+            raise ContractError("key_field requires a valid field name")
+        fields[key_field] = {"type": "text", "description": key_column}
+        sheet["key_field"] = key_field
+    if namespace is not None:
+        sheet["namespace"] = _namespace(namespace)
+    bind_columns(header, sheet, fields, targets, bindings, additive=False)
+    contract = Contract(
+        {"kind": kind, "version": 1, "channel": channel, "fields": fields}
+    )
+    Sheet.from_spec(path, sheet, lambda _: contract)
+    return contract, sheet
+
+
 def scaffold(
     path,
     kind,
@@ -255,30 +270,14 @@ def scaffold(
     *,
     key_field=None,
     namespace=None,
+    bindings=None,
 ):
     """Draft an editable schema using the header alone. Never infer types from data."""
     path = Path(path)
-    separator = separator or default_separator(path)
-    if separator not in SEPARATORS:
-        raise ContractError("expected comma, semicolon or tab")
-    header = _header(path, SEPARATORS[separator])
-    if key_column not in header:
-        raise ContractError("key column not found")
-    columns = {key_column: "key"}
-    fields = {}
-    if key_field is not None:
-        if not valid_field_name(key_field):
-            raise ContractError("key_field requires a valid field name")
-        fields[key_field] = {"type": "text", "description": key_column}
-    _add_fields(header, columns, fields, optional=False)
-    schema = {"kind": kind, "version": 1}
-    contract = Contract({**schema, "channel": channel, "fields": fields})
-    mapping = {path.name: {**schema, "columns": columns, "separator": separator}}
-    if key_field is not None:
-        mapping[path.name]["key_field"] = key_field
-    if namespace is not None:
-        mapping = scoped_layout(mapping, namespace)
-    _write_draft(output, {contract.kind: contract.spec()}, mapping)
+    contract, sheet = _draft_table(
+        path, kind, channel, key_column, separator, key_field, namespace, {}, bindings
+    )
+    _write_draft(output, {contract.kind: contract.spec()}, {path.name: sheet})
 
 
 def _review_layout(layout, resolve):
@@ -303,7 +302,50 @@ def select_tables(layout, paths, resolve):
     return {name: mapping[name] for name in names}
 
 
-def evolve(path, layout, output, contracts, resolve):
+def _write_package(output, contracts, new_contract, mapping):
+    reviewed = install_order((*contracts, new_contract))
+    schemas = {f"{c.kind}.v{c.version}": c.spec() for c in reviewed}
+    _write_draft(output, schemas, mapping)
+    return new_contract
+
+
+def add_table(
+    path,
+    layout,
+    output,
+    contracts,
+    resolve,
+    *,
+    kind,
+    channel,
+    key_column,
+    separator,
+    key_field,
+    namespace,
+    bindings,
+):
+    """Append a source to a copy of the complete reviewed layout."""
+    path = Path(path)
+    mapping, sheets = _review_layout(layout, resolve)
+    if path.name in sheets:
+        raise ContractError("source filename is already in the layout")
+    if any(c.kind == kind for c in contracts):
+        raise ContractError("kind already exists, use evolve for new columns")
+    contract, mapping[path.name] = _draft_table(
+        path,
+        kind,
+        channel,
+        key_column,
+        separator,
+        key_field,
+        namespace,
+        sheets,
+        bindings,
+    )
+    return _write_package(output, contracts, contract, mapping)
+
+
+def evolve(path, layout, output, contracts, resolve, *, bindings=None):
     """Publish a draft containing all supplied versions and one additive successor."""
     path = Path(path)
     mapping, sheets = _review_layout(layout, resolve)
@@ -326,14 +368,12 @@ def evolve(path, layout, output, contracts, resolve):
         raise ContractError("no new columns")
     spec = parent.spec()
     spec["version"] += 1
-    columns = dict(target.columns)
-    _add_fields(header, columns, spec["fields"], optional=True)
+    bind_columns(
+        header, mapping[path.name], spec["fields"], sheets, bindings, additive=True
+    )
     successor = Contract(spec)
     successor.successor_fields(parent)
     for name, sheet in sheets.items():
         if sheet.contract.kind == parent.kind:
             mapping[name]["version"] = successor.version
-    mapping[path.name]["columns"] = columns
-    schemas = {f"{c.kind}.v{c.version}": c.spec() for c in (*contracts, successor)}
-    _write_draft(output, schemas, mapping)
-    return successor
+    return _write_package(output, contracts, successor, mapping)

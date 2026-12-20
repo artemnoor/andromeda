@@ -14,6 +14,8 @@ before applying it to an isolated database with existing rows.
 
 For existing CSV or TSV files, [draft a type from the headers and preview
 linked tables](EXTENSIONS.md#start-from-a-table-you-already-have) offline.
+Use [`add`](EXTENSIONS.md#add-a-linked-table-to-a-reviewed-package) to extend
+a package with an additional source and typed links to previous tables.
 
 Для нового источника данных см. [пошаговый пример на русском](QUICKSTART.ru.md).
 

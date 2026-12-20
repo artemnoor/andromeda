@@ -13,8 +13,9 @@ from uuid import UUID
 from ..sources import CapturedFile
 from .batch import Item, Ref, _ordered
 from .codec import render_json
+from .columns import Column
 from .contract import Contract, ContractError, _unknown, install_order
-from .layout import Sources, evolve, scoped_layout, select_tables
+from .layout import Sources, add_table, evolve, scoped_layout, select_tables
 from .tabular import COLUMNS
 
 
@@ -108,9 +109,48 @@ class Bundle:
 
         return cls(Contract.load(p) for p in sources())
 
-    def evolve(self, path: str | Path, *, layout, output: str | Path) -> Contract:
-        """Draft a new package from a changed header and a reviewed layout."""
-        return evolve(path, layout, output, self.contracts, self._resolve)
+    def add_table(
+        self,
+        path: str | Path,
+        *,
+        layout,
+        output: str | Path,
+        kind: str,
+        channel: str,
+        key_column: str,
+        separator: str | None = None,
+        key_field: str | None = None,
+        namespace: str | None = None,
+        bindings: Mapping[str, Column | str] | None = None,
+    ) -> Contract:
+        """Draft a linked type alongside every prior contract, preserving all inputs."""
+        return add_table(
+            path,
+            layout,
+            output,
+            self.contracts,
+            self._resolve,
+            kind=kind,
+            channel=channel,
+            key_column=key_column,
+            separator=separator,
+            key_field=key_field,
+            namespace=namespace,
+            bindings=bindings,
+        )
+
+    def evolve(
+        self,
+        path: str | Path,
+        *,
+        layout,
+        output: str | Path,
+        bindings: Mapping[str, Column] | None = None,
+    ) -> Contract:
+        """Draft a successor with optional fields for newly supplied columns."""
+        return evolve(
+            path, layout, output, self.contracts, self._resolve, bindings=bindings
+        )
 
     def prerequisites(self) -> list[tuple[str, int]]:
         """Minimum installed prerequisites missing from the package itself."""
