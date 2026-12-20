@@ -80,7 +80,7 @@ def test_upgrade_retries_whole_transaction_after_deadlock(before_receipts):
     assert "40P01" in result.stderr
     assert result.stderr.count("Running upgrade 0010_snapshot -> 0011_hardening") == 2
     with psycopg.connect(admin) as c:
-        assert _version(c) == [("0015_receipts",)]
+        assert _version(c) == [("0016_dependencies",)]
         assert c.execute(
             "SELECT to_regclass('ext.contract') IS NOT NULL"
         ).fetchone() == (True,)
@@ -108,7 +108,7 @@ def test_two_upgrades_wait_for_the_same_migration_plan(before_receipts):
     assert "Running upgrade" in one.stderr
     assert "Running upgrade" not in two.stderr
     with psycopg.connect(admin) as c:
-        assert _version(c) == [("0015_receipts",)]
+        assert _version(c) == [("0016_dependencies",)]
 
 
 @pytest.fixture

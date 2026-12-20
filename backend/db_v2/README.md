@@ -4,12 +4,12 @@ This directory is the isolated DB 2.0 contour of the product. It does not modify
 the existing DB 1.0 schema, migrations, backend, frontend or running databases.
 It implements the first physical academic core slice (Stage 05.1) on PostgreSQL 16.12.
 
-## Stage 05.1.3 acceptance · 0015_receipts
+## Stage 05.1.3 acceptance · 0016_dependencies
 
 [Start with the typed domain guide](EXTENSIONS.md) for a runnable equipment
 example, module boundaries, import retries, ownership, history, rules for
 upgrading a schema and publication of a new type. The current head is
-`0015_receipts`. See [the upgrade checklist](#stage-0513--upgrade-checklist)
+`0016_dependencies`. See [the upgrade checklist](#stage-0513--upgrade-checklist)
 before applying it to an isolated database with existing rows.
 
 For existing CSV or TSV files, [draft a type from the headers and preview
@@ -192,11 +192,11 @@ external key, observation or JSONB payload raises quarantine_conflict.
 
 ## Stage 05.1.3 · upgrade checklist
 
-Apply through `0015_receipts` with the guarded upgrade command above. Keep the
+Apply through `0016_dependencies` with the guarded upgrade command above. Keep the
 original clone, deployment timezone, DateStyle, a verified backup and the
 original writer settings for old releases. Test restoration separately. All
 new migrations are forward-only. Stop writers during upgrade. Check that the
-Alembic version is 0015_receipts, rerun upgrade, then run `python -m pytest tests`
+Alembic version is 0016_dependencies, rerun upgrade, then run `python -m pytest tests`
 from this directory with PostgreSQL 16.12 binaries and a full Git history.
 Tests create disposable databases. Each concurrent suite needs its own cluster
 and temporary directory. Never use shared application roles as test logins.
@@ -235,6 +235,26 @@ Use [CapturedFile](EXTENSIONS.md#capture-a-complete-local-delivery) for UTF-8
 CSV, TSV and JSONL deliveries supported by a single whole-file observation.
 It uses the existing SQL endpoints in 0015. Keep the original label, time,
 bytes and row keys for retries. No additional database migration is needed.
+
+### 0016 dependency resolution
+
+The upgrade replaces query functions only. It leaves stored versions,
+manifests, references, decisions and receipts in place. A full academic
+selection groups direct version IDs by kind and reads typed references in
+one call per group. Only the missing subjects seed the recursive traversal.
+Point lookups use the same rules with a one-element array. The internal
+`pub._academic_edge_batch` accepts a set of version IDs of one kind and
+returns the source version on each edge. Its generic plan setting is local
+to these lookups. Recheck plans after a major change in fan-out or volume.
+
+The dispatch wrappers bind names when the SQL is installed. Additional
+domains keep their strict typed projection and continue to declare links
+in their own schemas. They require no edit to the academic resolver.
+Old agreement edges still use the original signer cutoff. The rules for
+frozen release verification and for current participants remain separate.
+The [upgrade comparison](tests/test_0513_dependency_batch.py) runs on
+all 21 academic component kinds from 0015. It compares old point reads,
+new point reads, batches, three business dates, and a published release.
 
 ### 0015 receipts and lineage
 

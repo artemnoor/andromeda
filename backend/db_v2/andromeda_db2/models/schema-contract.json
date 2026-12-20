@@ -16,7 +16,8 @@
     "0012_extension",
     "0013_registry",
     "0014_manifest",
-    "0015_receipts"
+    "0015_receipts",
+    "0016_dependencies"
   ],
   "create_all_policy": "forbidden_for_deployment",
   "orm_scope": [

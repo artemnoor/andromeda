@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.runtime.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from sqlalchemy import (
     CheckConstraint,
     ForeignKeyConstraint,
@@ -39,8 +40,13 @@ def test_orm_schema_contract_authority_and_alembic_guard(db):
     contract = json.loads(contract_path.read_text(encoding="utf-8"))
     assert contract["schema_authority"] == "sql_migrations"
     assert contract["create_all_policy"] == "forbidden_for_deployment"
-    assert contract["migration_chain"][-4:] == [
+    history = ScriptDirectory(str(contract_path.parents[1] / "migrations"))
+    versions = list(reversed(list(history.walk_revisions())))
+    assert [r.revision for r in versions] == contract["migration_chain"]
+    assert [r.down_revision for r in versions] == [None, *contract["migration_chain"][:-1]]
+    assert contract["migration_chain"][11:16] == [
         "0012_extension", "0013_registry", "0014_manifest", "0015_receipts",
+        "0016_dependencies",
     ]
     assert contract["alembic_autogenerate"]["include_object"].endswith("autogen.include_object")
     assert "check_constraints" in contract["sql_managed_exceptions"]
