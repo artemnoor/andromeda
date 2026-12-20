@@ -5,26 +5,39 @@ ALTER TABLE pub.release_validation ADD COLUMN receipt_ids uuid[];
 CREATE INDEX accepted_fact_predecessor_idx ON prv.accepted_fact(supersedes_id)
  WHERE supersedes_id IS NOT NULL;
 
--- A superseding assertion displaces its ancestors in its own window, even
--- through a narrower intermediate correction. Later withdrawal does not
--- reinstate the old statement. All parents have the same subject and predicate.
+-- Canonical selection (or a frozen manifest) chooses the revision. A
+-- correction to another revision preserves the prior version's evidence.
+-- Within one version, displace ancestors in the correcting assertion's own
+-- window, even through a narrower intermediate or another revision. A later
+-- withdrawal does not reinstate an already displaced assertion.
 CREATE FUNCTION prv._displaced_receipts(v date,k timestamptz,only_kind text DEFAULT NULL,
                                          only_id uuid DEFAULT NULL,only_predicate text DEFAULT NULL)
 RETURNS TABLE(id uuid) LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
  WITH RECURSIVE linked AS MATERIALIZED (
-    SELECT f.id,f.supersedes_id,
+    SELECT f.id,f.supersedes_id,f.canonical_version_id,f.canonical_target_kind,f.predicate,
+           (f.retracted_at IS NULL OR f.recorded_at < f.retracted_at) AS has_interval,
            pub._period_state(f.valid_from,f.valid_to,f.valid_from_open,f.valid_to_open,v) AS state
       FROM prv.accepted_fact f
      WHERE f.supersedes_id IS NOT NULL AND f.recorded_at<=k
        AND (only_kind IS NULL OR f.canonical_target_kind=only_kind)
        AND (only_id IS NULL OR f.canonical_target_id=only_id)
        AND (only_predicate IS NULL OR f.predicate=only_predicate)
- ), displaced(id) AS (
-    SELECT supersedes_id FROM linked WHERE state<>'outside'
+ ), displaced(id,version_id) AS (
+    -- In the common case of one accepted receipt per version and field,
+    -- a long version history has no within-version replacements to walk.
+    SELECT s.supersedes_id,s.canonical_version_id FROM linked s
+     WHERE s.state<>'outside' AND s.has_interval
+       AND EXISTS (
+           SELECT FROM prv.accepted_fact p
+            WHERE (p.canonical_target_kind,p.canonical_version_id,p.predicate)
+                 =(s.canonical_target_kind,s.canonical_version_id,s.predicate)
+              AND p.id<>s.id AND p.recorded_at<=k
+       )
     UNION
-    SELECT l.supersedes_id FROM displaced d JOIN linked l ON l.id=d.id
+    SELECT l.supersedes_id,d.version_id FROM displaced d JOIN linked l ON l.id=d.id
  )
- SELECT id FROM displaced
+ SELECT d.id FROM displaced d JOIN prv.accepted_fact p ON p.id=d.id
+  WHERE p.canonical_version_id=d.version_id
 $$;
 REVOKE ALL ON FUNCTION prv._displaced_receipts(date,timestamptz,text,uuid,text) FROM PUBLIC;
 

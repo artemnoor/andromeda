@@ -49,6 +49,7 @@ DECLARE
     v_coverage_errors text[];
     v_coverage_report jsonb;
     v_receipts uuid[];
+    v_status pub.release_validation.validation_status%TYPE;
 BEGIN
     PERFORM pg_advisory_xact_lock(hashtextextended('pub:release:' || p_release_id::text, 0));
     SELECT * INTO v_release FROM pub.release WHERE id = p_release_id FOR UPDATE;
@@ -133,37 +134,25 @@ BEGIN
             SELECT 1 FROM unnest(v_errors) e WHERE e LIKE 'entry_%')),
         jsonb_build_object('check','entry_digests','ok', NOT EXISTS (
             SELECT 1 FROM unnest(v_errors) e WHERE e LIKE 'entry_digest_mismatch:%')));
-    IF cardinality(v_errors) = 0 THEN
+    v_status := CASE WHEN cardinality(v_errors)=0 THEN 'passed' ELSE 'failed' END;
+    IF v_status = 'passed' THEN
         UPDATE pub.release SET status = 'validated', manifest_digest = v_manifest_digest,
             validated_at = clock_timestamp()
          WHERE id = p_release_id;
-        INSERT INTO pub.release_validation(release_id, manifest_digest, validation_status,
-            validator_version, policy_key, policy_version, manifest_entry_count,
-            required_component_count, checks, errors, actor_id, decision_id,
-            coverage_kind, coverage_criteria, coverage_report, required_orgs, evaluated_at, receipt_ids)
-        VALUES (p_release_id, v_manifest_digest, 'passed', v_policy.validator_version,
-            p_policy_key, p_policy_version, v_entry_count, v_required_count, v_checks, '{}',
-            v_actor, p_decision_id, v_release.coverage_kind, v_release.coverage_criteria,
-            v_coverage_report, v_orgs, v_eval_at, v_receipts)
-        RETURNING id INTO v_validation;
-        v_result := jsonb_build_object('status','passed','validation_id',v_validation,
-            'manifest_digest',v_manifest_digest,'entry_count',v_entry_count,'errors','[]'::jsonb,
-            'coverage_kind', v_release.coverage_kind, 'coverage_status','passed');
-    ELSE
-        INSERT INTO pub.release_validation(release_id, manifest_digest, validation_status,
-            validator_version, policy_key, policy_version, manifest_entry_count,
-            required_component_count, checks, errors, actor_id, decision_id,
-            coverage_kind, coverage_criteria, coverage_report, required_orgs, evaluated_at, receipt_ids)
-        VALUES (p_release_id, v_manifest_digest, 'failed', v_policy.validator_version,
-            p_policy_key, p_policy_version, v_entry_count, v_required_count, v_checks, v_errors,
-            v_actor, p_decision_id, v_release.coverage_kind, v_release.coverage_criteria,
-            v_coverage_report, v_orgs, v_eval_at, v_receipts)
-        RETURNING id INTO v_validation;
-        v_result := jsonb_build_object('status','failed','validation_id',v_validation,
-            'manifest_digest',v_manifest_digest,'entry_count',v_entry_count,
-            'errors',to_jsonb(v_errors), 'coverage_kind', v_release.coverage_kind,
-            'coverage_status', CASE WHEN cardinality(v_coverage_errors) = 0 THEN 'passed' ELSE 'failed' END);
     END IF;
+    INSERT INTO pub.release_validation(release_id, manifest_digest, validation_status,
+        validator_version, policy_key, policy_version, manifest_entry_count,
+        required_component_count, checks, errors, actor_id, decision_id,
+        coverage_kind, coverage_criteria, coverage_report, required_orgs, evaluated_at, receipt_ids)
+    VALUES (p_release_id, v_manifest_digest, v_status, v_policy.validator_version,
+        p_policy_key, p_policy_version, v_entry_count, v_required_count, v_checks, v_errors,
+        v_actor, p_decision_id, v_release.coverage_kind, v_release.coverage_criteria,
+        v_coverage_report, v_orgs, v_eval_at, v_receipts)
+    RETURNING id INTO v_validation;
+    v_result := jsonb_build_object('status',v_status,'validation_id',v_validation,
+        'manifest_digest',v_manifest_digest,'entry_count',v_entry_count,
+        'errors',to_jsonb(v_errors),'coverage_kind',v_release.coverage_kind,
+        'coverage_status',v_coverage_report->>'status');
     IF p_idempotency_key IS NOT NULL THEN
         PERFORM ing.idempotent_finish(v_scope, p_idempotency_key, v_result);
     END IF;

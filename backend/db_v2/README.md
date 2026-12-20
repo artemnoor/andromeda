@@ -249,6 +249,15 @@ The package keeps scalar source keys and prior bindings unchanged.
   pre-existing order requires reviewing the source and correction together.
   The migration keeps their original timestamps. Record a new supported
   assertion if the data owner authorizes a correction.
+* For organization relations and accepted facts a withdrawal must occur
+  after the recording instant. Use business dates for a scheduled change.
+  If a future recording time was supplied, withdrawal must wait until it
+  has passed. An inverted or empty legacy interval has no observable state.
+  It cannot displace another assertion by itself. Earlier timestamps and
+  withdrawals remain unchanged. Review any warning about
+  `org_relation_retraction_order` or `accepted_fact_retraction_order`
+  with the data owner. A constraint marked `NOT VALID` still checks new
+  writes. Do not repair earlier evidence by inventing a time.
 * A replacement displaces its ancestors for its own business interval.
   Unrelated roots are independent. If two successors of the same root apply
   concurrently, publication requires review. Withdrawing a correction ends
@@ -258,6 +267,10 @@ The package keeps scalar source keys and prior bindings unchanged.
   repeatable-read writer retries the complete operation.
 * The same validation statement checks manifest membership and receipt
   eligibility. A receipt must refer to the issued version and field value.
+  An updated revision keeps the earlier version's evidence intact.
+  Corrections to receipts of the same version follow their own valid
+  dates. The older version is selected only when the canonical timeline
+  or a previously frozen manifest calls for it.
   Its recorded time and the recorded time of the claims must be within
   the cutoff. Known business bounds on receipts and claims must include
   the release date. All links must pass the existing support checks.

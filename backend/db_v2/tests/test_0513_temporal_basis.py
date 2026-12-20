@@ -301,6 +301,44 @@ def test_academic_receipt_must_apply_to_release(db, reason):
         ]
 
 
+def test_late_commit_does_not_change_frozen_receipt_membership(db):
+    with (
+        _school(db) as (org, accept, _status, e, r, rd),
+        db.connect("editor", autocommit=True) as publisher,
+        db.admin() as c,
+    ):
+        for connection in (publisher, r, rd):
+            connection.execute("SET lock_timeout='3s'")
+        original = accept("original")
+        tok = org["roles"]["reader"]["token"]
+        with e.transaction():
+            pending = accept("pending")
+            assert c.execute(
+                "SELECT NOT EXISTS(SELECT FROM prv.accepted_fact WHERE id=%s)",
+                (pending,),
+            ).fetchone() == (True,)
+            old = _release(publisher, r, org, "visible")
+            rid = old["release_id"]
+            ids, snapshot = _receipt_set(c, rid)
+            assert original in ids and pending not in ids
+            frozen = pub.read_release(rd, tok, rid, exact=True)
+        # Replaying the time predicate now would include a transaction which
+        # was invisible at validation, even with no clock skew or backdating.
+        assert c.execute(
+            """SELECT f.recorded_at<=v.evaluated_at FROM prv.accepted_fact f
+                 CROSS JOIN pub.release_validation v WHERE f.id=%s AND v.release_id=%s""",
+            (pending, rid),
+        ).fetchone() == (True,)
+        check = pub.verify_release(rd, tok, rid)
+        assert check["valid"] and check["receipt_snapshot_verified"]
+        assert _receipt_set(c, rid) == (ids, snapshot)
+        assert pub.read_release(rd, tok, rid, exact=True) == frozen
+        next_issue = _release(publisher, r, org, "also-pending")
+        later, proof = _receipt_set(c, next_issue["release_id"])
+        assert later == ids | {pending}
+        assert proof["bindings"] != snapshot["bindings"]
+
+
 def test_sealed_receipt_ids_survive_withdrawal_and_new_evidence(db):
     with _school(db) as (org, accept, status, e, r, rd), db.admin() as c:
         original = accept("original")
@@ -368,6 +406,94 @@ def test_transitive_receipt_correction_uses_the_same_date_as_the_reader(db):
             issue = _release(e, r, org, str(day), day)
             ids, _ = _receipt_set(c, issue["release_id"])
             assert ids & {first, second, third} == {expected}
+
+
+def test_future_replacement_cannot_be_withdrawn_before_recording(db):
+    org, a, b = _units(db)
+    with db.connect("editor", autocommit=True) as e, db.admin() as c:
+        now = c.execute("SELECT clock_timestamp()").fetchone()[0]
+        old = _relation(e, org, a)
+        when = now + timedelta(days=1)
+        new = _relation(e, org, a, b, earlier=old, recorded=when)
+        assert _members(c, org) == {old: "active"}
+        with pytest.raises(
+            psycopg.errors.CheckViolation, match="org_relation_retraction_order"
+        ):
+            _withdraw(e, org, new)
+        assert _members(c, org, at=when) == {new: "active"}
+
+
+def test_future_receipt_cannot_be_withdrawn_before_recording(db):
+    with _school(db) as (org, accept, status, e, _r, _rd), db.admin() as c:
+        now = c.execute("SELECT clock_timestamp()").fetchone()[0]
+        old = accept("old")
+        new = accept("new", future=True, prior=old)
+        assert status()["receipt_id"] == old
+        with pytest.raises(
+            psycopg.errors.CheckViolation, match="accepted_fact_retraction_order"
+        ):
+            e.execute(
+                "SELECT prv.retract_fact(%s,%s,%s,%s)",
+                (
+                    org["roles"]["editor"]["token"],
+                    org["org_id"],
+                    new,
+                    _decision(db, org, "retract"),
+                ),
+            )
+        assert status(at=now + timedelta(days=2))["receipt_id"] == new
+
+
+def test_empty_legacy_interval_cannot_displace_a_predecessor(legacy):
+    _upgrade(legacy.migrator_dsn, legacy.database, "0016_dependencies")
+    first_org, a, b = _units(legacy)
+    with legacy.connect("editor", autocommit=True) as e:
+        at = e.execute("SELECT clock_timestamp()").fetchone()[0] + timedelta(days=1)
+        first = _relation(e, first_org, a)
+        replacement = _relation(e, first_org, a, b, earlier=first, recorded=at)
+        withdrawn_at = _withdraw(e, first_org, replacement)
+        assert withdrawn_at < at
+    with _school(legacy) as (org, accept, status, e, _r, rd):
+        old = accept("old")
+        new = accept("new", future=True, prior=old)
+        ts = e.execute(
+            "SELECT prv.retract_fact(%s,%s,%s,%s)",
+            (
+                org["roles"]["editor"]["token"],
+                org["org_id"],
+                new,
+                _decision(legacy, org, "retract"),
+            ),
+        ).fetchone()[0]
+        assert status()["receipt_id"] == old
+    _upgrade(legacy.migrator_dsn, legacy.database, "head")
+    later = at + timedelta(days=1)
+    with legacy.admin() as c, legacy.connect("reader", autocommit=True) as rd:
+        assert _members(c, first_org, at=later) == {first: "active"}
+        assert c.execute(
+            "SELECT recorded_at,retracted_at FROM core.org_relation WHERE id=%s",
+            (replacement,),
+        ).fetchone() == (at, withdrawn_at)
+        assert c.execute(
+            "SELECT recorded_at>retracted_at,retracted_at FROM prv.accepted_fact WHERE id=%s",
+            (new,),
+        ).fetchone() == (True, ts)
+        assert c.execute(
+            """SELECT count(*) FROM pg_constraint WHERE NOT convalidated
+               AND conname IN ('org_relation_retraction_order','accepted_fact_retraction_order')"""
+        ).fetchone() == (2,)
+        assert rd.execute(
+            """SELECT prv.accepted_fact_at_checked(%s,'organization.official_name',
+                  'organization',%s,%s,%s)->>'receipt_id'""",
+            (org["roles"]["reader"]["token"], org["org_id"], DAY, later),
+        ).fetchone() == (old,)
+        assert (
+            c.execute(
+                "SELECT id::text FROM prv._displaced_receipts(%s,%s) WHERE id = %s",
+                (DAY, later, old),
+            ).fetchall()
+            == []
+        )
 
 
 def test_pre_0017_receipt_set_is_irrecoverable(legacy):

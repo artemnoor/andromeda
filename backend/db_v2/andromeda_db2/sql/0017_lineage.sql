@@ -26,6 +26,26 @@ BEGIN
     END IF;
 END $$;
 
+-- An assertion withdrawn at or before its recording time has no observable
+-- knowledge interval. Reject new inversions. Preserve earlier evidence and
+-- mark the corresponding constraint NOT VALID if review is still required.
+ALTER TABLE core.org_relation ADD CONSTRAINT org_relation_retraction_order
+ CHECK (retracted_at IS NULL OR recorded_at < retracted_at) NOT VALID;
+ALTER TABLE prv.accepted_fact ADD CONSTRAINT accepted_fact_retraction_order
+ CHECK (retracted_at IS NULL OR recorded_at < retracted_at) NOT VALID;
+DO $$
+BEGIN
+    ALTER TABLE core.org_relation VALIDATE CONSTRAINT org_relation_retraction_order;
+EXCEPTION WHEN check_violation THEN
+    RAISE WARNING 'org_relation_retraction_order remains NOT VALID: review legacy intervals';
+END $$;
+DO $$
+BEGIN
+    ALTER TABLE prv.accepted_fact VALIDATE CONSTRAINT accepted_fact_retraction_order;
+EXCEPTION WHEN check_violation THEN
+    RAISE WARNING 'accepted_fact_retraction_order remains NOT VALID: review legacy intervals';
+END $$;
+
 -- Existing relation IDs are public version references. Keep them intact.
 -- Only explicit successors share a lineage. Each displaces its ancestors for
 -- its own business window, including through an intervening shorter window.
@@ -38,6 +58,7 @@ RETURNS TABLE(id uuid, origin uuid, displaced datemultirange)
 LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
  WITH RECURSIVE links AS MATERIALIZED (
     SELECT r.id,r.supersedes_id AS parent,
+           (r.retracted_at IS NULL OR r.recorded_at < r.retracted_at) AS has_interval,
            core._period_span(r.valid_from,r.valid_to,r.valid_from_open,r.valid_to_open) AS span
       FROM core.org_relation r
      WHERE r.supersedes_id IS NOT NULL AND r.recorded_at<=k
@@ -47,7 +68,7 @@ LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
     UNION ALL
     SELECT l.id,r.origin FROM roots r JOIN links l ON l.parent=r.id
  ), exclusions(id,span) AS (
-    SELECT l.parent,l.span FROM links l
+    SELECT l.parent,l.span FROM links l WHERE l.has_interval
     UNION
     SELECT l.parent,x.span FROM exclusions x JOIN links l ON l.id=x.id
  ), spans AS (

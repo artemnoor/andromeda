@@ -468,3 +468,8 @@ def test_one_decision_per_file_and_late_delivery_replay(db, tmp_path):
         after = _publish(e, r, org, visit, "late", date(2026, 1, 1))["release_id"]
         assert len(pub.read_release(reader, rd, after)["entries"]) == 6
         assert pub.read_release(reader, rd, release, exact=True) == frozen
+        for rid in (release, after):
+            verified = pub.verify_release(reader, rd, rid)
+            assert verified["valid"] and verified["receipt_snapshot_verified"], (
+                verified["errors"]
+            )
