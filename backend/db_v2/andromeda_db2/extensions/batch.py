@@ -209,6 +209,8 @@ def _bind_previous(items, previous):
             raise ContractError(f"row {number} already specifies a target")
         prior = previous[item.key]
         if prior is not None:
+            if isinstance(prior, Mapping) and prior.get("source_key") != item.key:
+                raise ContractError(f"row {number} requires its original source key")
             if (
                 not isinstance(prior, Mapping)
                 or not isinstance(item.contract, Contract)
@@ -316,6 +318,9 @@ class Writer:
                         else item.contract.spec(),
                     )
                     checked.add(contract_key)
+                    # Bind the adapter label too. A whole prior receipt can then be
+                    # checked for an accidental swap before any correction is sent.
+                    row["source_key"] = item.key
                     ids[item.key], result[item.key] = row["entity_id"], row
             phase = "observation"
             with _phase(self.importer) as conn:

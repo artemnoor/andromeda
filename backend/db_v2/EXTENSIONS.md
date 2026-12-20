@@ -108,8 +108,10 @@ or the contents of an observation.
   key of the target kind. A list uses a JSON array of strings. Keep leading
   zeros. An initial @ is literal in these fields. An ordinary reference
   outside `local` accepts a UUID or an explicit link like `@ext_shelf:002`.
-* Keep command keys stable for an exact retry. Use a fresh input key for
-  a correction and bind it to the entity, prior version and new evidence.
+* Keep command keys stable for an exact retry. With `Writer.write` use a
+  fresh input key for a correction and bind it to the entity, prior version
+  and new evidence. With `Writer.revise` keep the source keys and choose a
+  new `edition` for the next correction. It derives the command key for you.
   Switching from a layout to a generic table changes keys unless you
   supply their full, prefixed form.
 
@@ -159,7 +161,12 @@ table. To perform the same operation in Python, call
 `bundle.evolve(path, layout=layout_path, output=destination)`.
 
 For a reviewed set of corrections, use the actual result of the previous
-write. Provide exactly one binding for each input key. A previous receipt
+write. Keep its `source_key` along with the typed IDs. The writer rejects
+swapped receipts before sending any correction. For a result saved before 0013,
+verify the original key against the adapter records, then supply it as
+`source_key` in a working copy of the receipt. Keep the original unchanged.
+Never reopen a sealed run to obtain a new SDK representation.
+Provide exactly one binding for each input key. A previous receipt
 identifies the subject and version being corrected. Explicit `None` at a
 key requests the ordinary create operation with its original replay key.
 Missing bindings, extra keys and pre-specified targets are rejected. The
@@ -181,7 +188,8 @@ even if a field value stayed the same. The fifth row creates a subject.
 No missing row is interpreted as a deletion. When correcting only a subset,
 supply that subset with the corresponding bindings and resolve outside
 links to their reviewed UUIDs. Check key-to-subject correspondence before
-writing. A mapping from a source code to its subject is adapter input.
+writing. The source label catches mistakes in a handoff. It cannot certify
+the contents of a manually altered receipt. A mapping from a source code to its subject is adapter input.
 The database checks the supplied identity, parent, period, organization,
 access and provenance. Reuse the same edition, bindings and inputs after
 an interruption. A change to a completed correction needs a new edition
