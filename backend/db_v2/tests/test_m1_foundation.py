@@ -298,9 +298,11 @@ def test_access_matrix_revoke_emit_and_security_definer(db):
         unknown_actor = db.create_actor(admin, "unknown")
         revoked_actor = db.create_actor(admin, "revoked")
         admin.commit()
+    # Leave a full day of margin if the assertions cross midnight UTC.
+    today = datetime.now(UTC).date()
     cases = [
-        (expired_actor, {"valid_from": datetime.now(UTC).date() - timedelta(days=5), "valid_to": datetime.now(UTC).date() - timedelta(days=1), "valid_to_open": False}, "grant_expired"),
-        (future_actor, {"valid_from": datetime.now(UTC).date() + timedelta(days=1), "valid_to": None, "valid_to_open": True}, "grant_not_yet_valid"),
+        (expired_actor, {"valid_from": today - timedelta(days=5), "valid_to": today - timedelta(days=1), "valid_to_open": False}, "grant_expired"),
+        (future_actor, {"valid_from": today + timedelta(days=2), "valid_to": None, "valid_to_open": True}, "grant_not_yet_valid"),
         (unknown_actor, {"valid_from": None, "valid_to": None, "valid_from_open": False, "valid_to_open": False}, "grant_period_unknown"),
     ]
     for actor_id, kwargs, expected in cases:

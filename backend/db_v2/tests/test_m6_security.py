@@ -95,9 +95,11 @@ def test_access_matrix_full_fail_closed_and_direct_sql(db):
             (token2, org_id),
         ).fetchone()[0] == "scope_denied"
     # expired/future/revoked/unknown period grants deny writes at the operation boundary.
+    # Leave a full day of margin if the assertions cross midnight UTC.
+    today = datetime.now(UTC).date()
     for valid_from, valid_to, vfo, vto, expected in (
-        (datetime.now(UTC).date() - timedelta(days=10), datetime.now(UTC).date() - timedelta(days=1), False, False, "grant_expired"),
-        (datetime.now(UTC).date() + timedelta(days=1), None, False, True, "grant_not_yet_valid"),
+        (today - timedelta(days=10), today - timedelta(days=1), False, False, "grant_expired"),
+        (today + timedelta(days=2), None, False, True, "grant_not_yet_valid"),
         (None, None, False, False, "grant_period_unknown"),
     ):
         with db.admin() as admin:
