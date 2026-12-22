@@ -79,7 +79,11 @@ def _delivery_order(batches, manifests, disputed):
             events[(scope, code)].append((seq, batch))
             positions[(scope, seq)].append(batch)
             successors[(scope, parent)].append((seq, batch))
-            if scope in scopes or (seq == 1) != (parent == "root"):
+            if (
+                scope in scopes
+                or (seq == 1) != (parent == "root")
+                or event["seats"] >= 2**63
+            ):
                 invalid.add(batch)
             scopes.add(scope)
 
@@ -159,9 +163,9 @@ class Inbox:
             raise ValueError("invalid_recipient")
         # A current inbox supports head reads on an existing read transaction
         # or on a read-only connection. Only setup and upgrade need a writer.
-        if any(
-            row[1] == "reported" for row in db.execute("PRAGMA table_info(processed)")
-        ):
+        if db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='legacy_dispute'"
+        ).fetchone():
             return
         self._begin()
         try:
@@ -211,6 +215,10 @@ class Inbox:
             PRIMARY KEY(recipient,owner,campaign,stream))""")
         db.execute("""CREATE TABLE IF NOT EXISTS quarantine(
             recipient TEXT,batch TEXT,reason TEXT,PRIMARY KEY(recipient,batch))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS legacy_dispute(
+            recipient TEXT,batch TEXT,PRIMARY KEY(recipient,batch))""")
+        db.execute("""INSERT OR IGNORE INTO legacy_dispute
+            SELECT recipient,batch FROM quarantine WHERE reason='invalid_envelope'""")
 
     def _check(self, manifest):
         if not manifest or self.authorize(self.recipient, set(manifest)) is not True:
@@ -226,8 +234,8 @@ class Inbox:
                            THEN m.manifest END,
                       CASE WHEN q.reason IS NOT NULL OR p.code=h.code THEN r.manifest END,
                       CASE WHEN r.batch IS NULL THEN json_extract(p.body,'$.parts') END,
-                      EXISTS (SELECT 1 FROM quarantine old
-                              WHERE old.recipient=s.recipient AND old.reason='invalid_envelope')
+                      EXISTS (SELECT 1 FROM legacy_dispute old
+                              WHERE old.recipient=s.recipient)
                FROM (SELECT ? AS recipient, ? AS owner, ? AS campaign, ? AS stream) s
                LEFT JOIN current_head h USING(recipient,owner,campaign,stream)
                LEFT JOIN part p ON p.recipient=s.recipient AND p.owner=s.owner
@@ -314,10 +322,31 @@ class Inbox:
         db.executemany("INSERT OR IGNORE INTO part VALUES (?,?,?,?,?)", records)
         if records:
             db.execute(
-                """DELETE FROM quarantine WHERE recipient=? AND batch=?
-                   AND reason IN ('invalid_envelope','untrusted_envelope')""",
+                "DELETE FROM quarantine WHERE recipient=? AND batch=? AND reason='untrusted_envelope'",
                 key,
             )
+        if db.execute(
+            "SELECT 1 FROM legacy_dispute WHERE recipient=? AND batch=?", key
+        ).fetchone():
+            available = {
+                (owner, code, _digest(body))
+                for owner, code, body in db.execute(
+                    "SELECT owner,code,body FROM part WHERE recipient=? AND batch=?",
+                    key,
+                )
+            }
+            if all(
+                (owner, code, digest) in available
+                for owner, claims in manifest.items()
+                for code, digest in claims.items()
+            ):
+                db.execute(
+                    "DELETE FROM legacy_dispute WHERE recipient=? AND batch=?", key
+                )
+                db.execute(
+                    "DELETE FROM quarantine WHERE recipient=? AND batch=? AND reason='invalid_envelope'",
+                    key,
+                )
         batches, manifests, disputed, order, applied = self._reconcile(self.recipient)
         rejected = {
             name

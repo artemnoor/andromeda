@@ -1,4 +1,7 @@
+import json
 import sqlite3
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from itertools import permutations
@@ -282,12 +285,19 @@ def test_access_revocation_rolls_back_parts_and_head_then_retry_succeeds(tmp_pat
             receiver(db, authorize=lambda *_: False).head(OWNER, CAMPAIGN, STREAM)
 
 
-def test_sqlite_dev7_pending_queue_and_confirmed_receipt_are_upgraded(tmp_path):
-    import json
-
+@pytest.mark.parametrize("old_dispute", (False, True))
+def test_sqlite_dev7_pending_queue_and_confirmed_receipt_are_upgraded(
+    tmp_path, old_dispute
+):
     path = tmp_path / "inbox.sqlite"
     root = packet(envelope("init", "first"))
     next_part = packet(envelope("next-batch", "next", "first", 2, 0))
+    alternative = packet(
+        *group(
+            envelope("alternative", "alternative", "first", 2),
+            envelope("alternative", "other", owner=uid(4)),
+        )
+    )
     canon = lambda obj: json.dumps(obj, sort_keys=True, separators=(",", ":"))
     with closing(sqlite3.connect(path)) as db, db:
         db.executescript("""
@@ -312,16 +322,44 @@ def test_sqlite_dev7_pending_queue_and_confirmed_receipt_are_upgraded(tmp_path):
                 for value in (root, next_part)
             ),
         )
-        db.execute(
-            "INSERT INTO processed VALUES (?,?,?)", ("reader", root[0], canon(root[1]))
+        db.executemany(
+            "INSERT INTO processed VALUES (?,?,?)",
+            (
+                ("reader", value[0], canon(value[1]))
+                for value in ((root, next_part) if old_dispute else (root,))
+            ),
         )
         db.execute(
             "INSERT INTO current_head VALUES (?,?,?,?,?,?,?)",
-            ("reader", OWNER, CAMPAIGN, STREAM, 1, "first", 1),
+            (
+                "reader",
+                OWNER,
+                CAMPAIGN,
+                STREAM,
+                *((2, "next", 0) if old_dispute else (1, "first", 1)),
+            ),
         )
+        if old_dispute:
+            db.execute(
+                "INSERT INTO quarantine VALUES (?,?,'invalid_envelope')",
+                ("reader", alternative[0]),
+            )
     with closing(sqlite3.connect(path)) as db:
         box = receiver(db)
         assert retry(box, root) == "duplicate"
+        if old_dispute:
+            unresolved = {"status": "reconciliation_required", "head": None}
+            assert box.head(OWNER, CAMPAIGN, STREAM) == unresolved
+            assert retry(box, alternative) == "quarantine"
+            assert box.accept(*alternative[:2], alternative[2][1:]) == "quarantine"
+            assert box.head(OWNER, CAMPAIGN, STREAM) == unresolved
+            assert box.accept(*alternative[:2], alternative[2][:1]) == "quarantine"
+            assert box.head(OWNER, CAMPAIGN, STREAM) == {
+                "status": "reconciliation_required",
+                "head": {"sequence": 1, "code": "first", "seats": 1},
+            }
+            assert receipts(db)[next_part[0]] == canon(next_part[1])
+            return
         assert retry(box, next_part) == "applied"
         assert receipts(db)[root[0]] == canon(root[1])
         assert box.head(OWNER, CAMPAIGN, STREAM)["head"]["seats"] == 0
@@ -459,3 +497,48 @@ def test_current_schema_can_be_read_on_query_only_connection_and_existing_snapsh
         assert receiver(db).head(OWNER, CAMPAIGN, STREAM)["status"] == "ready"
         assert db.in_transaction
         db.rollback()
+
+
+def test_oversized_pending_balance_cannot_roll_back_a_valid_predecessor():
+    root = packet(envelope("root-batch", "first"))
+    oversized = packet(envelope("oversized", "next", "first", 2, 2**63))
+    with closing(sqlite3.connect(":memory:")) as db:
+        box = receiver(db)
+        assert box.accept(*oversized) == "quarantine"
+        assert box.accept(*root) == "applied"
+        assert receipts(db).keys() == {"root-batch"}
+        assert heads(db) == [("reader", OWNER, CAMPAIGN, STREAM, 1, "first", 1)]
+
+
+def test_process_exit_after_writing_a_group_recovers_without_partial_commit(tmp_path):
+    path = tmp_path / "inbox.sqlite"
+    value = packet(
+        *group(envelope("commit", "first"), envelope("commit", "second", stream=uid(4)))
+    )
+    script = """
+import json, os, sqlite3, sys
+from andromeda_db2.adm import Inbox
+db = sqlite3.connect(sys.argv[1])
+checks = iter([True])
+def authorize(*_):
+    try:
+        return next(checks)
+    except StopIteration:
+        os._exit(73)
+Inbox(db, 'reader', authorize).accept(*json.load(sys.stdin))
+"""
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", script, str(path)],
+        input=json.dumps(value),
+        text=True,
+        capture_output=True,
+        timeout=20,
+        check=False,
+    )
+    assert result.returncode == 73, result.stderr
+    with closing(sqlite3.connect(path)) as db:
+        box = receiver(db)
+        assert heads(db) == [] and receipts(db) == {} and quarantine(db) == {}
+        assert db.execute("SELECT COUNT(*) FROM part").fetchone() == (0,)
+        assert box.accept(*value) == "applied"
+        assert len(heads(db)) == 2 and receipts(db).keys() == {"commit"}
