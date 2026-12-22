@@ -669,3 +669,74 @@ def test_claim_with_multiple_batches_quarantines_dependent_without_a_fictitious_
             "c": "key_conflict",
         }
         assert heads(db) == []
+
+
+@pytest.mark.parametrize("failure", ("decoder", "nested"))
+def test_trusted_conflict_survives_body_parse_errors(failure):
+    first = packet(envelope("init", "first"))
+    renew = packet(
+        *group(
+            envelope("renew", "first", seats=0),
+            envelope("renew", "peer", owner=uid(4)),
+        )
+    )
+
+    def broken_stream():
+        yield renew[2][1]
+        raise json.JSONDecodeError("truncated part", "", 0)
+
+    nested = []
+    for _ in range(sys.getrecursionlimit() + 5):
+        nested = [nested]
+    rows = (
+        broken_stream() if failure == "decoder" else [{**renew[2][1], "extra": nested}]
+    )
+    with closing(sqlite3.connect(":memory:")) as db:
+        box = receiver(db)
+        assert box.accept(*first) == "applied"
+        original_receipts = receipts(db)
+        assert box.accept(renew[0], renew[1], rows) == "quarantine"
+        assert heads(db) == []
+        assert box.head(OWNER, CAMPAIGN, STREAM)["status"] == "reconciliation_required"
+        assert receipts(db) == original_receipts
+        assert retry(box, renew) == "quarantine"
+
+
+@pytest.mark.parametrize("equivocation", (False, True))
+def test_cycle_is_distinguished_from_a_blocked_descendant_and_an_equivocation(
+    equivocation,
+):
+    a = packet(*group(envelope("a", "X2", "X1", 2), envelope("a", "Y1", stream=uid(4))))
+    b = packet(*group(envelope("b", "Y2", "Y1", 2, stream=uid(4)), envelope("b", "X1")))
+    alt = packet(
+        *group(
+            envelope("b", "Y2", "Y1", 2, stream=uid(4)),
+            envelope("b", "Z1", stream=uid(5)),
+        )
+    )
+    dependent = packet(envelope("child", "X3", "X2", 3))
+    with closing(sqlite3.connect(":memory:")) as db:
+        box = receiver(db)
+        box.accept(a[0], a[1], a[2][:1])
+        box.accept(b[0], b[1], b[2][:1])
+        if equivocation:
+            retry(box, alt)
+        assert box.accept(*dependent) == "quarantine"
+        assert quarantine(db) == {
+            "a": "disputed_predecessor" if equivocation else "causal_cycle",
+            "b": "manifest_conflict" if equivocation else "causal_cycle",
+            "child": "disputed_predecessor",
+        }
+
+
+def test_claimed_predecessor_cannot_arrive_in_an_already_occupied_group_scope():
+    parent = packet(
+        *group(envelope("parent", "X1"), envelope("parent", "X2", stream=uid(4)))
+    )
+    child = packet(envelope("child", "X3", "X2", 3))
+    with closing(sqlite3.connect(":memory:")) as db:
+        box = receiver(db)
+        assert box.accept(parent[0], parent[1], parent[2][:1]) == "pending"
+        assert box.accept(*child) == "quarantine"
+        assert quarantine(db) == {"child": "invalid_chain"}
+        assert box.accept(parent[0], parent[1], parent[2][1:]) == "applied"
