@@ -3,6 +3,7 @@
 import json
 import re
 from collections import defaultdict, deque
+from concurrent.futures import CancelledError
 from graphlib import CycleError, TopologicalSorter
 from hashlib import sha256
 from uuid import UUID
@@ -24,7 +25,7 @@ class PartReadError(Exception):
 
 
 # Existing iterable adapters can report the data errors handled by dev9.
-_STREAM_ERRORS = (PartReadError, EOFError, OSError, *_BODY_ERRORS)
+_STREAM_ERRORS = (PartReadError, EOFError, OSError, ValueError, RecursionError)
 
 
 def _valid_manifest(manifest):
@@ -152,6 +153,33 @@ def _literal_stream_cycles(batches, events, blocked):
     return {owners[node] for node in _cyclic_batches(graph, set(graph))}
 
 
+def _incompatible_prerequisites(requirements, dependencies, blocked):
+    """Find groups whose prerequisites impose incompatible coordinates."""
+    competing = [
+        choices.values() for choices in requirements.values() if len(choices) > 1
+    ]
+    if not competing:
+        return set()
+    followers = defaultdict(set)
+    for batch, parents in dependencies.items():
+        if batch not in blocked:
+            for parent in parents - blocked:
+                followers[parent].add(batch)
+    invalid = set()
+    for alternatives in competing:
+        seen = set()
+        for batches in alternatives:
+            reached = batches - blocked
+            todo = list(reached)
+            while todo:
+                new = followers[todo.pop()] - reached
+                reached.update(new)
+                todo.extend(new)
+            invalid.update(seen & reached)
+            seen.update(reached)
+    return invalid
+
+
 def _delivery_order(batches, manifests, disputed):
     """Find conflicts in trusted evidence, including incomplete and confirmed groups."""
     codes = defaultdict(set)
@@ -163,6 +191,7 @@ def _delivery_order(batches, manifests, disputed):
     ambiguous_parents = set()
     occupied_scopes = {}
     incompatible_demands = set()
+    unresolved = defaultdict(lambda: defaultdict(set))
     wrong_sequence = False
     for batch, versions in manifests.items():
         if len(versions) > 1:
@@ -213,6 +242,8 @@ def _delivery_order(batches, manifests, disputed):
         owner_code = (scope[0], parent)
         claims = codes.get(owner_code, ())
         for seq, batch in children:
+            if owner_code not in actual_codes and len(claims) <= 1:
+                unresolved[owner_code][(scope, seq - 1)].add(batch)
             if len(claims) > 1:
                 ambiguous_parents.add(batch)
             elif parents:
@@ -235,6 +266,10 @@ def _delivery_order(batches, manifests, disputed):
 
     # Contradictory manifests prove a blocker without proving a cyclic order.
     blocked_cycles = equivocations | incompatible_demands
+    incompatible_demands.update(
+        _incompatible_prerequisites(unresolved, dependencies, blocked_cycles)
+    )
+    blocked_cycles.update(incompatible_demands)
     graph = (
         dependencies
         if not blocked_cycles
@@ -317,7 +352,8 @@ class Inbox:
                 self._upgrade()
             db.execute("COMMIT")
         except BaseException:
-            db.execute("ROLLBACK")
+            if db.in_transaction:
+                db.execute("ROLLBACK")
             raise
 
     def _schema_current(self):
@@ -501,24 +537,31 @@ class Inbox:
         prepared = _canonical(manifest)
         manifest = json.loads(prepared)
         records, bad_body, read_error = self._records(batch, manifest, rows)
+        if isinstance(read_error, CancelledError):
+            raise read_error
+        unexpected = read_error is not None and not isinstance(
+            read_error, _STREAM_ERRORS
+        )
 
         # Acquire the writer lock only after reading the external source.
         # Independently verified evidence survives input failure. Database and
         # authorization failures still roll back the entire change.
         self._begin()
         try:
-            status = self._accept(batch, manifest, prepared, records, bad_body)
+            status = self._accept(
+                batch, manifest, prepared, records, bad_body, not unexpected
+            )
             self._check(manifest)
             self.db.execute("COMMIT")
         except BaseException:
             if self.db.in_transaction:
                 self.db.execute("ROLLBACK")
             raise
-        if read_error is not None and not isinstance(read_error, _STREAM_ERRORS):
+        if unexpected:
             raise read_error
         return status
 
-    def _accept(self, batch, manifest, prepared, records, bad_body):
+    def _accept(self, batch, manifest, prepared, records, bad_body, apply):
         db = self.db
         key = (self.recipient, batch)
         known = db.execute(
@@ -584,6 +627,8 @@ class Inbox:
                     (*key, LEGACY_ENVELOPE),
                 )
         batches, manifests, disputed, order, applied = self._reconcile(self.recipient)
+        if not apply:
+            return "quarantine"
         rejected = {
             name
             for (name,) in db.execute(

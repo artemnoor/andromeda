@@ -932,3 +932,86 @@ def test_same_parent_across_separate_batches_waits_for_evidence():
         assert box.accept(*parent) == "applied"
         assert receipts(db).keys() == {"ancestor", "x"}
         assert quarantine(db) == {"y": "invalid_chain"}
+
+
+@pytest.mark.parametrize("kind", ("future", "async", "interrupt"))
+def test_source_cancellation_leaves_the_queue_unchanged(kind):
+    from asyncio import CancelledError as AsyncCancellation
+    from concurrent.futures import CancelledError as FutureCancellation
+
+    error_class = {
+        "future": FutureCancellation,
+        "async": AsyncCancellation,
+        "interrupt": KeyboardInterrupt,
+    }[kind]
+    first = packet(envelope("init", "first"))
+    next_value = packet(envelope("next-batch", "next", "first", 2))
+
+    def cancelled():
+        yield from next_value[2]
+        raise error_class("cancelled by caller")
+
+    with closing(sqlite3.connect(":memory:")) as db:
+        box = receiver(db)
+        assert box.accept(*first) == "applied"
+        before = list(db.iterdump())
+        with pytest.raises(error_class):
+            box.accept(*next_value[:2], cancelled())
+        assert list(db.iterdump()) == before
+        assert box.accept(*next_value) == "applied"
+
+
+def test_unexpected_error_retains_complete_evidence_without_advancing():
+    value = packet(envelope("init", "first"))
+
+    def broken():
+        yield from value[2]
+        raise RuntimeError("decoder defect")
+
+    with closing(sqlite3.connect(":memory:")) as db:
+        box = receiver(db)
+        with pytest.raises(RuntimeError, match="decoder defect"):
+            box.accept(*value[:2], broken())
+        assert db.execute("SELECT COUNT(*) FROM part").fetchone() == (1,)
+        assert heads(db) == [] and receipts(db) == {}
+        assert retry(box, value) == "applied"
+        assert retry(box, value) == "duplicate"
+
+
+@pytest.mark.parametrize("known_index", (False, True))
+def test_group_can_require_incompatible_parent_coordinates_through_prerequisites(
+    known_index,
+):
+    parent = packet(envelope("ancestor", "P"))
+    b = packet(envelope("b", "Y2", "P", 2, stream=uid(4)))
+    a = packet(
+        *group(
+            envelope("a", "X2", "P", 2),
+            envelope("a", "Y3", "Y2", 3, stream=uid(4)),
+        )
+    )
+    deliveries = [a, b]
+    if known_index:
+        deliveries.append((*parent[:2], ()))
+    for order in permutations(deliveries):
+        with closing(sqlite3.connect(":memory:")) as db:
+            box = receiver(db)
+            for value in order:
+                box.accept(*value)
+            assert retry(box, b) == "pending"
+            assert retry(box, a) == "quarantine"
+            assert quarantine(db) == {"a": "invalid_chain"}
+            assert receipts(db) == {} and heads(db) == []
+
+
+def test_inner_sqlite_rollback_keeps_original_upgrade_error():
+    with closing(sqlite3.connect(":memory:")) as db:
+        receiver(db)
+        db.execute("UPDATE adm_inbox_schema SET version=2")
+        db.execute("""CREATE TRIGGER reject_test_upgrade BEFORE INSERT ON adm_inbox_schema
+            BEGIN SELECT RAISE(ROLLBACK,'test migration'); END""")
+        db.commit()
+        before = list(db.iterdump())
+        with pytest.raises(sqlite3.IntegrityError, match="test migration"):
+            receiver(db)
+        assert not db.in_transaction and list(db.iterdump()) == before
