@@ -1,0 +1,16 @@
+kind = "ext_adm_catalog"
+channel = "adm_catalog"
+version = 1
+
+[fields.campaign]
+type = "text"
+max_length = 36
+
+[fields.digest]
+type = "text"
+max_length = 64
+
+[fields.university]
+type = "reference"
+target = "organization"
+evidence = "row"

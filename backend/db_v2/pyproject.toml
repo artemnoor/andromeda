@@ -5,9 +5,11 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "andromeda-db2"
 dynamic = ["version"]
-description = "Andromeda DB 2.0 isolated physical implementation (Stage 05.1)"
+description = "Andromeda DB 2.0 isolated academic core and admissions (Stage 05.2.4)"
 requires-python = ">=3.11"
 dependencies = [
+  "jsonschema>=4,<5",
+  "tzdata>=2024.1",
   "sqlalchemy>=2.0,<3",
   "alembic>=1.14,<2",
   "psycopg[binary]>=3.2,<4",
@@ -23,7 +25,7 @@ version = {attr = "andromeda_db2.__version__"}
 include = ["andromeda_db2", "andromeda_db2.*"]
 
 [tool.setuptools.package-data]
-andromeda_db2 = ["sql/*.sql", "sql/*.json", "models/*.json", "migrations/script.py.mako"]
+andromeda_db2 = ["adm/*.toml", "adm/*.json", "sql/*.sql", "sql/*.json", "models/*.json", "migrations/script.py.mako"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

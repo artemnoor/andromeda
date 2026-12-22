@@ -46,7 +46,9 @@ def test_orm_schema_contract_authority_and_alembic_guard(db):
     assert [r.down_revision for r in versions] == [None, *contract["migration_chain"][:-1]]
     assert contract["migration_chain"][11:] == [
         "0012_extension", "0013_registry", "0014_manifest", "0015_receipts",
-        "0016_dependencies", "0017_temporal_basis",
+        "0016_dependencies", "0017_temporal_basis", "0018_admission",
+        "0019_adm_contract", "0020_adm_temporal", "0021_adm_selection", "0022_adm_exam_evidence",
+        "0023_adm_disclosure",
     ]
     assert contract["alembic_autogenerate"]["include_object"].endswith("autogen.include_object")
     assert "check_constraints" in contract["sql_managed_exceptions"]
@@ -70,7 +72,7 @@ def test_orm_schema_contract_authority_and_alembic_guard(db):
                 WHERE c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped
                   AND n.nspname = ANY(%s::text[])
                 ORDER BY 1,2,3""",
-            (["gov", "ing", "idn", "prv", "core", "cls", "prg", "pub", "ext"],),
+            (["gov", "ing", "idn", "prv", "core", "cls", "prg", "pub", "ext", "adm"],),
         ).fetchall():
             db_cols.setdefault((schema, table), {})[column] = (_type_norm(typ), bool(notnull))
 

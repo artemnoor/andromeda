@@ -15,15 +15,18 @@ import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import quote, urlencode
 
 import psycopg.conninfo
 from sqlalchemy import create_engine
-from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.engine import URL, Connection, Engine
 
 ALLOWED_ENVIRONMENTS = {"test", "ci"}
 REQUIRED_SERVER_VERSION_NUM = "160012"
 DB_NAME_PATTERN = re.compile(r"^andromeda_db2_(test|ci)_[a-z0-9_]+$")
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+LOOPBACK_ADDRESSES = {"127.0.0.1", "::1"}
+URL_FIELDS = {"user", "password", "host", "port", "dbname"}
 ROLE_OWNER = "andromeda_db2_owner"
 ROLE_MIGRATOR = "andromeda_db2_migrator"
 ROLE_IMPORTER = "andromeda_db2_importer"
@@ -49,6 +52,21 @@ class Db2Target:
     database: str
 
 
+def connection_url(info: dict[str, str], *, sqlalchemy: bool = True) -> str:
+    authority = URL.create(
+        "postgresql+psycopg" if sqlalchemy else "postgresql",
+        username=info.get("user"),
+        password=info.get("password"),
+        host=info.get("host"),
+        port=int(info["port"]) if info.get("port") else None,
+        database=info.get("dbname"),
+    ).render_as_string(hide_password=False)
+    # libpq decodes URI percent escapes, but does not decode '+' as a space.
+    parameters = {key: value for key, value in info.items() if key not in URL_FIELDS}
+    query = urlencode(parameters, quote_via=quote)
+    return f"{authority}?{query}" if query else authority
+
+
 def target_from_env() -> Db2Target:
     environment = os.environ.get("ANDROMEDA_DB2_ENVIRONMENT", "")
     expected = os.environ.get("ANDROMEDA_DB2_EXPECTED_DATABASE", "")
@@ -64,34 +82,25 @@ def target_from_env() -> Db2Target:
         problems.append("ANDROMEDA_DB2_URL is required")
     if problems:
         raise UnsafeMigrationTarget("unsafe_migration_target: " + "; ".join(problems))
-    lowered = url.lower()
-    if "://" not in lowered:
-        # libpq DSN: convert to URI for SQLAlchemy compatibility and parsing.
-        try:
-            info = psycopg.conninfo.conninfo_to_dict(url)
-        except Exception as exc:
-            raise UnsafeMigrationTarget(f"unsafe_migration_target: invalid DSN: {exc}") from exc
-        from sqlalchemy.engine import URL
-
-        url = URL.create(
-            "postgresql+psycopg",
-            username=info.get("user"),
-            password=info.get("password"),
-            host=info.get("host"),
-            port=int(info["port"]) if info.get("port") else None,
-            database=info.get("dbname"),
-        ).render_as_string(hide_password=False)
     try:
         info = psycopg.conninfo.conninfo_to_dict(url.replace("postgresql+psycopg://", "postgresql://", 1))
-    except Exception as exc:
-        raise UnsafeMigrationTarget(f"unsafe_migration_target: cannot parse URL: {exc}") from exc
+    except psycopg.ProgrammingError:
+        raise UnsafeMigrationTarget("unsafe_migration_target: invalid PostgreSQL connection settings") from None
     host = info.get("host") or ""
     database = info.get("dbname") or ""
+    hostaddr = info.get("hostaddr") or os.getenv("PGHOSTADDR")
     if host not in LOOPBACK_HOSTS:
         raise UnsafeMigrationTarget("unsafe_migration_target: host must be loopback")
+    if hostaddr and hostaddr not in LOOPBACK_ADDRESSES:
+        raise UnsafeMigrationTarget("unsafe_migration_target: address must be loopback")
+    if info.get("service") or os.getenv("PGSERVICE"):
+        raise UnsafeMigrationTarget("unsafe_migration_target: service routing is unsupported")
     if database != expected:
         raise UnsafeMigrationTarget("unsafe_migration_target: url database does not match expected database")
-    return Db2Target(environment=environment, expected_database=expected, url=url, host=host, database=database)
+    if info.get("port") and not info["port"].isdigit():
+        raise UnsafeMigrationTarget("unsafe_migration_target: port must be numeric")
+    return Db2Target(environment=environment, expected_database=expected, url=connection_url(info),
+                     host=host, database=database)
 
 
 def assert_safe_migration_target(connection: Connection) -> dict[str, str]:

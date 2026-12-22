@@ -1,0 +1,26 @@
+kind = "ext_adm_outcome"
+channel = "admission"
+version = 1
+
+[fields.release_code]
+type = "text"
+max_length = 80
+
+[fields.seats]
+type = "integer"
+min = 0
+
+[fields.checksum]
+type = "text"
+max_length = 64
+
+[fields.operation]
+type = "text"
+
+[fields.predecessor]
+type = "text"
+
+[fields.university]
+type = "reference"
+target = "organization"
+evidence = "row"

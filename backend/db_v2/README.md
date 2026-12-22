@@ -1,4 +1,10 @@
-# Andromeda DB 2.0 — Stage 05.1 isolated physical implementation
+# Andromeda DB 2.0 — isolated physical implementation
+
+## Stage 05.2.4 · 0019_adm_contract
+
+The current head includes the [ADM 1.0 service and integration guide](ADM.md).
+The prior acceptance records below describe their respective historical heads.
+Do not use the isolated development deployment for real applications.
 
 This directory is the isolated DB 2.0 contour of the product. It does not modify
 the existing DB 1.0 schema, migrations, backend, frontend or running databases.

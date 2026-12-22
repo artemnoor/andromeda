@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ADM 1.0 / ext_adm_outcome v1 / fields",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["release_code", "predecessor", "operation", "seats", "checksum", "university"],
+  "$defs": {
+    "code": {
+      "type": "string", "minLength": 1, "maxLength": 80,
+      "not": {"pattern": "[^A-Za-z0-9._-]"}
+    }
+  },
+  "properties": {
+    "release_code": {"$ref": "#/$defs/code", "not": {"const": "root"}},
+    "predecessor": {"$ref": "#/$defs/code"},
+    "operation": {"enum": ["initial", "application", "event", "withdrawal"]},
+    "seats": {"type": "integer", "minimum": 0},
+    "checksum": {"type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$"},
+    "university": {
+      "type": "string", "minLength": 36, "maxLength": 36,
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    }
+  },
+  "if": {"properties": {"operation": {"const": "initial"}}},
+  "then": {"properties": {"predecessor": {"const": "root"}}},
+  "else": {"properties": {"predecessor": {"not": {"const": "root"}}}}
+}

@@ -10,7 +10,6 @@ from __future__ import annotations
 import secrets
 
 import psycopg
-from sqlalchemy.engine import URL
 
 from .config import (
     ALLOWED_ENVIRONMENTS,
@@ -18,6 +17,7 @@ from .config import (
     DB_NAME_PATTERN,
     ROLE_MIGRATOR,
     ROLE_OWNER,
+    connection_url,
 )
 
 
@@ -116,24 +116,13 @@ def _parse(dsn: str) -> dict:
     return psycopg.conninfo.conninfo_to_dict(dsn.replace("postgresql+psycopg://", "postgresql://", 1))
 
 
-def _url_from(info: dict, sqlalchemy: bool = True) -> str:
-    return URL.create(
-        "postgresql+psycopg" if sqlalchemy else "postgresql",
-        username=info.get("user"),
-        password=info.get("password"),
-        host=info.get("host"),
-        port=int(info["port"]) if info.get("port") else None,
-        database=info.get("dbname"),
-    ).render_as_string(hide_password=False)
-
-
 def _replace_database(dsn: str, database: str) -> str:
     info = _parse(dsn)
     info["dbname"] = database
-    return _url_from(info, sqlalchemy=False)
+    return connection_url(info, sqlalchemy=False)
 
 
 def _replace_user_password(dsn: str, user: str, password: str, database: str, sqlalchemy: bool = False) -> str:
     info = _parse(dsn)
     info.update({"user": user, "password": password, "dbname": database})
-    return _url_from(info, sqlalchemy=sqlalchemy)
+    return connection_url(info, sqlalchemy=sqlalchemy)
