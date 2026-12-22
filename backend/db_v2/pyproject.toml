@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "andromeda-db2"
 dynamic = ["version"]
-description = "Andromeda DB 2.0 isolated academic core and admissions (Stage 05.2.4)"
+description = "Andromeda DB 2.0 isolated academic core, admissions and curriculum"
 requires-python = ">=3.11"
 dependencies = [
   "jsonschema>=4,<5",

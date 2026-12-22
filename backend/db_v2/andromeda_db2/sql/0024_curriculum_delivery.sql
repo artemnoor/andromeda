@@ -18,9 +18,9 @@ BEGIN
     END IF;
     INSERT INTO cur.plan VALUES (o, body->>'plan', v.program_id) ON CONFLICT DO NOTHING;
     INSERT INTO cur.edition (organization_id, plan_key, document_id, implementation_version_id,
-        cohort, coverage, adapter, normalized_sha256, at_revision, valid_from, valid_to)
+        cohort, coverage, adapter, normalized_sha256, at_revision, valid_from, valid_to, supersedes_id)
     VALUES (o, body->>'plan', document_ref, v.version_id, (body->>'cohort')::integer,
-        body->>'coverage', method, input_fingerprint, coalesce(rev, 0), (body->>'valid_from')::date, (body->>'valid_to')::date)
+        body->>'coverage', method, input_fingerprint, rev, (body->>'valid_from')::date, (body->>'valid_to')::date, (body->>'supersedes')::uuid)
     RETURNING id INTO edition_ref;
     INSERT INTO cur.block SELECT DISTINCT o, edition_ref, x.block
       FROM jsonb_to_recordset(body->'elements') AS x(block text);
@@ -85,17 +85,12 @@ BEGIN
     RETURN edition_ref;
 END $$;
 
-CREATE FUNCTION cur.delivered_editions(o uuid, document_ref uuid) RETURNS jsonb
-LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
-    SELECT coalesce(jsonb_agg(jsonb_build_object('id',id,'plan',plan_key,'cohort',cohort)
-                             ORDER BY plan_key,cohort),'[]'::jsonb)
-        FROM cur.edition WHERE organization_id=o AND document_id=document_ref
-$$;
-
 CREATE FUNCTION cur.receive(t text, o uuid, key text, metadata jsonb, content bytea, body jsonb)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     document_ref uuid;
+    predecessor uuid;
+    document_added boolean := false;
     revision_now bigint;
     accepted text := 'accepted';
     issue_code text;
@@ -103,6 +98,7 @@ DECLARE
     input_fingerprint text := cur.hash(jsonb_build_array(metadata, checksum, body));
     edi jsonb;
     prior cur.delivery%ROWTYPE;
+    delivered jsonb := '[]';
     document_row cur.document%ROWTYPE;
 BEGIN
     PERFORM cur.check(key IS NOT NULL AND btrim(key)<>'' AND octet_length(content)>0
@@ -116,7 +112,7 @@ BEGIN
     IF FOUND THEN
         RETURN jsonb_build_object('status',prior.status,'replayed',true,'issue',prior.issue,
                                   'document',prior.document_id,'sha256',checksum,
-                                  'editions',cur.delivered_editions(o,prior.document_id));
+                                  'editions',prior.edition_refs);
     END IF;
     IF EXISTS(SELECT FROM cur.delivery WHERE organization_id=o AND delivery_key=key) THEN
         issue_code := 'delivery_key_conflict';
@@ -128,22 +124,37 @@ BEGIN
     IF issue_code IS NULL THEN
         SELECT * INTO document_row FROM cur.document WHERE organization_id=o
           AND source_key=metadata->>'source_key' AND edition=metadata->>'edition';
-        IF FOUND AND (document_row.sha256,document_row.origin,document_row.media_type,document_row.publisher)
-                     IS DISTINCT FROM (checksum,metadata->>'origin',metadata->>'media_type',metadata->>'publisher') THEN
+        IF FOUND AND (document_row.sha256,document_row.origin,document_row.media_type,document_row.publisher,
+                      document_row.scope_plan,document_row.scope_cohort)
+                     IS DISTINCT FROM (checksum,metadata->>'origin',metadata->>'media_type',metadata->>'publisher',
+                                       metadata->>'scope_plan',(metadata->>'scope_cohort')::integer) THEN
             issue_code := 'document_version_conflict';
         ELSE
             document_ref := document_row.id;
             IF document_ref IS NULL THEN
-                INSERT INTO cur.document(organization_id,publisher,source_key,edition,media_type,origin,observed_at,sha256,payload)
-                  VALUES (o, metadata->>'publisher',metadata->>'source_key',metadata->>'edition',metadata->>'media_type',
-                          metadata->>'origin',(metadata->>'observed_at')::timestamptz,checksum,content)
-                  RETURNING id INTO document_ref;
+                SELECT id INTO predecessor FROM cur.document WHERE organization_id=o AND source_key=metadata->>'source_key'
+                  ORDER BY at_revision DESC LIMIT 1;
+                IF predecessor IS DISTINCT FROM (metadata->>'supersedes')::uuid THEN
+                    issue_code := 'document_predecessor_mismatch';
+                ELSE
+                    INSERT INTO cur.document(organization_id,publisher,source_key,edition,media_type,origin,observed_at,
+                                             sha256,payload,at_revision,supersedes_id,scope_plan,scope_cohort)
+                      VALUES (o, metadata->>'publisher',metadata->>'source_key',metadata->>'edition',metadata->>'media_type',
+                              metadata->>'origin',(metadata->>'observed_at')::timestamptz,checksum,content,revision_now+1,predecessor,
+                              metadata->>'scope_plan',(metadata->>'scope_cohort')::integer)
+                      RETURNING id INTO document_ref;
+                    document_added := true;
+                END IF;
             END IF;
-            FOR edi IN SELECT value FROM jsonb_array_elements(body->'editions') LOOP
-                PERFORM cur.load_edition(o, document_ref, revision_now+1, body->>'adapter', edi);
-            END LOOP;
-            IF EXISTS (SELECT FROM cur.edition WHERE organization_id=o AND at_revision=revision_now+1) THEN
-                UPDATE cur.head SET revision=revision_now+1 WHERE organization_id=o;
+            IF issue_code IS NULL THEN
+                FOR edi IN SELECT value FROM jsonb_array_elements(body->'editions') LOOP
+                    delivered := delivered || jsonb_build_array(jsonb_build_object(
+                        'id',cur.load_edition(o, document_ref, revision_now+1, body->>'adapter', edi),
+                        'plan',edi->>'plan','cohort',(edi->>'cohort')::integer));
+                END LOOP;
+                IF document_added OR EXISTS (SELECT FROM cur.edition WHERE organization_id=o AND at_revision=revision_now+1) THEN
+                    UPDATE cur.head SET revision=revision_now+1 WHERE organization_id=o;
+                END IF;
             END IF;
         END IF;
     END IF;
@@ -151,10 +162,10 @@ BEGIN
         accepted := 'quarantined';
     END IF;
     PERFORM cur.authorize(t, 'ingest', o, 'delivery', key);
-    INSERT INTO cur.delivery(organization_id,delivery_key,fingerprint,document_id,status,issue,observed_sha256)
-      VALUES (o,key,input_fingerprint,document_ref,accepted,issue_code,checksum);
+    INSERT INTO cur.delivery(organization_id,delivery_key,fingerprint,document_id,status,issue,edition_refs,observed_sha256)
+      VALUES (o,key,input_fingerprint,document_ref,accepted,issue_code,delivered,checksum);
     RETURN jsonb_build_object('status',accepted,'replayed',false,'issue',issue_code,
-                              'document',document_ref,'sha256',checksum,'editions',cur.delivered_editions(o,document_ref));
+                              'document',document_ref,'sha256',checksum,'editions',delivered);
 END $$;
 
 ALTER TABLE cur.element ADD COLUMN selectable boolean NOT NULL DEFAULT false

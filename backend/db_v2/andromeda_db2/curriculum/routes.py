@@ -15,12 +15,9 @@ def _selection_status(groups, options, selection, compatibility):
         ):
             return "invalid", "unverified", []
     if any(
-        [
-            len(values)
-            not in range(groups[group]["minimum"], groups[group]["maximum"] + 1)
-            for group, values in selection.items()
-            if groups[group]["maximum"] is not None
-        ]
+        len(values) not in range(groups[group]["minimum"], groups[group]["maximum"] + 1)
+        for group, values in selection.items()
+        if groups[group]["maximum"] is not None
     ):
         return "incompatible", "unverified", []
     matched = [
@@ -71,16 +68,23 @@ def evaluate_route(edition, requirements, request):
     ]
     info["career"] = []
     info["compatibility"] = []
+    info["classifications"] = edition.get("classifications", [])
     if request is None:
         info.update(status="program_opportunities", global_compatibility="unverified")
         selection = None
     else:
         scope = {"document": edition["document_id"], "cohort": edition["cohort"]}
+        qualifiers = {
+            "edition": edition["id"],
+            "organization": edition["organization_id"],
+            "program": edition["program_id"],
+            "source_sha256": edition["sha256"],
+        }
         if (
             not isinstance(request, dict)
+            or type(request.get("cohort")) is not int
             or any(request.get(k) != v for k, v in scope.items())
-            or "edition" in request
-            and request["edition"] != edition["id"]
+            or any(k in request and request[k] != v for k, v in qualifiers.items())
         ):
             return dict(info, status="invalid_scope", global_compatibility="unverified")
         selection = request.get("selection")

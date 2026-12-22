@@ -38,6 +38,9 @@ class BinarySource:
     media_type: str
     expected_sha256: str
     payload: bytes = field(repr=False)
+    supersedes: UUID | str | None = None
+    scope_plan: str | None = None
+    scope_cohort: int | None = None
 
     def __post_init__(self):
         for value in (self.source_key, self.edition, self.publisher, self.media_type):
@@ -47,6 +50,15 @@ class BinarySource:
                 or any(ord(c) < 32 for c in value)
             ):
                 raise ValueError("publication metadata requires nonempty labels")
+        if (self.scope_plan is None) != (self.scope_cohort is None):
+            raise ValueError("evidence scope requires both plan and cohort")
+        if self.scope_plan is not None and (
+            not isinstance(self.scope_plan, str)
+            or not self.scope_plan.strip()
+            or type(self.scope_cohort) is not int
+            or not 1900 <= self.scope_cohort <= 2300
+        ):
+            raise ValueError("invalid evidence plan and cohort")
         location = urlsplit(self.origin)
         if (
             location.scheme not in {"https", "http"}
@@ -85,6 +97,11 @@ class BinarySource:
             "observed_at": self.observed_at.isoformat(),
             "media_type": self.media_type,
             "sha256": self.expected_sha256,
+            "scope_plan": self.scope_plan,
+            "scope_cohort": self.scope_cohort,
+            "supersedes": str(UUID(str(self.supersedes)))
+            if self.supersedes is not None
+            else None,
         }
 
 
@@ -198,10 +215,10 @@ class CurriculumClient:
 
 
 __all__ = [
+    "PDF",
+    "XLSX",
     "BinarySource",
     "CurriculumAdapter",
     "CurriculumClient",
-    "PDF",
     "UnsupportedDocument",
-    "XLSX",
 ]

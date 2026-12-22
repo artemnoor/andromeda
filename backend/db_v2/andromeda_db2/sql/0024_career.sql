@@ -2,7 +2,7 @@ CREATE TABLE cur.editorial_event (
     organization_id uuid NOT NULL REFERENCES core.organization(id),
     sequence bigint NOT NULL CHECK (sequence > 0),
     at_revision bigint NOT NULL CHECK (at_revision > 0),
-    kind text NOT NULL CHECK (kind IN ('requirement','claim','compatibility')),
+    kind text NOT NULL CHECK (kind IN ('requirement','claim','compatibility','classification')),
     subject_key text NOT NULL CHECK (btrim(subject_key)<>''),
     action text NOT NULL CHECK (action IN ('accept','revoke')),
     actor_id uuid NOT NULL REFERENCES gov.actor(id),
@@ -34,6 +34,8 @@ CREATE TABLE cur.claim (
     plan_locator text NOT NULL,
     evidence_document_id uuid NOT NULL,
     evidence_locator text NOT NULL CHECK (btrim(evidence_locator)<>''),
+    corroboration_document_id uuid,
+    corroboration_locator text CHECK (btrim(corroboration_locator)<>''),
     extent text NOT NULL CHECK (extent IN ('partial','contradiction')),
     outcome text NOT NULL CHECK (btrim(outcome)<>''),
     PRIMARY KEY (organization_id, sequence),
@@ -41,8 +43,25 @@ CREATE TABLE cur.claim (
     FOREIGN KEY (organization_id, requirement_sequence) REFERENCES cur.requirement(organization_id, sequence),
     FOREIGN KEY (organization_id, edition_id, plan_locator)
       REFERENCES cur.content_version(organization_id, edition_id, locator),
-    FOREIGN KEY (organization_id, evidence_document_id) REFERENCES cur.document(organization_id, id)
+    FOREIGN KEY (organization_id, evidence_document_id) REFERENCES cur.document(organization_id, id),
+    FOREIGN KEY (organization_id, corroboration_document_id) REFERENCES cur.document(organization_id, id),
+    CHECK ((corroboration_document_id IS NULL) = (corroboration_locator IS NULL))
 );
+
+CREATE FUNCTION cur.check_claim_scope() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+    IF EXISTS (
+        SELECT FROM cur.edition e JOIN cur.document d ON d.organization_id=e.organization_id
+        WHERE (e.organization_id,e.id)=(NEW.organization_id,NEW.edition_id)
+          AND d.id IN (NEW.evidence_document_id,NEW.corroboration_document_id)
+          AND (d.scope_plan,d.scope_cohort) IS DISTINCT FROM (e.plan_key,e.cohort)
+    ) THEN
+        RAISE EXCEPTION 'claim_evidence_outside_plan_scope' USING ERRCODE='23514';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER claim_scope BEFORE INSERT ON cur.claim FOR EACH ROW EXECUTE FUNCTION cur.check_claim_scope();
 
 CREATE TABLE cur.compatibility (
     organization_id uuid NOT NULL,
@@ -64,6 +83,25 @@ CREATE TABLE cur.compatibility (
     FOREIGN KEY (organization_id,edition_id,right_group,right_option)
       REFERENCES cur.element(organization_id,edition_id,group_key,locator),
     CHECK (left_group < right_group)
+);
+
+CREATE TABLE cur.classification (
+    organization_id uuid NOT NULL,
+    sequence bigint NOT NULL,
+    edition_id uuid NOT NULL,
+    plan_locator text NOT NULL,
+    taxonomy_version_id uuid NOT NULL,
+    category_id uuid NOT NULL,
+    algorithm text NOT NULL CHECK (btrim(algorithm)<>''),
+    input_sha256 text NOT NULL CHECK (input_sha256 ~ '^[0-9a-f]{64}$'),
+    review_status text NOT NULL CHECK (review_status IN ('needs_review','approved','rejected')),
+    document_id uuid NOT NULL,
+    locator text NOT NULL CHECK (btrim(locator)<>''),
+    PRIMARY KEY (organization_id,sequence),
+    FOREIGN KEY (organization_id,sequence) REFERENCES cur.editorial_event(organization_id,sequence),
+    FOREIGN KEY (organization_id,edition_id,plan_locator) REFERENCES cur.content_version(organization_id,edition_id,locator),
+    FOREIGN KEY (taxonomy_version_id,category_id) REFERENCES cls.taxonomy_category(taxonomy_version_id,id),
+    FOREIGN KEY (organization_id,document_id) REFERENCES cur.document(organization_id,id)
 );
 
 CREATE TABLE cur.release (
@@ -104,8 +142,14 @@ DECLARE
 BEGIN
     who := cur.authorize(t, 'decide', o, 'catalog', o::text);
     PERFORM cur.check(json_typeof(events)='array','invalid_catalog_events');
-    INSERT INTO cur.head(organization_id,revision) VALUES (o,0) ON CONFLICT DO NOTHING;
-    SELECT revision INTO STRICT revision_now FROM cur.head WHERE organization_id=o FOR UPDATE;
+    PERFORM cur.json_revision(value->'sequence') FROM json_array_elements(events);
+    PERFORM cur.json_revision(value->'requirement_sequence') FROM json_array_elements(events)
+        WHERE value->>'kind'='claim' AND value->>'action'='accept';
+    IF expected_number=0 AND json_array_length(events)>0 THEN
+        INSERT INTO cur.head(organization_id,revision) VALUES (o,0) ON CONFLICT DO NOTHING;
+    END IF;
+    SELECT revision INTO revision_now FROM cur.head WHERE organization_id=o FOR UPDATE;
+    revision_now := coalesce(revision_now,0);
     IF expected_number<>revision_now THEN
         RETURN jsonb_build_object('status','stale','revision',revision_now);
     END IF;
@@ -141,7 +185,17 @@ BEGIN
         ELSIF event_kind='claim' THEN
             INSERT INTO cur.claim VALUES (o,event_number,cur.json_revision(event->'requirement_sequence'),
                 (event->>'edition')::uuid,event->>'plan_locator',(event->>'document')::uuid,
-                event->>'locator',event->>'extent',event->>'outcome');
+                event->>'locator',(event->>'corroboration_document')::uuid,event->>'corroboration_locator',
+                event->>'extent',event->>'outcome');
+        ELSIF event_kind='classification' THEN
+            PERFORM cur.check(EXISTS(
+                SELECT FROM cls.taxonomy_version v WHERE v.id=(event->>'taxonomy_version')::uuid
+                    AND v.organization_id=o AND v.status='published'
+            ), 'unpublished_or_foreign_taxonomy');
+            PERFORM cur.check(subject=concat_ws(':',event->>'edition',event->>'plan_locator',event->>'taxonomy_version',event->>'category'), 'classification_subject_scope');
+            INSERT INTO cur.classification VALUES (o,event_number,(event->>'edition')::uuid,event->>'plan_locator',
+                (event->>'taxonomy_version')::uuid,(event->>'category')::uuid,event->>'algorithm',
+                event->>'input_sha256',event->>'review_status',(event->>'document')::uuid,event->>'locator');
         ELSE
             PERFORM cur.check(json_typeof(event->'synthetic')='boolean', 'compatibility_origin_required');
             INSERT INTO cur.compatibility VALUES(o,event_number,(event->>'edition')::uuid,event->>'left_group',
@@ -180,11 +234,19 @@ CREATE TABLE cur.projection_pair (
 CREATE INDEX curriculum_projection_requirement
     ON cur.projection_pair(organization_id,release_id,requirement_sequence);
 
+CREATE FUNCTION cur.has_current_document(o uuid, document_ref uuid, rev bigint) RETURNS boolean
+LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
+    SELECT NOT EXISTS(SELECT FROM cur.document
+                     WHERE organization_id=o AND supersedes_id=document_ref AND at_revision<=rev)
+$$;
+
 CREATE FUNCTION cur.store_projection(o uuid, old_release uuid, new_release uuid, old_rev bigint, new_rev bigint)
 RETURNS void LANGUAGE sql SET search_path=pg_catalog,pg_temp AS $$
-WITH editions AS (
-    SELECT DISTINCT ON (plan_key,cohort) id FROM cur.edition
+WITH latest_editions AS (
+    SELECT DISTINCT ON (plan_key,cohort) id,document_id FROM cur.edition
     WHERE organization_id=o AND at_revision<=new_rev ORDER BY plan_key,cohort,at_revision DESC
+), editions AS (
+    SELECT id FROM latest_editions WHERE cur.has_current_document(o,document_id,new_rev)
 ), events AS (
     SELECT DISTINCT ON (kind,subject_key) sequence,kind,action FROM cur.editorial_event
     WHERE organization_id=o AND at_revision<=new_rev ORDER BY kind,subject_key,sequence DESC
@@ -193,7 +255,9 @@ WITH editions AS (
     WHERE organization_id=o AND at_revision>old_rev AND at_revision<=new_rev
       AND kind IN ('claim','compatibility')
 ), reqs AS (
-    SELECT sequence FROM events WHERE kind='requirement' AND action='accept'
+    SELECT r.sequence FROM events JOIN cur.requirement r USING(sequence)
+      WHERE r.organization_id=o AND events.kind='requirement' AND events.action='accept'
+        AND cur.has_current_document(o,r.document_id,new_rev)
 ), changed_claims AS (
     SELECT DISTINCT c.edition_id,c.requirement_sequence FROM cur.claim c
     JOIN cur.editorial_event ev USING(organization_id,sequence)
@@ -202,21 +266,34 @@ WITH editions AS (
     SELECT DISTINCT c.edition_id FROM cur.compatibility c JOIN cur.editorial_event ev USING(organization_id,sequence)
     JOIN changed_subjects cs USING(kind,subject_key) WHERE c.organization_id=o
 ), targets AS (
-    SELECT e.id,r.sequence,
+    SELECT c.edition_id AS id,c.requirement_sequence AS sequence,
         p.claim_sequences,
-        p.edition_id IS NULL OR cr.edition_id IS NOT NULL OR cc.edition_id IS NOT NULL AS needs_recompute
-    FROM editions e CROSS JOIN reqs r
+        p.edition_id IS NULL OR cr.edition_id IS NOT NULL OR cc.edition_id IS NOT NULL OR EXISTS(
+            SELECT FROM cur.claim previous WHERE previous.organization_id=o
+              AND previous.sequence=ANY(p.claim_sequences)
+              AND (NOT cur.has_current_document(o,previous.evidence_document_id,new_rev)
+                OR NOT cur.has_current_document(o,previous.corroboration_document_id,new_rev))
+        ) AS needs_recompute
+    FROM (
+        SELECT DISTINCT c.edition_id,c.requirement_sequence FROM cur.claim c
+        JOIN events ev USING(sequence) JOIN editions e ON e.id=c.edition_id
+        JOIN reqs r ON r.sequence=c.requirement_sequence
+        WHERE c.organization_id=o AND ev.action='accept'
+          AND cur.has_current_document(o,c.evidence_document_id,new_rev)
+          AND cur.has_current_document(o,c.corroboration_document_id,new_rev)
+    ) c
     LEFT JOIN cur.projection_pair p ON (p.organization_id,p.release_id,p.edition_id,p.requirement_sequence)
-                                   =(o,old_release,e.id,r.sequence)
-    LEFT JOIN changed_rules cr ON cr.edition_id=e.id
-    LEFT JOIN changed_claims cc ON (cc.edition_id,cc.requirement_sequence)=(e.id,r.sequence)
+                                   =(o,old_release,c.edition_id,c.requirement_sequence)
+    LEFT JOIN changed_rules cr ON cr.edition_id=c.edition_id
+    LEFT JOIN changed_claims cc ON (cc.edition_id,cc.requirement_sequence)=(c.edition_id,c.requirement_sequence)
 )
 INSERT INTO cur.projection_pair
 SELECT o,new_release,target.id,target.sequence,
   CASE WHEN target.needs_recompute THEN ARRAY(
     SELECT c.sequence FROM cur.claim c JOIN events ev USING(sequence)
     WHERE c.organization_id=o AND c.edition_id=target.id AND c.requirement_sequence=target.sequence
-      AND ev.action='accept' ORDER BY c.sequence
+      AND ev.action='accept' AND cur.has_current_document(o,c.evidence_document_id,new_rev)
+          AND cur.has_current_document(o,c.corroboration_document_id,new_rev) ORDER BY c.sequence
   ) ELSE target.claim_sequences END, target.needs_recompute
 FROM targets target
 $$;
@@ -247,7 +324,9 @@ BEGIN
     END IF;
     UPDATE cur.head SET active_release=release_ref WHERE organization_id=o;
     PERFORM cur.authorize(t, 'publish', o, 'release', o::text);
-    RETURN jsonb_build_object('status','published','release',release_ref,'revision',current_revision);
+    RETURN jsonb_build_object('status','published','release',release_ref,'revision',current_revision,
+      'projection',(SELECT jsonb_build_object('pairs',count(*),'recomputed',count(*) FILTER(WHERE recomputed))
+          FROM cur.projection_pair WHERE organization_id=o AND release_id=release_ref));
 END $$;
 
 CREATE FUNCTION cur.snapshot(o uuid, historical uuid, plan text, role_name text) RETURNS jsonb
@@ -256,10 +335,12 @@ WITH anchor AS (
     SELECT h.revision AS current_revision,r.id,r.revision,r.algorithm
     FROM cur.head h LEFT JOIN cur.release r ON (r.organization_id,r.id)=(h.organization_id,coalesce(historical,h.active_release))
     WHERE h.organization_id=o
-), editions AS (
+), latest_editions AS (
     SELECT DISTINCT ON (e.plan_key,e.cohort) e.* FROM cur.edition e,anchor a
     WHERE e.organization_id=o AND e.at_revision<=a.revision AND (plan IS NULL OR e.plan_key=plan)
     ORDER BY e.plan_key,e.cohort,e.at_revision DESC
+), editions AS (
+    SELECT e.* FROM latest_editions e,anchor a WHERE cur.has_current_document(o,e.document_id,a.revision)
 ), events AS (
     SELECT DISTINCT ON (v.kind,v.subject_key) v.* FROM cur.editorial_event v, anchor a
     WHERE v.organization_id=o AND v.at_revision<=a.revision ORDER BY v.kind,v.subject_key,v.sequence DESC
@@ -268,14 +349,17 @@ WITH anchor AS (
     FROM events v JOIN cur.requirement req USING (organization_id,sequence)
       JOIN cur.document d ON (d.organization_id,d.id)=(req.organization_id,req.document_id)
     WHERE v.action='accept' AND (role_name IS NULL OR req.role_key=role_name)
+      AND cur.has_current_document(o,req.document_id,(SELECT revision FROM anchor))
 ), claims AS (
-    SELECT c.*,v.subject_key,v.review,d.source_key,d.edition AS document_edition,d.sha256,d.origin
+    SELECT c.*,v.subject_key,v.review,d.source_key,d.edition AS document_edition,d.sha256,d.origin,
+           proof.sha256 AS corroboration_sha256,proof.origin AS corroboration_origin
     FROM anchor a JOIN cur.projection_pair p ON p.organization_id=o AND p.release_id=a.id
       JOIN requirements r ON r.sequence=p.requirement_sequence
       CROSS JOIN LATERAL unnest(p.claim_sequences) AS ref(sequence)
       JOIN cur.claim c ON (c.organization_id,c.sequence)=(o,ref.sequence)
       JOIN events v ON (v.organization_id,v.sequence)=(o,c.sequence)
       JOIN cur.document d ON (d.organization_id,d.id)=(c.organization_id,c.evidence_document_id)
+      LEFT JOIN cur.document proof ON (proof.organization_id,proof.id)=(c.organization_id,c.corroboration_document_id)
     WHERE v.action='accept'
 )
 SELECT coalesce((SELECT CASE
@@ -286,7 +370,7 @@ SELECT coalesce((SELECT CASE
       'requirements',coalesce((SELECT jsonb_agg(to_jsonb(r) ORDER BY r.subject_key) FROM requirements r),'[]'::jsonb),
       'editions',coalesce((
         SELECT jsonb_agg(to_jsonb(e)||jsonb_build_object('source_key',d.source_key,'sha256',d.sha256,
-           'document_edition',d.edition,'origin',d.origin,
+           'document_edition',d.edition,'origin',d.origin,'program_id',p.program_id,
            'choices',coalesce((SELECT jsonb_agg(to_jsonb(g) ORDER BY g.group_key) FROM cur.choice_group g
               WHERE (g.organization_id,g.edition_id)=(o,e.id)),'[]'::jsonb),
            'elements',coalesce((SELECT jsonb_agg(to_jsonb(b)-'observation' ORDER BY b.locator) FROM cur.element b
@@ -298,9 +382,19 @@ SELECT coalesce((SELECT CASE
                 ORDER BY v.subject_key)
               FROM cur.compatibility c JOIN events v USING(organization_id,sequence)
                 JOIN cur.document proof ON (proof.organization_id,proof.id)=(c.organization_id,c.document_id)
-              WHERE (c.organization_id,c.edition_id)=(o,e.id) AND v.action='accept'),'[]'::jsonb))
+              WHERE (c.organization_id,c.edition_id)=(o,e.id) AND v.action='accept'
+                AND cur.has_current_document(o,c.document_id,(SELECT revision FROM anchor))),'[]'::jsonb),
+           'classifications',coalesce((SELECT jsonb_agg(to_jsonb(c)||jsonb_build_object('review',v.review,
+                'taxonomy',t.taxonomy_key,'taxonomy_version',tv.version_label,'category',tc.code) ORDER BY v.subject_key)
+              FROM cur.classification c JOIN events v USING(organization_id,sequence)
+                JOIN cls.taxonomy_version tv ON tv.id=c.taxonomy_version_id
+                JOIN cls.taxonomy t ON t.id=tv.taxonomy_id
+                JOIN cls.taxonomy_category tc ON tc.id=c.category_id
+              WHERE (c.organization_id,c.edition_id)=(o,e.id) AND v.action='accept'
+                AND cur.has_current_document(o,c.document_id,(SELECT revision FROM anchor))),'[]'::jsonb))
               ORDER BY e.plan_key,e.cohort)
-        FROM editions e JOIN cur.document d ON (d.organization_id,d.id)=(e.organization_id,e.document_id)),'[]'::jsonb))
+        FROM editions e JOIN cur.document d ON (d.organization_id,d.id)=(e.organization_id,e.document_id)
+          JOIN cur.plan p ON (p.organization_id,p.plan_key)=(e.organization_id,e.plan_key)),'[]'::jsonb))
     END FROM anchor a),'{"status":"unavailable"}'::jsonb)
 $$;
 

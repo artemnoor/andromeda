@@ -50,9 +50,18 @@ class Document(Base):
             ["core.organization.id"],
             name="document_organization_id_fkey",
         ),
+        ForeignKeyConstraint(
+            ["organization_id", "supersedes_id"],
+            ["cur.document.organization_id", "cur.document.id"],
+            name="document_organization_id_supersedes_id_fkey",
+        ),
         UniqueConstraint(
             *["organization_id", "source_key", "edition"],
             name="document_organization_id_source_key_edition_key",
+        ),
+        UniqueConstraint(
+            *["organization_id", "supersedes_id"],
+            name="document_organization_id_supersedes_id_key",
         ),
         {"schema": "cur"},
     )
@@ -66,6 +75,10 @@ class Document(Base):
     observed_at = Column(DateTime(timezone=True), nullable=False)
     sha256 = Column(Text, nullable=False)
     payload = Column(BYTEA, nullable=False)
+    at_revision = Column(BigInteger, nullable=False)
+    supersedes_id = Column(UUID, nullable=True)
+    scope_plan = Column(Text, nullable=True)
+    scope_cohort = Column(Integer, nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False)
 
 
@@ -93,6 +106,7 @@ class Delivery(Base):
     document_id = Column(UUID, nullable=True)
     status = Column(Text, nullable=False)
     issue = Column(Text, nullable=True)
+    edition_refs = Column(JSONB, nullable=False)
     observed_sha256 = Column(Text, nullable=False)
     received_at = Column(DateTime(timezone=True), nullable=False)
 
@@ -135,6 +149,11 @@ class Edition(Base):
             ["cur.plan.organization_id", "cur.plan.plan_key"],
             name="edition_organization_id_plan_key_fkey",
         ),
+        ForeignKeyConstraint(
+            ["organization_id", "supersedes_id"],
+            ["cur.edition.organization_id", "cur.edition.id"],
+            name="edition_organization_id_supersedes_id_fkey",
+        ),
         UniqueConstraint(
             *["organization_id", "plan_key", "cohort", "at_revision"],
             name="edition_organization_id_plan_key_cohort_at_revision_key",
@@ -157,6 +176,7 @@ class Edition(Base):
     at_revision = Column(BigInteger, nullable=False)
     valid_from = Column(Date, nullable=True)
     valid_to = Column(Date, nullable=True)
+    supersedes_id = Column(UUID, nullable=True)
     recorded_at = Column(DateTime(timezone=True), nullable=False)
 
 
@@ -461,6 +481,11 @@ class Claim(Base):
     __table_args__ = (
         PrimaryKeyConstraint(*["organization_id", "sequence"], name="claim_pkey"),
         ForeignKeyConstraint(
+            ["organization_id", "corroboration_document_id"],
+            ["cur.document.organization_id", "cur.document.id"],
+            name="claim_organization_id_corroboration_document_id_fkey",
+        ),
+        ForeignKeyConstraint(
             ["organization_id", "edition_id", "plan_locator"],
             [
                 "cur.content_version.organization_id",
@@ -493,6 +518,8 @@ class Claim(Base):
     plan_locator = Column(Text, nullable=False)
     evidence_document_id = Column(UUID, nullable=False)
     evidence_locator = Column(Text, nullable=False)
+    corroboration_document_id = Column(UUID, nullable=True)
+    corroboration_locator = Column(Text, nullable=True)
     extent = Column(Text, nullable=False)
     outcome = Column(Text, nullable=False)
 
@@ -546,6 +573,51 @@ class Compatibility(Base):
     document_id = Column(UUID, nullable=False)
     locator = Column(Text, nullable=False)
     synthetic = Column(Boolean, nullable=False)
+
+
+class Classification(Base):
+    __tablename__ = "classification"
+    __table_args__ = (
+        PrimaryKeyConstraint(
+            *["organization_id", "sequence"], name="classification_pkey"
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "document_id"],
+            ["cur.document.organization_id", "cur.document.id"],
+            name="classification_organization_id_document_id_fkey",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "edition_id", "plan_locator"],
+            [
+                "cur.content_version.organization_id",
+                "cur.content_version.edition_id",
+                "cur.content_version.locator",
+            ],
+            name="classification_organization_id_edition_id_plan_locator_fkey",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "sequence"],
+            ["cur.editorial_event.organization_id", "cur.editorial_event.sequence"],
+            name="classification_organization_id_sequence_fkey",
+        ),
+        ForeignKeyConstraint(
+            ["taxonomy_version_id", "category_id"],
+            ["cls.taxonomy_category.taxonomy_version_id", "cls.taxonomy_category.id"],
+            name="classification_taxonomy_version_id_category_id_fkey",
+        ),
+        {"schema": "cur"},
+    )
+    organization_id = Column(UUID, nullable=False)
+    sequence = Column(BigInteger, nullable=False)
+    edition_id = Column(UUID, nullable=False)
+    plan_locator = Column(Text, nullable=False)
+    taxonomy_version_id = Column(UUID, nullable=False)
+    category_id = Column(UUID, nullable=False)
+    algorithm = Column(Text, nullable=False)
+    input_sha256 = Column(Text, nullable=False)
+    review_status = Column(Text, nullable=False)
+    document_id = Column(UUID, nullable=False)
+    locator = Column(Text, nullable=False)
 
 
 class Release(Base):

@@ -18,9 +18,16 @@ CREATE TABLE cur.document (
     observed_at timestamptz NOT NULL CHECK (isfinite(observed_at)),
     sha256 text NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
     payload bytea NOT NULL CHECK (octet_length(payload) > 0),
+    at_revision bigint NOT NULL CHECK (at_revision > 0),
+    supersedes_id uuid,
+    scope_plan text CHECK (btrim(scope_plan)<>''),
+    scope_cohort integer CHECK (scope_cohort BETWEEN 1900 AND 2300),
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (organization_id, id),
     UNIQUE (organization_id, source_key, edition),
+    UNIQUE (organization_id, supersedes_id),
+    FOREIGN KEY (organization_id, supersedes_id) REFERENCES cur.document(organization_id,id),
+    CHECK ((scope_plan IS NULL) = (scope_cohort IS NULL)),
     CHECK (encode(pg_catalog.sha256(payload), 'hex') = sha256)
 );
 
@@ -31,6 +38,7 @@ CREATE TABLE cur.delivery (
     document_id uuid,
     status text NOT NULL CHECK (status IN ('accepted', 'quarantined')),
     issue text,
+    edition_refs jsonb NOT NULL CHECK (jsonb_typeof(edition_refs)='array'),
     observed_sha256 text NOT NULL CHECK (observed_sha256 ~ '^[0-9a-f]{64}$'),
     received_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (organization_id, delivery_key, fingerprint),
@@ -59,18 +67,27 @@ CREATE TABLE cur.edition (
     at_revision bigint NOT NULL CHECK (at_revision > 0),
     valid_from date,
     valid_to date,
+    supersedes_id uuid,
     recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (organization_id, id),
     UNIQUE (organization_id, plan_key, cohort, document_id),
     UNIQUE (organization_id, plan_key, cohort, at_revision),
     FOREIGN KEY (organization_id, plan_key) REFERENCES cur.plan(organization_id, plan_key),
     FOREIGN KEY (organization_id, document_id) REFERENCES cur.document(organization_id, id),
+    FOREIGN KEY (organization_id, supersedes_id) REFERENCES cur.edition(organization_id, id),
     CHECK (valid_to IS NULL OR valid_from IS NULL OR valid_from < valid_to)
 );
 
 CREATE FUNCTION cur.check_edition() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE predecessor uuid;
 BEGIN
+    SELECT id INTO predecessor FROM cur.edition
+      WHERE (organization_id,plan_key,cohort)=(NEW.organization_id,NEW.plan_key,NEW.cohort)
+      ORDER BY at_revision DESC LIMIT 1;
+    IF predecessor IS DISTINCT FROM NEW.supersedes_id THEN
+        RAISE EXCEPTION 'edition_predecessor_mismatch' USING ERRCODE = '23514';
+    END IF;
     IF NOT EXISTS (
         SELECT FROM prg.implementation_version v JOIN cur.plan p
           ON (p.organization_id, p.program_id) = (v.organization_id, v.program_id)
