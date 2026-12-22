@@ -402,9 +402,14 @@ def test_lifecycle(lab):
     prov, _ = lab.evidence(events)
     for i, batch in enumerate((events[:4], events)):
         codes = {row["release_code"] for row in batch}
-        items = outcome_items(
+        expected = outcome_items(
             batch, lab.owner, prov["observation_id"], prov["decision_id"], codes
         )
+        items = outcome_items(
+            iter(batch), lab.owner, prov["observation_id"], prov["decision_id"], iter(codes)
+        )
+        assert [item.fields for item in items] == [item.fields for item in expected]
+        assert len(items) == len(batch)
         assert lab.writer.write(items) == lab.writer.write(items)
         rel = lab.publish("ext_adm_outcome", f"result-{i}")
 
@@ -414,7 +419,7 @@ def test_lifecycle(lab):
             )
 
         response = read(rel)
-        state, heads = read_outcomes(response, lab.owner, codes)
+        state, heads = read_outcomes(response, lab.owner, iter(codes))
         assert state == "ready" and sum(heads.values()) == i
         if not i:
             first, frozen = rel, response["entries"]

@@ -34,6 +34,7 @@ def validate_event(row):
 
 def terminal(rows, owner, expected_codes):
     """One trusted complete SDK manifest, possibly delivered out of order."""
+    expected_codes = frozenset(expected_codes)
     seen, following = {}, {}
     for row in rows:
         validate_event(row)
@@ -47,7 +48,7 @@ def terminal(rows, owner, expected_codes):
                 raise ValueError("unbound_parent")
             if following.setdefault(parent, code) != code:
                 raise ValueError("fork")
-    if set(seen) != set(expected_codes):
+    if seen.keys() != expected_codes:
         return "pending", {}
     reached, heads = set(), {}
     for root, row in seen.items():

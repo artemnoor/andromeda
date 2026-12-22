@@ -59,7 +59,8 @@ def catalog_item(catalog, raw_text, observation, decision, *, entity=None, prede
 
 
 def outcome_items(rows, owner, observation, decision, expected_codes):
-    status, _ = terminal(rows, str(owner), set(expected_codes))
+    rows = tuple(rows)
+    status, _ = terminal(rows, str(owner), expected_codes)
     if status != "ready":
         raise ValueError("incomplete_delivery")
     contract = contracts().lookup("ext_adm_outcome", 1)
@@ -83,7 +84,7 @@ def read_outcomes(release, owner, expected_codes):
         for entry in release["entries"]
         if entry["component_kind"] == "ext_adm_outcome"
     ]
-    return terminal(rows, str(owner), set(expected_codes))
+    return terminal(rows, str(owner), expected_codes)
 
 
 @dataclass(frozen=True)
