@@ -364,3 +364,98 @@ def test_outcome_consumers_accept_single_pass_inputs():
     expected = ("ready", {"last": 0})
     assert terminal(iter(events), OWNER, iter(codes)) == expected
     assert read_outcomes(release, OWNER, iter(codes)) == expected
+
+
+@pytest.mark.parametrize("order", [(2, 3), (3, 2)])
+def test_retry_order_cannot_change_the_safe_prefix_before_a_later_fork(order):
+    one = packet(envelope("one", "one"))
+    two = packet(envelope("two", "two", "one", 2))
+    three = packet(envelope("three", "three", "two", 3, 0))
+    left = packet(envelope("left", "left", "three", 4, 0))
+    right = packet(envelope("right", "right", "three", 4))
+    with closing(sqlite3.connect(":memory:")) as db:
+        box = receiver(db)
+        assert [box.accept(*p) for p in (two, three, left, right, one)] == [
+            "pending",
+            "pending",
+            "pending",
+            "quarantine",
+            "applied",
+        ]
+        for n in order:
+            value = {2: two, 3: three}[n]
+            assert retry(box, value) == "applied"
+            assert retry(box, value) == "duplicate"
+        assert heads(db) == [("reader", OWNER, CAMPAIGN, STREAM, 3, "three", 0)]
+        assert receipts(db).keys() == {"one", "two", "three"}
+        assert box.head(OWNER, CAMPAIGN, STREAM) == {
+            "status": "reconciliation_required",
+            "head": {"sequence": 3, "code": "three", "seats": 0},
+        }
+
+
+@pytest.mark.parametrize("wrong_scope", (False, True))
+def test_provably_wrong_predecessor_cannot_be_a_gap(wrong_scope):
+    first = packet(envelope("first", "first"))
+    candidate = (
+        envelope("next", "next", "first", 2, stream=uid(4))
+        if wrong_scope
+        else envelope("next", "next", "missing", 2)
+    )
+    with closing(sqlite3.connect(":memory:")) as db:
+        box = receiver(db)
+        assert box.accept(*first) == "applied"
+        assert box.accept(*packet(candidate)) == "quarantine"
+        assert quarantine(db) == {"next": "invalid_chain"}
+        assert heads(db) == [("reader", OWNER, CAMPAIGN, STREAM, 1, "first", 1)]
+
+
+def test_manifest_can_prove_code_conflict_before_contradictory_body_arrives():
+    other_owner = uid(4)
+    first = packet(envelope("first", "first"))
+    parts = group(
+        envelope("renew", "first", seats=0),
+        envelope("renew", "another", owner=other_owner),
+    )
+    renewed = packet(*parts)
+    with closing(sqlite3.connect(":memory:")) as db:
+        box = receiver(db)
+        assert box.accept(*first) == "applied"
+        assert box.accept(*renewed[:2], [parts[1]]) == "quarantine"
+        assert quarantine(db) == {"first": "key_conflict", "renew": "key_conflict"}
+        assert receipts(db).keys() == {"first"}
+        assert heads(db) == []
+        assert box.head(OWNER, CAMPAIGN, STREAM) == {
+            "status": "reconciliation_required",
+            "head": None,
+        }
+
+
+def test_revoking_participant_denies_pending_group_status():
+    another_owner = uid(4)
+    first = packet(envelope("init", "first"))
+    parts = group(
+        envelope("cross", "next", "first", 2, 0),
+        envelope("cross", "other", owner=another_owner),
+    )
+    cross = packet(*parts)
+    allowed = {OWNER, another_owner}
+    with closing(sqlite3.connect(":memory:")) as db:
+        box = receiver(db, authorize=lambda who, owners: owners <= allowed)
+        assert box.accept(*first) == "applied"
+        assert box.accept(*cross[:2], [parts[0]]) == "pending"
+        assert box.head(OWNER, CAMPAIGN, STREAM)["status"] == "pending"
+        allowed.remove(another_owner)
+        with pytest.raises(PermissionError, match="denied"):
+            box.head(OWNER, CAMPAIGN, STREAM)
+        assert receipts(db).keys() == {"init"}
+
+
+def test_current_schema_can_be_read_on_query_only_connection_and_existing_snapshot():
+    with closing(sqlite3.connect(":memory:")) as db:
+        assert receiver(db).accept(*packet(envelope("init", "first"))) == "applied"
+        db.execute("PRAGMA query_only=ON")
+        db.execute("BEGIN")
+        assert receiver(db).head(OWNER, CAMPAIGN, STREAM)["status"] == "ready"
+        assert db.in_transaction
+        db.rollback()
