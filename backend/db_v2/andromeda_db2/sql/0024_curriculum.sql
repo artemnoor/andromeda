@@ -85,6 +85,9 @@ BEGIN
     SELECT id INTO predecessor FROM cur.edition
       WHERE (organization_id,plan_key,cohort)=(NEW.organization_id,NEW.plan_key,NEW.cohort)
       ORDER BY at_revision DESC LIMIT 1;
+    IF EXISTS (SELECT FROM cur.document WHERE organization_id=NEW.organization_id AND supersedes_id=NEW.document_id) THEN
+        RAISE EXCEPTION 'edition_requires_current_document' USING ERRCODE = '23514';
+    END IF;
     IF predecessor IS DISTINCT FROM NEW.supersedes_id THEN
         RAISE EXCEPTION 'edition_predecessor_mismatch' USING ERRCODE = '23514';
     END IF;

@@ -6,6 +6,7 @@ from hashlib import sha256
 from itertools import permutations
 
 import pytest
+from psycopg.errors import CheckViolation
 
 from andromeda_db2.curriculum import XLSX, BinarySource, CurriculumClient
 
@@ -214,6 +215,10 @@ def test_choice_career_and_compatibility_history(imported_db, imported_base):
                 == "invalid_scope"
             )
         assert answer(request("63", "66"))["global_compatibility"] == "known_conflict"
+        assert (
+            answer(request("63", "66", "67"))["global_compatibility"]
+            == "known_conflict"
+        )
         allowed = answer(request("64", "66"))
         assert allowed["career"][0]["grounds"][0]["state"] == "reasoned"
         assert allowed["compatibility"][0]["synthetic"] is True
@@ -303,6 +308,33 @@ def test_choice_career_and_compatibility_history(imported_db, imported_base):
         assert publisher.publish(last_revision)["status"] == "published"
         assert answer(request("63", "66"))["status"] == "invalid_scope"
         assert answer(request("63", "66"), release=first) == old
+
+        with db.connect("importer", autocommit=True) as conn:
+            importer = CurriculumClient(conn, tokens["importer"]["token"], org)
+            legacy = source("pre-registered")
+            old = importer.deliver("old-as-evidence", legacy)
+            current = replace(legacy, edition="2", supersedes=old["document"])
+
+            class CurrentAdapter(ControlAdapter):
+                predecessor = corrected["editions"][0]["id"]
+
+                def parse(self, document):
+                    return [
+                        super().parse(document)[0] | {"supersedes": self.predecessor}
+                    ]
+
+            current_adapter = CurrentAdapter(academic, cohort)
+            current_edition = importer.deliver(
+                "current-plan", current, current_adapter
+            )["editions"][0]["id"]
+            current_adapter.predecessor = current_edition
+            with pytest.raises(
+                CheckViolation, match="edition_requires_current_document"
+            ):
+                importer.deliver("late-parse", legacy, current_adapter)
+            assert importer.deliver("old-as-evidence", legacy) == dict(
+                old, replayed=True
+            )
 
 
 def test_populated_0023_upgrade_preserves_existing_rows(template_cluster):

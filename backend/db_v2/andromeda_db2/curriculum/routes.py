@@ -14,12 +14,11 @@ def _selection_status(groups, options, selection, compatibility):
             or set(values) - options[group]
         ):
             return "invalid", "unverified", []
-    if any(
+    invalid_count = any(
         len(values) not in range(groups[group]["minimum"], groups[group]["maximum"] + 1)
         for group, values in selection.items()
         if groups[group]["maximum"] is not None
-    ):
-        return "incompatible", "unverified", []
+    )
     matched = [
         rule
         for rule in compatibility
@@ -28,6 +27,8 @@ def _selection_status(groups, options, selection, compatibility):
     ]
     if any(rule["verdict"] == "exclude" for rule in matched):
         return "incompatible", "known_conflict", matched
+    if invalid_count:
+        return "incompatible", "unverified", matched
     complete = selection.keys() == groups.keys() and all(
         group["maximum"] is not None for group in groups.values()
     )

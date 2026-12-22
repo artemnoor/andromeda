@@ -306,6 +306,8 @@ DECLARE
     release_ref uuid;
     old_release uuid;
     old_revision bigint;
+    projection_started timestamptz;
+    projection_ms numeric;
 BEGIN
     PERFORM cur.authorize(t, 'publish', o, 'release', o::text);
     SELECT revision,active_release INTO STRICT current_revision,old_release
@@ -320,13 +322,20 @@ BEGIN
             AND algorithm='curriculum-career-v1';
     ELSE
         SELECT revision INTO old_revision FROM cur.release WHERE organization_id=o AND id=old_release;
+        projection_started := clock_timestamp();
         PERFORM cur.store_projection(o,old_release,release_ref,coalesce(old_revision,0),current_revision);
+        projection_ms := round(extract(epoch FROM clock_timestamp()-projection_started)*1000,4);
     END IF;
     UPDATE cur.head SET active_release=release_ref WHERE organization_id=o;
     PERFORM cur.authorize(t, 'publish', o, 'release', o::text);
     RETURN jsonb_build_object('status','published','release',release_ref,'revision',current_revision,
-      'projection',(SELECT jsonb_build_object('pairs',count(*),'recomputed',count(*) FILTER(WHERE recomputed))
-          FROM cur.projection_pair WHERE organization_id=o AND release_id=release_ref));
+      'projection',(SELECT jsonb_build_object(
+            'pairs',count(next.release_id),'recomputed',count(*) FILTER(WHERE next.recomputed),
+            'checked',count(*),'changed_bases',count(*) FILTER(WHERE next.claim_sequences IS DISTINCT FROM prior.claim_sequences),
+            'removed',count(*) FILTER(WHERE next.release_id IS NULL),'milliseconds',projection_ms)
+          FROM (SELECT * FROM cur.projection_pair WHERE organization_id=o AND release_id=old_release) prior
+          FULL JOIN (SELECT * FROM cur.projection_pair WHERE organization_id=o AND release_id=release_ref) next
+             USING(edition_id,requirement_sequence)));
 END $$;
 
 CREATE FUNCTION cur.snapshot(o uuid, historical uuid, plan text, role_name text) RETURNS jsonb
