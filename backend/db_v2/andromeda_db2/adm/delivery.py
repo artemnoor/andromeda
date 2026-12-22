@@ -1,11 +1,43 @@
 """Transactional receiver for aggregate envelopes, separate from the ADM writer."""
 
 import json
+import re
 from collections import defaultdict, deque
 from graphlib import CycleError, TopologicalSorter
 from hashlib import sha256
+from uuid import UUID
 
 from .messages import validate_event
+
+LEGACY_ENVELOPE = "invalid_envelope"
+UNTRUSTED_ENVELOPE = "untrusted_envelope"
+ENVELOPE_ERRORS = (LEGACY_ENVELOPE, UNTRUSTED_ENVELOPE)
+_CODE = re.compile(r"[A-Za-z0-9._-]{1,80}")
+_DIGEST = re.compile(r"[a-f0-9]{64}")
+
+
+def _valid_manifest(manifest):
+    if not isinstance(manifest, dict) or not manifest:
+        return False
+    for owner, claims in manifest.items():
+        try:
+            identity = UUID(owner)
+        except (ValueError, AttributeError, TypeError):
+            return False
+        if not identity.int or owner != str(identity):
+            return False
+        if not isinstance(claims, dict) or not claims:
+            return False
+        for code, digest in claims.items():
+            if (
+                not isinstance(code, str)
+                or code == "root"
+                or not _CODE.fullmatch(code)
+                or not isinstance(digest, str)
+                or not _DIGEST.fullmatch(digest)
+            ):
+                return False
+    return True
 
 
 def _canonical(row):
@@ -58,6 +90,7 @@ def _delivery_order(batches, manifests, disputed):
     events = defaultdict(list)
     dependencies = {batch: set() for batch in batches.keys() | manifests.keys()}
     invalid = set()
+    ambiguous_parents = set()
     for batch, versions in manifests.items():
         if len(versions) > 1:
             disputed[batch] = "manifest_conflict"
@@ -92,16 +125,21 @@ def _delivery_order(batches, manifests, disputed):
         if parent == "root":
             continue
         parents = events.get((scope, parent), ())
+        owner_code = (scope[0], parent)
+        claims = codes.get(owner_code, ())
         for seq, batch in children:
-            dependencies[batch].update(prior_batch for _, prior_batch in parents)
-            if (
-                any(prior_seq != seq - 1 for prior_seq, _ in parents)
-                or not parents
-                and (
-                    (scope[0], parent) in actual_codes or (scope, seq - 1) in positions
-                )
-            ):
+            if parents:
+                dependencies[batch].update(prior_batch for _, prior_batch in parents)
+                if any(prior_seq != seq - 1 for prior_seq, _ in parents):
+                    invalid.add(batch)
+            elif owner_code in actual_codes or (scope, seq - 1) in positions:
                 invalid.add(batch)
+            elif len(claims) == 1:
+                # The verified index fixes the batch that must deliver this code.
+                # Scope and position are still checked when its body arrives.
+                dependencies[batch].update(claims)
+            elif claims:
+                ambiguous_parents.add(batch)
 
     # Nodes that remain after removing the acyclic prefix belong to a cycle
     # or depend on one. Missing predecessor codes do not create graph edges.
@@ -133,6 +171,8 @@ def _delivery_order(batches, manifests, disputed):
                     disputed.setdefault(batch, reason)
     for batch in invalid:
         disputed.setdefault(batch, "invalid_chain")
+    for batch in ambiguous_parents:
+        disputed.setdefault(batch, "disputed_predecessor")
 
     dependents = defaultdict(set)
     for batch, parents in dependencies.items():
@@ -164,15 +204,23 @@ class Inbox:
         # A current inbox supports head reads on an existing read transaction
         # or on a read-only connection. Only setup and upgrade need a writer.
         if db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='legacy_dispute'"
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='adm_inbox_schema'"
         ).fetchone():
             return
         self._begin()
         try:
             self._create_tables()
-            recipients = db.execute("SELECT DISTINCT recipient FROM part").fetchall()
+            recipients = db.execute(
+                """SELECT recipient FROM part
+                   UNION SELECT recipient FROM received
+                   UNION SELECT recipient FROM processed"""
+            ).fetchall()
             for (stored_recipient,) in recipients:
                 self._reconcile(stored_recipient)
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS adm_inbox_schema(version INTEGER PRIMARY KEY)"
+            )
+            db.execute("INSERT OR IGNORE INTO adm_inbox_schema VALUES (1)")
             db.execute("COMMIT")
         except BaseException:
             db.execute("ROLLBACK")
@@ -217,8 +265,11 @@ class Inbox:
             recipient TEXT,batch TEXT,reason TEXT,PRIMARY KEY(recipient,batch))""")
         db.execute("""CREATE TABLE IF NOT EXISTS legacy_dispute(
             recipient TEXT,batch TEXT,PRIMARY KEY(recipient,batch))""")
-        db.execute("""INSERT OR IGNORE INTO legacy_dispute
-            SELECT recipient,batch FROM quarantine WHERE reason='invalid_envelope'""")
+        db.execute(
+            """INSERT OR IGNORE INTO legacy_dispute
+            SELECT recipient,batch FROM quarantine WHERE reason=?""",
+            (LEGACY_ENVELOPE,),
+        )
 
     def _check(self, manifest):
         if not manifest or self.authorize(self.recipient, set(manifest)) is not True:
@@ -242,10 +293,10 @@ class Inbox:
                  AND json_extract(p.body,'$.campaign')=s.campaign
                  AND json_extract(p.body,'$.stream')=s.stream
                LEFT JOIN quarantine q ON q.recipient=p.recipient AND q.batch=p.batch
-                 AND q.reason NOT IN ('invalid_envelope','untrusted_envelope')
+                 AND q.reason NOT IN (?,?)
                LEFT JOIN processed r ON r.recipient=p.recipient AND r.batch=p.batch
                LEFT JOIN received m ON m.recipient=p.recipient AND m.batch=p.batch""",
-            (self.recipient, owner, campaign, stream),
+            (self.recipient, owner, campaign, stream, *ENVELOPE_ERRORS),
         ).fetchall()
         owners = {owner: None}
         for *_, incoming, processed, part_count, legacy_dispute in rows:
@@ -273,6 +324,10 @@ class Inbox:
         self._check(manifest)
         if not isinstance(batch, str) or not batch:
             raise ValueError("invalid_batch")
+        # Authorization identifies the caller's scope. The caller must supply
+        # an independently verified index; shape alone proves no provenance.
+        if not _valid_manifest(manifest):
+            return "quarantine"
         prepared = _canonical(manifest)
         self._begin()
         try:
@@ -293,18 +348,10 @@ class Inbox:
         received = db.execute(
             "SELECT manifest FROM received WHERE recipient=? AND batch=?", key
         ).fetchone()
-        try:
-            records = self._records(batch, manifest, rows)
-        except (KeyError, ValueError, TypeError):
-            if not (known or received):
-                db.execute(
-                    "INSERT OR IGNORE INTO quarantine VALUES (?,?,'untrusted_envelope')",
-                    key,
-                )
-            return "quarantine"
+        records, bad_body = self._records(batch, manifest, rows)
 
         if known and known[1] and known[0] == prepared and not records:
-            return "quarantine" if self._quarantined(batch) else "duplicate"
+            return "quarantine" if bad_body or self._quarantined(batch) else "duplicate"
         prior = received or known
         legacy_parts = (
             db.execute(
@@ -322,8 +369,8 @@ class Inbox:
         db.executemany("INSERT OR IGNORE INTO part VALUES (?,?,?,?,?)", records)
         if records:
             db.execute(
-                "DELETE FROM quarantine WHERE recipient=? AND batch=? AND reason='untrusted_envelope'",
-                key,
+                "DELETE FROM quarantine WHERE recipient=? AND batch=? AND reason=?",
+                (*key, UNTRUSTED_ENVELOPE),
             )
         if db.execute(
             "SELECT 1 FROM legacy_dispute WHERE recipient=? AND batch=?", key
@@ -344,16 +391,16 @@ class Inbox:
                     "DELETE FROM legacy_dispute WHERE recipient=? AND batch=?", key
                 )
                 db.execute(
-                    "DELETE FROM quarantine WHERE recipient=? AND batch=? AND reason='invalid_envelope'",
-                    key,
+                    "DELETE FROM quarantine WHERE recipient=? AND batch=? AND reason=?",
+                    (*key, LEGACY_ENVELOPE),
                 )
         batches, manifests, disputed, order, applied = self._reconcile(self.recipient)
         rejected = {
             name
             for (name,) in db.execute(
                 """SELECT batch FROM quarantine WHERE recipient=?
-                   AND reason IN ('invalid_envelope','untrusted_envelope')""",
-                (self.recipient,),
+                   AND reason IN (?,?)""",
+                (self.recipient, *ENVELOPE_ERRORS),
             )
         }
         for ready in order:
@@ -375,7 +422,7 @@ class Inbox:
                 if ready != batch:
                     self._check(candidate)
                 applied.add(ready)
-        if batch in disputed or batch in rejected:
+        if bad_body or batch in disputed or batch in rejected:
             return "quarantine"
         if batch not in applied:
             return "pending"
@@ -394,28 +441,35 @@ class Inbox:
         )
 
     def _records(self, batch, manifest, rows):
-        if any(
-            not events or not isinstance(events, dict) for events in manifest.values()
-        ):
-            raise ValueError("invalid_manifest")
+        try:
+            parts = iter(rows)
+        except TypeError:
+            return [], True
         records = []
-        for part in rows:
-            event = part["event"]
-            validate_event(event)
-            owner, code = event["university"], event["release_code"]
-            stored = _canonical(part)
-            if (
-                part["batch"] != batch
-                or type(part["parts"]) is not int
-                or part["parts"] != len(manifest)
-                or not _valid_coordinates(part)
-                or manifest.get(owner, {}).get(code) != _digest(stored)
-                or set(part["manifest"]) != set(manifest[owner])
-                or part["manifest"][code] != event["checksum"]
-            ):
-                raise ValueError("part_mismatch")
-            records.append((self.recipient, owner, code, batch, stored))
-        return records
+        bad_body = False
+        for part in parts:
+            try:
+                records.append(self._record(batch, manifest, part))
+            except (KeyError, ValueError, TypeError):
+                bad_body = True
+        return records, bad_body
+
+    def _record(self, batch, manifest, part):
+        event = part["event"]
+        validate_event(event)
+        owner, code = event["university"], event["release_code"]
+        stored = _canonical(part)
+        if (
+            part["batch"] != batch
+            or type(part["parts"]) is not int
+            or part["parts"] != len(manifest)
+            or not _valid_coordinates(part)
+            or manifest.get(owner, {}).get(code) != _digest(stored)
+            or set(part["manifest"]) != set(manifest[owner])
+            or part["manifest"][code] != event["checksum"]
+        ):
+            raise ValueError("part_mismatch")
+        return self.recipient, owner, code, batch, stored
 
     def _quarantine(self, batch, reason, recipient=None):
         self.db.execute(
@@ -441,8 +495,8 @@ class Inbox:
         previous = dict(
             db.execute(
                 """SELECT batch,reason FROM quarantine WHERE recipient=?
-                   AND reason NOT IN ('invalid_envelope','untrusted_envelope')""",
-                (recipient,),
+                   AND reason NOT IN (?,?)""",
+                (recipient, *ENVELOPE_ERRORS),
             )
         )
         disputed = {

@@ -542,3 +542,130 @@ Inbox(db, 'reader', authorize).accept(*json.load(sys.stdin))
         assert db.execute("SELECT COUNT(*) FROM part").fetchone() == (0,)
         assert box.accept(*value) == "applied"
         assert len(heads(db)) == 2 and receipts(db).keys() == {"commit"}
+
+
+@pytest.mark.parametrize("bad_first", (False, True))
+def test_verified_manifest_and_valid_parts_survive_a_corrupt_sibling(
+    tmp_path, bad_first
+):
+    path = tmp_path / "manifest.sqlite"
+    first = packet(envelope("init", "first"))
+    renew = packet(
+        *group(
+            envelope("renew", "first", seats=0),
+            envelope("renew", "peer", owner=uid(4)),
+            envelope("renew", "valid", owner=uid(5)),
+        )
+    )
+    _, manifest, (_, peer, valid) = renew
+    bad = {**peer, "stream": uid(6)}
+    deliveries = [bad, valid] if bad_first else [valid, bad]
+    with closing(sqlite3.connect(path)) as db:
+        box = receiver(db)
+        assert box.accept(*first) == "applied"
+        original_receipts = receipts(db)
+        assert box.accept(renew[0], manifest, iter(deliveries)) == "quarantine"
+        assert heads(db) == []
+        assert db.execute("SELECT code FROM part WHERE batch='renew'").fetchall() == [
+            ("valid",)
+        ]
+        assert receipts(db) == original_receipts
+    with closing(sqlite3.connect(path)) as db:
+        box = receiver(db)
+        assert box.head(OWNER, CAMPAIGN, STREAM) == {
+            "status": "reconciliation_required",
+            "head": None,
+        }
+        assert retry(box, renew) == "quarantine"
+        assert quarantine(db) == {"init": "key_conflict", "renew": "key_conflict"}
+        assert receipts(db) == original_receipts
+
+
+def test_corrupt_delivery_does_not_cancel_a_distinct_verified_head():
+    first = packet(envelope("first", "first"))
+    following = packet(envelope("following", "next", "first", 2, 0))
+    with closing(sqlite3.connect(":memory:")) as db:
+        box = receiver(db)
+        assert box.accept(*first) == "applied"
+        assert (
+            box.accept(first[0], first[1], [{**first[2][0], "stream": uid(4)}])
+            == "quarantine"
+        )
+        assert (
+            box.accept("invalid", {OWNER: {"first": "not a digest"}}, [])
+            == "quarantine"
+        )
+        assert db.execute("SELECT batch FROM received").fetchall() == [("first",)]
+        assert box.head(OWNER, CAMPAIGN, STREAM)["status"] == "ready"
+        assert (
+            box.accept(
+                following[0], following[1], [{**following[2][0], "stream": uid(4)}]
+            )
+            == "quarantine"
+        )
+        assert retry(box, following) == "pending"
+        assert heads(db) == [("reader", OWNER, CAMPAIGN, STREAM, 1, "first", 1)]
+        assert box.accept(*following) == "applied"
+        assert heads(db) == [("reader", OWNER, CAMPAIGN, STREAM, 2, "next", 0)]
+        assert quarantine(db) == {}
+
+
+@pytest.mark.parametrize("length", (3, 5))
+def test_cycle_proved_from_a_ring_of_partially_delivered_groups(length):
+    def group_at(n):
+        successor = (n + 1) % length
+        return packet(
+            *group(
+                envelope(f"group{n}", f"head{n}", f"root{n}", 2, stream=uid(n + 11)),
+                envelope(f"group{n}", f"root{successor}", stream=uid(successor + 11)),
+            )
+        )
+
+    packets = [group_at(n) for n in range(length)]
+    for delivery in (packets, packets[::-1]):
+        with closing(sqlite3.connect(":memory:")) as db:
+            box = receiver(db)
+            for batch, manifest, parts in delivery[:-1]:
+                assert box.accept(batch, manifest, parts[:1]) == "pending"
+            batch, manifest, parts = delivery[-1]
+            assert box.accept(batch, manifest, parts[:1]) == "quarantine"
+            assert quarantine(db) == dict.fromkeys(
+                (f"group{n}" for n in range(length)), "causal_cycle"
+            )
+            assert heads(db) == [] and receipts(db) == {}
+
+
+@pytest.mark.parametrize("other_recipient", (False, True))
+def test_claim_only_predecessor_cannot_cross_owner_or_recipient(other_recipient):
+    a = packet(*group(envelope("a", "X2", "X1", 2), envelope("a", "Y1", stream=uid(4))))
+    owner = OWNER if other_recipient else uid(5)
+    b = packet(
+        *group(
+            envelope("b", "Y2", "Y1", 2, owner=owner, stream=uid(4)),
+            envelope("b", "X1", owner=owner),
+        )
+    )
+    with closing(sqlite3.connect(":memory:")) as db:
+        box = receiver(db)
+        peer = receiver(db, "other") if other_recipient else box
+        assert box.accept(a[0], a[1], a[2][:1]) == "pending"
+        assert peer.accept(b[0], b[1], b[2][:1]) == "pending"
+        assert retry(box, a) == "pending"
+        assert db.execute("SELECT * FROM quarantine").fetchall() == []
+
+
+def test_claim_with_multiple_batches_quarantines_dependent_without_a_fictitious_cycle():
+    a = packet(envelope("a", "next", "root-code", 2))
+    b = packet(envelope("b", "root-code"))
+    c = packet(envelope("c", "root-code"))
+    with closing(sqlite3.connect(":memory:")) as db:
+        box = receiver(db)
+        assert box.accept(*a) == "pending"
+        assert retry(box, b) == "pending"
+        assert retry(box, c) == "quarantine"
+        assert quarantine(db) == {
+            "a": "disputed_predecessor",
+            "b": "key_conflict",
+            "c": "key_conflict",
+        }
+        assert heads(db) == []
