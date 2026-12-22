@@ -1,7 +1,7 @@
 """ADM 1.0 service API for the guarded DB 2.0 deployment."""
 
 from .assessment import assess, compare
-from .delivery import Inbox, delivery_manifest
+from .delivery import Inbox, PartReadError, delivery_manifest
 from .engine import choose, deadline, project, seats, simulate
 from .intake import Binding, Change, materialize, resolve_binding
 from .policy import achievement_points, choose_route, quote, rank, relative_deadline
@@ -21,6 +21,7 @@ __all__ = [
     "Binding",
     "Change",
     "Inbox",
+    "PartReadError",
     "achievement_points",
     "assess",
     "catalog_item",

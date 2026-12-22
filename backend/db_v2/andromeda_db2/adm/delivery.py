@@ -14,9 +14,17 @@ UNTRUSTED_ENVELOPE = "untrusted_envelope"
 ENVELOPE_ERRORS = (LEGACY_ENVELOPE, UNTRUSTED_ENVELOPE)
 _ENVELOPE_MARKERS = ",".join("?" for _ in ENVELOPE_ERRORS)
 _BODY_ERRORS = (KeyError, ValueError, TypeError, RecursionError)
-_SCHEMA_VERSION = 2
+_SCHEMA_VERSION = 3
 _CODE = re.compile(r"[A-Za-z0-9._-]{1,80}")
 _DIGEST = re.compile(r"[a-f0-9]{64}")
+
+
+class PartReadError(Exception):
+    """A delivery adapter could not decode or finish reading the part stream."""
+
+
+# Existing iterable adapters can report the data errors handled by dev9.
+_STREAM_ERRORS = (PartReadError, EOFError, OSError, *_BODY_ERRORS)
 
 
 def _valid_manifest(manifest):
@@ -154,6 +162,7 @@ def _delivery_order(batches, manifests, disputed):
     invalid = set()
     ambiguous_parents = set()
     occupied_scopes = {}
+    incompatible_demands = set()
     wrong_sequence = False
     for batch, versions in manifests.items():
         if len(versions) > 1:
@@ -164,6 +173,7 @@ def _delivery_order(batches, manifests, disputed):
                     codes[(owner, code)].add(batch)
     for batch, parts in batches.items():
         scopes = set()
+        required_parents = {}
         for part in parts:
             if not _valid_coordinates(part):
                 invalid.add(batch)
@@ -176,6 +186,13 @@ def _delivery_order(batches, manifests, disputed):
             events[(scope, code)].append((seq, batch))
             positions[(scope, seq)].append(batch)
             successors[(scope, parent)].append((seq, batch))
+            if parent != "root":
+                requirement = (scope, seq - 1)
+                if (
+                    required_parents.setdefault((scope[0], parent), requirement)
+                    != requirement
+                ):
+                    incompatible_demands.add(batch)
             if (
                 scope in scopes
                 or (seq == 1) != (parent == "root")
@@ -217,11 +234,12 @@ def _delivery_order(batches, manifests, disputed):
                     dependencies[batch].add(claimant)
 
     # Contradictory manifests prove a blocker without proving a cyclic order.
+    blocked_cycles = equivocations | incompatible_demands
     graph = (
         dependencies
-        if not equivocations
+        if not blocked_cycles
         else {
-            batch: parents - equivocations if batch not in equivocations else set()
+            batch: parents - blocked_cycles if batch not in blocked_cycles else set()
             for batch, parents in dependencies.items()
         }
     )
@@ -241,7 +259,7 @@ def _delivery_order(batches, manifests, disputed):
     if wrong_sequence:
         contested = {b for claims in codes.values() if len(claims) > 1 for b in claims}
         cycles.update(
-            _literal_stream_cycles(batches, events, contested | equivocations)
+            _literal_stream_cycles(batches, events, contested | blocked_cycles)
         )
     for batch in cycles:
         disputed.setdefault(batch, "causal_cycle")
@@ -257,7 +275,7 @@ def _delivery_order(batches, manifests, disputed):
             if len(claims) > 1:
                 for batch in claims:
                     disputed.setdefault(batch, reason)
-    for batch in invalid:
+    for batch in invalid | incompatible_demands:
         disputed.setdefault(batch, "invalid_chain")
     for batch in ambiguous_parents:
         disputed.setdefault(batch, "disputed_predecessor")
@@ -478,18 +496,29 @@ class Inbox:
         # an independently verified index; shape alone proves no provenance.
         if not _valid_manifest(manifest):
             return "quarantine"
+        if self.db.in_transaction:
+            raise ValueError("requires_idle_connection")
         prepared = _canonical(manifest)
+        manifest = json.loads(prepared)
+        records, bad_body, read_error = self._records(batch, manifest, rows)
+
+        # Acquire the writer lock only after reading the external source.
+        # Independently verified evidence survives input failure. Database and
+        # authorization failures still roll back the entire change.
         self._begin()
         try:
-            status = self._accept(batch, manifest, prepared, rows)
+            status = self._accept(batch, manifest, prepared, records, bad_body)
             self._check(manifest)
             self.db.execute("COMMIT")
-            return status
         except BaseException:
-            self.db.execute("ROLLBACK")
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
             raise
+        if read_error is not None and not isinstance(read_error, _STREAM_ERRORS):
+            raise read_error
+        return status
 
-    def _accept(self, batch, manifest, prepared, rows):
+    def _accept(self, batch, manifest, prepared, records, bad_body):
         db = self.db
         key = (self.recipient, batch)
         known = db.execute(
@@ -499,19 +528,11 @@ class Inbox:
             "SELECT manifest FROM received WHERE recipient=? AND batch=? AND verified",
             key,
         ).fetchone()
-        records, bad_body = self._records(batch, manifest, rows)
 
         if known and known[1] and known[0] == prepared and not records:
             return "quarantine" if bad_body or self._quarantined(batch) else "duplicate"
         prior = received or known
-        legacy_parts = (
-            db.execute(
-                "SELECT owner,code,body FROM part WHERE recipient=? AND batch=? AND verified",
-                key,
-            )
-            if prior is None
-            else ()
-        )
+        legacy_parts = self._verified_parts(key) if prior is None else ()
         if any(
             manifest.get(owner, {}).get(code) != _digest(body)
             for owner, code, body in legacy_parts
@@ -548,10 +569,7 @@ class Inbox:
         ).fetchone():
             available = {
                 (owner, code, _digest(body))
-                for owner, code, body in db.execute(
-                    "SELECT owner,code,body FROM part WHERE recipient=? AND batch=? AND verified",
-                    key,
-                )
+                for owner, code, body in self._verified_parts(key)
             }
             if all(
                 (owner, code, digest) in available
@@ -615,15 +633,27 @@ class Inbox:
         records = []
         bad_body = False
         try:
-            for part in rows:
-                try:
-                    records.append(self._record(batch, manifest, part))
-                except _BODY_ERRORS:
-                    bad_body = True
-        except (*_BODY_ERRORS, OSError):
-            # A decoder or input stream can fail while yielding the next body.
-            bad_body = True
-        return records, bad_body
+            source = iter(rows)
+        except Exception as error:  # noqa: BLE001 - made visible after committing independent evidence
+            return records, True, error
+        end = object()
+        while True:
+            try:
+                part = next(source, end)
+            except Exception as error:  # noqa: BLE001 - same boundary as iter(rows)
+                return records, True, error
+            if part is end:
+                return records, bad_body, None
+            try:
+                records.append(self._record(batch, manifest, part))
+            except _BODY_ERRORS:
+                bad_body = True
+
+    def _verified_parts(self, key):
+        return self.db.execute(
+            "SELECT owner,code,body FROM part WHERE recipient=? AND batch=? AND verified",
+            key,
+        )
 
     def _record(self, batch, manifest, part):
         event = part["event"]

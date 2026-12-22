@@ -767,3 +767,168 @@ def test_incompatible_predecessor_cannot_prove_an_atomic_group_cycle(ambiguous_c
             )
             assert quarantine(db) == expected
             assert heads(db) == []
+
+
+@pytest.mark.parametrize("retained", (0, 1, 2))
+@pytest.mark.parametrize("fault", ("gzip", "json", "adapter", "unexpected"))
+def test_stream_failure_separates_verified_evidence_from_decoder(
+    tmp_path, retained, fault
+):
+    import gzip
+
+    from andromeda_db2.adm import PartReadError
+
+    path = tmp_path / "source.sqlite"
+    first = packet(envelope("init", "first"))
+    renew = packet(
+        *group(
+            envelope("renew", "first", seats=0),
+            envelope("renew", "peer", owner=uid(4)),
+            envelope("renew", "third", owner=uid(5)),
+        )
+    )
+
+    def read_rows():
+        assert not db.in_transaction
+        yield from renew[2][1 : 1 + retained]
+        if fault == "gzip":
+            gzip.decompress(gzip.compress(b"[]")[:-1])
+        elif fault == "json":
+            json.loads("[")
+        elif fault == "adapter":
+            raise PartReadError("truncated test record")
+        else:
+            raise RuntimeError("unexpected adapter failure")
+
+    with closing(sqlite3.connect(path)) as db:
+        box = receiver(db)
+        assert box.accept(*first) == "applied"
+        original_receipts = receipts(db)
+        if fault == "unexpected":
+            with pytest.raises(RuntimeError, match="unexpected adapter failure"):
+                box.accept(*renew[:2], read_rows())
+        else:
+            assert box.accept(*renew[:2], read_rows()) == "quarantine"
+        assert not db.in_transaction
+
+    with closing(sqlite3.connect(path)) as db:
+        box = receiver(db)
+        assert box.head(OWNER, CAMPAIGN, STREAM) == {
+            "status": "reconciliation_required",
+            "head": None,
+        }
+        assert db.execute(
+            "SELECT COUNT(*) FROM part WHERE batch='renew'"
+        ).fetchone() == (retained,)
+        assert retry(box, renew) == "quarantine"
+        assert receipts(db) == original_receipts
+
+
+def test_normal_early_end_keeps_group_pending_and_retains_verified_parts():
+    value = packet(
+        *group(envelope("joint", "first"), envelope("joint", "peer", owner=uid(4)))
+    )
+    with closing(sqlite3.connect(":memory:")) as db:
+        box = receiver(db)
+        assert box.accept(*value[:2], iter(value[2][:1])) == "pending"
+        assert heads(db) == [] and receipts(db) == {}
+        assert retry(box, value) == "pending"
+        assert box.accept(*value[:2], value[2][1:]) == "applied"
+        assert len(heads(db)) == 2
+
+
+def test_decoder_cannot_change_attested_index_and_malformed_index_does_not_read():
+    value = packet(envelope("root-batch", "first"))
+    substituted = packet(envelope("root-batch", "substituted", seats=0))
+    manifest = value[1]
+
+    def read_rows():
+        manifest[OWNER].clear()
+        manifest[OWNER].update(substituted[1][OWNER])
+        yield substituted[2][0]
+
+    def untrusted_rows():
+        pytest.fail("unvalidated manifest consumed external data")
+        yield
+
+    with closing(sqlite3.connect(":memory:")) as db:
+        box = receiver(db)
+        assert box.accept(*value[:2], read_rows()) == "quarantine"
+        assert db.execute("SELECT COUNT(*) FROM part").fetchone() == (0,)
+        assert (
+            box.accept("invalid", {OWNER: {"first": "not-a-digest"}}, untrusted_rows())
+            == "quarantine"
+        )
+        assert db.execute("SELECT COUNT(*) FROM received").fetchone() == (1,)
+        assert box.accept(*packet(envelope("root-batch", "first"))) == "applied"
+        assert box.head(OWNER, CAMPAIGN, STREAM)["head"]["seats"] == 1
+
+
+def test_database_failure_rolls_back_even_when_decoder_failed(tmp_path):
+    path = tmp_path / "storage.sqlite"
+    first = packet(envelope("init", "first"))
+    conflict = packet(envelope("conflict", "first", seats=0))
+
+    def interrupted():
+        yield from ()
+        raise EOFError("source stopped")
+
+    with closing(sqlite3.connect(path)) as db:
+        box = receiver(db)
+        assert box.accept(*first) == "applied"
+        historical = receipts(db)
+        db.execute("""CREATE TRIGGER reject_test_index BEFORE INSERT ON received
+            WHEN NEW.batch='conflict' BEGIN SELECT RAISE(ROLLBACK,'test failure'); END""")
+        with pytest.raises(sqlite3.IntegrityError, match="test failure"):
+            box.accept(*conflict[:2], interrupted())
+
+    with closing(sqlite3.connect(path)) as db:
+        box = receiver(db)
+        assert box.head(OWNER, CAMPAIGN, STREAM)["status"] == "ready"
+        assert db.execute("SELECT COUNT(*) FROM received").fetchone() == (1,)
+        assert receipts(db) == historical
+        db.execute("DROP TRIGGER reject_test_index")
+        assert retry(box, conflict) == "quarantine"
+        assert box.head(OWNER, CAMPAIGN, STREAM)["status"] == "reconciliation_required"
+        assert receipts(db) == historical
+
+
+@pytest.mark.parametrize("other_campaign", (False, True))
+def test_one_batch_requires_same_parent_at_incompatible_coordinates(
+    tmp_path, other_campaign
+):
+    path = tmp_path / "claims.sqlite"
+    parent = packet(envelope("ancestor", "P"))
+    other_scope = {"campaign": uid(4)} if other_campaign else {"stream": uid(4)}
+    child = packet(
+        *group(
+            envelope("child", "next", "P", 2),
+            envelope("child", "other-next", "P", 2, **other_scope),
+        )
+    )
+    with closing(sqlite3.connect(path)) as db:
+        box = receiver(db)
+        assert box.accept(*child[:2], child[2][:1]) == "pending"
+        assert box.accept(*child[:2], child[2][1:]) == "quarantine"
+        assert quarantine(db) == {"child": "invalid_chain"}
+    with closing(sqlite3.connect(path)) as db:
+        box = receiver(db)
+        assert retry(box, parent) == "pending"
+        assert retry(box, child) == "quarantine"
+        assert box.accept(*parent) == "applied"
+        assert quarantine(db) == {"child": "invalid_chain"}
+        assert receipts(db).keys() == {"ancestor"}
+        assert heads(db) == [("reader", OWNER, CAMPAIGN, STREAM, 1, "P", 1)]
+
+
+def test_same_parent_across_separate_batches_waits_for_evidence():
+    parent = packet(envelope("ancestor", "P"))
+    x = packet(envelope("x", "next", "P", 2))
+    y = packet(envelope("y", "other-next", "P", 2, stream=uid(4)))
+    with closing(sqlite3.connect(":memory:")) as db:
+        box = receiver(db)
+        assert box.accept(*x) == box.accept(*y) == "pending"
+        assert quarantine(db) == {}
+        assert box.accept(*parent) == "applied"
+        assert receipts(db).keys() == {"ancestor", "x"}
+        assert quarantine(db) == {"y": "invalid_chain"}
