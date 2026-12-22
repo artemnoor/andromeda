@@ -123,6 +123,27 @@ def _cyclic_batches(dependencies, remaining):
             yield from component
 
 
+def _literal_stream_cycles(batches, events, blocked):
+    """Keep explicit cycles of event codes even when their sequences disagree."""
+    graph = {}
+    owners = {}
+    for batch, parts in batches.items():
+        if batch in blocked:
+            continue
+        for part in parts:
+            if not _valid_coordinates(part):
+                continue
+            scope = _scope(part)
+            code, parent = (
+                part["event"][key] for key in ("release_code", "predecessor")
+            )
+            node = (scope, code)
+            if len(events[node]) == 1:
+                owners[node] = batch
+                graph[node] = {(scope, parent)}
+    return {owners[node] for node in _cyclic_batches(graph, set(graph))}
+
+
 def _delivery_order(batches, manifests, disputed):
     """Find conflicts in trusted evidence, including incomplete and confirmed groups."""
     codes = defaultdict(set)
@@ -133,6 +154,7 @@ def _delivery_order(batches, manifests, disputed):
     invalid = set()
     ambiguous_parents = set()
     occupied_scopes = {}
+    wrong_sequence = False
     for batch, versions in manifests.items():
         if len(versions) > 1:
             disputed[batch] = "manifest_conflict"
@@ -174,10 +196,15 @@ def _delivery_order(batches, manifests, disputed):
         owner_code = (scope[0], parent)
         claims = codes.get(owner_code, ())
         for seq, batch in children:
-            if parents:
-                dependencies[batch].update(prior_batch for _, prior_batch in parents)
-                if any(prior_seq != seq - 1 for prior_seq, _ in parents):
-                    invalid.add(batch)
+            if len(claims) > 1:
+                ambiguous_parents.add(batch)
+            elif parents:
+                for prior_seq, prior_batch in parents:
+                    if prior_seq == seq - 1:
+                        dependencies[batch].add(prior_batch)
+                    else:
+                        wrong_sequence = True
+                        invalid.add(batch)
             elif owner_code in actual_codes or (scope, seq - 1) in positions:
                 invalid.add(batch)
             elif len(claims) == 1:
@@ -188,8 +215,6 @@ def _delivery_order(batches, manifests, disputed):
                     invalid.add(batch)
                 else:
                     dependencies[batch].add(claimant)
-            elif claims:
-                ambiguous_parents.add(batch)
 
     # Contradictory manifests prove a blocker without proving a cyclic order.
     graph = (
@@ -212,7 +237,13 @@ def _delivery_order(batches, manifests, disputed):
         order.extend(ready)
         remaining.difference_update(ready)
         sorter.done(*ready)
-    for batch in _cyclic_batches(graph, remaining):
+    cycles = set(_cyclic_batches(graph, remaining))
+    if wrong_sequence:
+        contested = {b for claims in codes.values() if len(claims) > 1 for b in claims}
+        cycles.update(
+            _literal_stream_cycles(batches, events, contested | equivocations)
+        )
+    for batch in cycles:
         disputed.setdefault(batch, "causal_cycle")
     claims_by_parent = (
         [batch for _, batch in claims] for claims in successors.values()
@@ -490,6 +521,17 @@ class Inbox:
             "INSERT OR IGNORE INTO received(recipient,batch,manifest) VALUES (?,?,?)",
             (*key, prepared),
         )
+        # A newly verified manifest may authenticate bytes already on disk.
+        for owner, code, body in db.execute(
+            """SELECT owner,code,body FROM part
+               WHERE recipient=? AND batch=? AND NOT verified""",
+            key,
+        ):
+            if manifest.get(owner, {}).get(code) == _digest(body):
+                try:
+                    records.append(self._record(batch, manifest, json.loads(body)))
+                except _BODY_ERRORS:
+                    continue
         db.executemany(
             """INSERT INTO part(recipient,owner,code,batch,body) VALUES (?,?,?,?,?)
                ON CONFLICT(recipient,batch,owner,code,body) DO UPDATE SET verified=1

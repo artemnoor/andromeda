@@ -740,3 +740,30 @@ def test_claimed_predecessor_cannot_arrive_in_an_already_occupied_group_scope():
         assert box.accept(*child) == "quarantine"
         assert quarantine(db) == {"child": "invalid_chain"}
         assert box.accept(parent[0], parent[1], parent[2][1:]) == "applied"
+
+
+@pytest.mark.parametrize("ambiguous_claim", (False, True))
+def test_incompatible_predecessor_cannot_prove_an_atomic_group_cycle(ambiguous_claim):
+    sequence = 2 if ambiguous_claim else 3
+    a = packet(
+        *group(
+            envelope("a", "child", "X1", sequence), envelope("a", "Y1", stream=uid(4))
+        )
+    )
+    b = packet(*group(envelope("b", "Y2", "Y1", 2, stream=uid(4)), envelope("b", "X1")))
+    c = packet(envelope("c", "X1"))
+    for order in permutations((a, b, c) if ambiguous_claim else (a, b)):
+        with closing(sqlite3.connect(":memory:")) as db:
+            box = receiver(db)
+            for value in order:
+                if value is c:
+                    retry(box, c)
+                else:
+                    box.accept(*value)
+            expected = (
+                {"a": "disputed_predecessor", "b": "key_conflict", "c": "key_conflict"}
+                if ambiguous_claim
+                else {"a": "invalid_chain", "b": "disputed_predecessor"}
+            )
+            assert quarantine(db) == expected
+            assert heads(db) == []
