@@ -24,7 +24,8 @@
     "0020_adm_temporal",
     "0021_adm_selection",
     "0022_adm_exam_evidence",
-    "0023_adm_disclosure"
+    "0023_adm_disclosure",
+    "0024_curriculum"
   ],
   "create_all_policy": "forbidden_for_deployment",
   "orm_scope": [

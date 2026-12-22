@@ -17,6 +17,7 @@ dependencies = [
 
 [project.scripts]
 andromeda-types = "andromeda_db2.extensions.__main__:main"
+andromeda-curriculum = "andromeda_db2.curriculum.__main__:main"
 
 [tool.setuptools.dynamic]
 version = {attr = "andromeda_db2.__version__"}
