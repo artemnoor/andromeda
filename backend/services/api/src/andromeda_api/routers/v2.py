@@ -6,9 +6,9 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from andromeda_contracts.api.v1.models import ApiErrorEnvelope
-from fastapi import APIRouter, Depends, Query, Request, Security
+from fastapi import APIRouter, Depends, Query, Request, Response, Security
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from andromeda_api.application.queries import ApiReadError
 from andromeda_api.dependencies.db2 import compat_reader, emission, portal, trace
@@ -292,7 +292,20 @@ def authorized(request: Request, credentials: Credentials):
 Admin = Annotated[object, Depends(authorized)]
 
 
-@programs.get("")
+_catalog_model = TypeAdapter(PortalCatalog)
+_card_model = TypeAdapter(Card)
+
+
+def _validated_json(adapter: TypeAdapter, data: dict) -> Response:
+    # Validate in the synchronous handler's worker and serialize to bytes once.
+    # The request-scoped release guard stays alive until ASGI finishes the send.
+    value = adapter.validate_python(data)
+    return Response(
+        adapter.dump_json(value, by_alias=True), media_type="application/json"
+    )
+
+
+@programs.get("", response_model=PortalCatalog)
 def catalog(
     request: Request,
     q: str | None = Query(None, max_length=256),
@@ -301,9 +314,9 @@ def catalog(
     limit: int | None = Query(None, ge=1, le=500),
     after: str | None = Query(None, pattern=r"^[a-zA-Z0-9_-]{1,160}$"),
     expected_release_id: UUID | None = None,
-) -> PortalCatalog:
+) -> Response:
     """Search the current catalog. Facets are independent of the search results."""
-    return trace(
+    body = trace(
         request,
         portal(request).catalog(
             q=q,
@@ -314,11 +327,12 @@ def catalog(
             expected_release_id=expected_release_id,
         ),
     )
+    return _validated_json(_catalog_model, body)
 
 
-@programs.get("/{id}")
-def program(request: Request, id: str) -> Card:
-    return trace(request, portal(request).program(id))
+@programs.get("/{id}", response_model=Card)
+def program(request: Request, id: str) -> Response:
+    return _validated_json(_card_model, trace(request, portal(request).program(id)))
 
 
 @programs.post("/{id}/evaluate")

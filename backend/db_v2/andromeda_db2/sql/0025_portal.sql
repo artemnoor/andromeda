@@ -1126,7 +1126,7 @@ CREATE FUNCTION portal.card_at(t text, card_id text, historical uuid, expected u
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET timezone='UTC' AS $$
 DECLARE
     base bigint; rel portal.release; d portal.delta; c portal.card; scope_status text;
-    plan_data jsonb;
+    plan_data jsonb; partner uuid; summary_data jsonb;
 BEGIN
     IF historical IS NULL THEN
         -- A shared table lock protects this one-row table through response
@@ -1158,7 +1158,18 @@ BEGIN
                   (c.organization_id,c.curriculum_release,c.edition_id);
     END IF;
     PERFORM portal.authorize(t,'read',c.organization_id,card_id,rel.id::text,scope_status);
-    PERFORM portal.partners(t,'read',c.organization_id,c.delivery_id,card_id,card_id,rel.id::text,scope_status);
+    FOREACH partner IN ARRAY portal.owners(c) LOOP
+        IF partner<>c.organization_id THEN
+            PERFORM portal.authorize(t,'read',partner,card_id,rel.id::text,scope_status);
+        END IF;
+    END LOOP;
+    IF historical IS NULL THEN
+        -- The projection is maintained by activate in the transaction that
+        -- advances head. Read the exact delta after rechecking current grants.
+        SELECT l.body INTO STRICT summary_data FROM portal.list_item l
+            WHERE (l.card_key,l.revision,l.organization_id)=(d.card_key,d.revision,c.organization_id);
+        RETURN summary_data||jsonb_build_object('release_id',rel.id,'plan',plan_data);
+    END IF;
     RETURN portal.summary(c,d,rel.id)||jsonb_build_object('plan',plan_data);
 END $$;
 
