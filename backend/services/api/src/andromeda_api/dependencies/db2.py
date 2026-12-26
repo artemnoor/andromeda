@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import os
+import sys
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import ExitStack
 from threading import Lock
 from time import monotonic
 from typing import Any
 
+import anyio
 from fastapi import Request
 
 from andromeda_api.application.prof_test_results import (
@@ -78,7 +81,12 @@ def configure(app) -> None:
     async def unavailable(request: Request, error):
         return safe_error(request, 503, "database_unavailable")
 
+    from andromeda_db2.portal import PortalError
     from andromeda_db2.transport import LocalPool
+
+    @app.exception_handler(PortalError)
+    async def portal_error(request: Request, error: PortalError):
+        return safe_error(request, error.status_code, error.code)
 
     workers = int(os.environ.get("ANDROMEDA_DB2_API_WORKERS", "1"))
     if workers not in (1, 2):
@@ -89,31 +97,32 @@ def configure(app) -> None:
         if (value := os.environ.get(name))
     }
     app.state.result_quota = ResultQuota()
+    app.state.db2_closers = anyio.CapacityLimiter(28)
     app.dependency_overrides[get_queries] = queries
     app.dependency_overrides[get_prof_test_result_repository] = result_store
     app.include_router(router)
+
+
+async def emission(request: Request) -> AsyncIterator[None]:
+    # The request lifetime ends after the final ASGI body, including a failed
+    # or cancelled send. Only read operations register a transaction here.
+    stack = ExitStack()
+    request.state.read_lifetime = stack
+    try:
+        yield
+    finally:
+        # Cleanup must still run when every general worker waits for a slot.
+        with anyio.CancelScope(shield=True):
+            await anyio.to_thread.run_sync(
+                stack.__exit__, *sys.exc_info(), limiter=request.app.state.db2_closers
+            )
 
 
 def portal(request: Request, credential: str | None = None):
     dsn = _dsn(request, credential is not None)
     from andromeda_db2.portal import Portal
 
-    return Portal(dsn, credential)
-
-
-def portal_errors() -> Iterator[None]:
-    try:
-        from andromeda_db2.portal import PortalError
-    except ImportError as error:
-        raise ApiReadError(
-            503, "portal_unavailable", "DB 2.0 SDK unavailable."
-        ) from error
-    try:
-        yield
-    except PortalError as error:
-        raise ApiReadError(
-            error.status_code, error.code, "The DB 2.0 operation was not completed."
-        ) from error
+    return Portal(dsn, credential, read_lifetime=request.state.read_lifetime)
 
 
 def trace(request: Request, data: dict) -> Any:
@@ -148,7 +157,12 @@ def queries(request: Request) -> Iterator[Any]:
 
 def result_store(request: Request):
     dsn = _dsn(request)
-    from andromeda_db2.compat import CompatibilityUnavailable, ResultStore, StaleResult
+    from andromeda_db2.compat import (
+        CompatibilityUnavailable,
+        ResultStore,
+        StaleResult,
+        snapshot,
+    )
 
     def on_release(metadata: dict) -> None:
         request.state.release = metadata["release_key"]
@@ -169,8 +183,11 @@ def result_store(request: Request):
 
         def resolve(self, **query):
             try:
-                return super().resolve(**query)
+                reader = stack.enter_context(snapshot(dsn))
+                on_release(reader.metadata)
+                return reader.results().resolve(**query)
             except CompatibilityUnavailable as error:
                 raise ProfTestResultStoreUnavailable from error
 
-    return GuardedResults(dsn, on_release)
+    with ExitStack() as stack:
+        yield GuardedResults(dsn, on_release)

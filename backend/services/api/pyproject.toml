@@ -13,7 +13,8 @@ dependencies = [
   "andromeda-db2",
   "andromeda-ontology",
   "andromeda-release-bundles",
-  "fastapi>=0.115,<1",
+  "anyio>=4,<5",
+  "fastapi>=0.142.2,<1",
   "uvicorn[standard]>=0.30,<1",
 ]
 

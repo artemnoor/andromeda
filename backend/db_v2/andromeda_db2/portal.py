@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from uuid import UUID
 
 import psycopg
@@ -72,14 +72,22 @@ def check_local_dsn(dsn: str):
         or os.getenv("PGOPTIONS")
     ):
         raise PortalError(503, "unsafe_target")
+    return info
 
 
 class Portal:
     """One transaction per command or read. A supplied connection stays caller-owned."""
 
     def __init__(
-        self, dsn: str | LocalPool | psycopg.Connection, credential: str | None = None
+        self,
+        dsn: str | LocalPool | psycopg.Connection,
+        credential: str | None = None,
+        *,
+        read_lifetime: ExitStack | None = None,
     ):
+        # A request-specific stack keeps the grant and head locks through
+        # transport emission. A command always commits before its receipt.
+        self._read_lifetime = read_lifetime
         self._target = dsn
         self._token = (
             os.getenv("ANDROMEDA_DB2_PUBLIC_TOKEN")
@@ -108,6 +116,15 @@ class Portal:
         with self._transaction() as db:
             return db.execute(sql, (self._token, *params)).fetchone()[0]
 
+    def _read_call(self, sql, *params):
+        if self._read_lifetime is None:
+            return self._call(sql, *params)
+        db = self._read_lifetime.enter_context(self._transaction())
+        try:
+            return db.execute(sql, (self._token, *params)).fetchone()[0]
+        except psycopg.Error as error:
+            raise _translate(error) from None
+
     def catalog(
         self,
         q=None,
@@ -131,7 +148,7 @@ class Portal:
             if expected_release_id is not None
             else None
         )
-        return self._call(
+        return self._read_call(
             "SELECT portal.catalog(%s,%s,%s,%s,%s,%s,%s)",
             q,
             organization,
@@ -142,7 +159,7 @@ class Portal:
         )
 
     def _read(self, card_id, *, historical=None, expected=None, choices=None):
-        card = self._call(
+        card = self._read_call(
             "SELECT portal.card_at(%s,%s,%s,%s,%s)",
             card_id,
             historical,

@@ -11,7 +11,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field
 
 from andromeda_api.application.queries import ApiReadError
-from andromeda_api.dependencies.db2 import compat_reader, portal, portal_errors, trace
+from andromeda_api.dependencies.db2 import compat_reader, emission, portal, trace
 
 trace_headers = {
     name: {"description": description, "schema": {"type": "string"}}
@@ -35,7 +35,7 @@ router = APIRouter(
 )
 programs = APIRouter(
     prefix="/programs",
-    dependencies=[Depends(portal_errors)],
+    dependencies=[Depends(emission, scope="request")],
     responses={
         status: {"model": ApiErrorEnvelope, "description": description}
         for status, description in {

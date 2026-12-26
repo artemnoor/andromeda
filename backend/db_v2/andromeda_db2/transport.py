@@ -18,8 +18,7 @@ from .config import REQUIRED_SERVER_VERSION_NUM, ROLE_OWNER
 def _open(dsn):
     from .portal import check_local_dsn
 
-    check_local_dsn(dsn)
-    host = psycopg.conninfo.conninfo_to_dict(dsn)["host"]
+    host = check_local_dsn(dsn)["host"]
     return psycopg.connect(
         dsn, connect_timeout=3, hostaddr=host, application_name="andromeda-db2"
     )
@@ -34,7 +33,8 @@ class LocalPool:
             pool_size=capacity,
             max_overflow=0,
             timeout=3,
-            recycle=300,
+            # A fresh transaction probes the server before each operation.
+            # Do not reconnect every warm socket on the same time boundary.
             use_lifo=True,
         )
         self.dsn = dsn
@@ -74,8 +74,7 @@ def transaction(target, role=None, *, timeout=15):
     from .portal import PortalError, check_local_dsn
 
     dsn = target.dsn if isinstance(target, LocalPool) else target
-    check_local_dsn(dsn)
-    dbname = psycopg.conninfo.conninfo_to_dict(dsn)["dbname"]
+    dbname = check_local_dsn(dsn)["dbname"]
     for attempt in range(2):
         issued = False
         try:

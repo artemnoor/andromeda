@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
@@ -16,7 +17,9 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
+from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from andromeda_api.application.queries import ApiReadError
 from andromeda_api.profiling import (
@@ -36,12 +39,93 @@ REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 logger = logging.getLogger("andromeda.api")
 
 
+class _RequestContext:
+    """Attach request and publication metadata once, before the response body."""
+
+    def __init__(self, app: ASGIApp, mode: str):
+        self.app = app
+        self.mode = mode
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        request = Request(scope, receive=receive)
+        incoming = request.headers.get("x-request-id", "")
+        request_id = incoming if REQUEST_ID_PATTERN.fullmatch(incoming) else str(uuid.uuid4())
+        request.state.request_id = request_id
+        profile = new_request_profile() if profiling_enabled() else None
+        if profile is not None:
+            request.state.api_profile = profile
+        started_at = perf_counter_ns()
+        path = scope["path"]
+
+        async def traced(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers["X-Request-ID"] = request_id
+                if self.mode == "db2":
+                    headers["X-DB-Mode"] = "db2"
+                    headers["Cache-Control"] = "private, no-store"
+                    if hasattr(request.state, "release"):
+                        headers["X-Release-Id"] = request.state.release
+                        headers["X-Source-Id"] = request.state.source
+                    logger.info(
+                        "db2_response request_id=%s release=%s status=%s elapsed_ms=%.3f",
+                        request_id, getattr(request.state, "release", "-"),
+                        message["status"], (perf_counter_ns() - started_at) / 1e6,
+                    )
+                if profile is not None:
+                    headers["Server-Timing"] = server_timing_header(
+                        profile, perf_counter_ns() - started_at
+                    )
+                if path.startswith("/api/v1/prof-test/"):
+                    for name, value in RESULT_PRIVATE_HEADERS.items():
+                        headers[name] = value
+            await send(message)
+
+        if (self.mode == "db2" and request.method == "POST"
+                and not request.app.state.result_quota.allows(path)):
+            response = _error_response(request, 429, "result_quota", "Please retry later.")
+            response.headers["Retry-After"] = "60"
+            await response(scope, receive, traced)
+            return
+        await self.app(scope, receive, traced)
+
+
+async def _expire_shares(pool, stopped: asyncio.Event) -> None:
+    from andromeda_db2.compat import CompatibilityUnavailable, expire_results
+    from andromeda_db2.portal import PortalError
+
+    # PostgreSQL applies the deadline to every lookup, even if a collector
+    # is offline. Workers can share cleanup via SKIP LOCKED.
+    while not stopped.is_set():
+        try:
+            count = await asyncio.to_thread(expire_results, pool)
+        except (CompatibilityUnavailable, PortalError):
+            logger.warning("db2_result_expiry_unavailable")
+            count = 0
+        if count:
+            logger.info("db2_results_expired count=%s", count)
+        try:
+            await asyncio.wait_for(stopped.wait(), timeout=1 if count == 100 else 30)
+        except TimeoutError:
+            continue
+
+
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
+    pools = getattr(app.state, "db2_dsns", {})
+    editor = pools.get("ANDROMEDA_DB2_EDITOR_DSN")
+    stopped = asyncio.Event()
+    cleanup = asyncio.create_task(_expire_shares(editor, stopped)) if editor else None
     try:
         yield
     finally:
-        for pool in getattr(app.state, "db2_dsns", {}).values():
+        if cleanup:
+            stopped.set()
+            await cleanup
+        for pool in pools.values():
             pool.close()
         if app.state.owns_engine and app.state.engine is not None:
             app.state.engine.dispose()
@@ -83,46 +167,7 @@ def create_app(*, settings: Any | None = None, engine: Any | None = None) -> Fas
         )
         configure(app)
 
-    @app.middleware("http")
-    async def request_id_header(request: Request, call_next):
-        incoming = request.headers.get("x-request-id", "")
-        request_id = incoming if REQUEST_ID_PATTERN.fullmatch(incoming) else str(uuid.uuid4())
-        request.state.request_id = request_id
-        profile = new_request_profile() if profiling_enabled() else None
-        if profile is not None:
-            request.state.api_profile = profile
-        started_at = perf_counter_ns()
-        if (mode == "db2" and request.method == "POST"
-                and not app.state.result_quota.allows(request.url.path)):
-            response = _error_response(request, 429, "result_quota", "Please retry later.")
-            response.headers["Retry-After"] = "60"
-        else:
-            response = await call_next(request)
-        response.headers["X-Request-ID"] = request_id
-        if mode == "db2":
-            response.headers["X-DB-Mode"] = "db2"
-            response.headers["Cache-Control"] = "private, no-store"
-            if hasattr(request.state, "release"):
-                response.headers["X-Release-Id"] = request.state.release
-                response.headers["X-Source-Id"] = request.state.source
-            logger.info(
-                "db2_response request_id=%s release=%s status=%s elapsed_ms=%.3f",
-                request_id, getattr(request.state, "release", "-"),
-                response.status_code, (perf_counter_ns() - started_at) / 1e6,
-            )
-        if profile is not None:
-            response.headers["Server-Timing"] = server_timing_header(
-                profile, perf_counter_ns() - started_at
-            )
-        return response
-
-    @app.middleware("http")
-    async def private_result_headers(request: Request, call_next):
-        response = await call_next(request)
-        if request.url.path.startswith("/api/v1/prof-test/"):
-            for name, value in RESULT_PRIVATE_HEADERS.items():
-                response.headers[name] = value
-        return response
+    app.add_middleware(_RequestContext, mode=mode)
 
     @app.exception_handler(ApiReadError)
     async def query_error(request: Request, error: ApiReadError):
