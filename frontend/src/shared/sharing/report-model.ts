@@ -3,6 +3,7 @@ import { categoryColor, percentage, SERIES_COLORS } from "@/features/comparison/
 import { programDepartment } from "@/features/catalog/program-identity";
 import { ENROLLMENT_ROWS, SCORE_ROWS, enrollmentCell, scoreCell } from "@/features/catalog/admission-table-model";
 import { publicSourceUrl } from "@/shared/links/public-source-url";
+import { db2 } from "@/shared/api/mode";
 
 export interface PdfSection { title: string; columns: string[]; rows: string[][]; note?: string; links?: { row: number; column: number; url: string }[] }
 export interface PdfProgram { code: string; name: string; department: string; color: string; status: string; hours: number | null; credits: number | null; subjects: number | null }
@@ -55,7 +56,9 @@ export function comparisonReport(data: LoadedProgramComparison, link: string): P
     })],
     ["Места", ...data.programs.map(p => {
       const a = data.admission.get(p.external_key); a?.seats.forEach(s => addSource(s.sourceUrl));
-      return a ? a.seats.map(s => `${s.label}: ${s.value}${s.note ? ` (${s.note})` : ""}`).join("\n") || a.seatNote || "Не опубликовано" : "Не удалось загрузить";
+      if (!a) return "Не удалось загрузить";
+      const seats = a.seats.map(s => `${s.label}: ${s.value}${s.note ? ` (${s.note})` : ""}`).join("\n") || a.seatNote || "Не опубликовано";
+      return db2 ? `${a.year ?? "Год не подтверждён"} · ${a.seatScope}\n${seats}` : seats;
     })],
     ["Стоимость", ...data.programs.map(p => {
       const a = data.admission.get(p.external_key); a?.tuitionFacts?.forEach(f => addSource(f.sourceUrl));
@@ -94,6 +97,14 @@ export function comparisonReport(data: LoadedProgramComparison, link: string): P
   }) }));
   data.programs.forEach(p => { addSource(p.sourceUrl, `Карточка направления ${p.directionCode ?? p.code}`); addSource(p.study_plan_url, `Учебный план ${p.code}`); });
   data.curriculum.programs.forEach(p => p.planSelection.currentPlan?.sources?.forEach(s => addSource(s.source_url)));
-  sections.push({ title: "Источники и полные планы", columns: ["№", "Нажми на документ, чтобы открыть источник"], rows: [...sources].map(([, label], i) => [String(i + 1), label]), links: [...sources.keys()].map((url, row) => ({ row, column: 1, url })), note: `Полные списки дисциплин и интерактивные диаграммы доступны по ссылке внизу каждой страницы. PDF сохраняет данные на дату скачивания. Академический выпуск: ${data.releaseKey}.` });
+  const snapshot = db2
+    ? `Дата активации выпуска: ${data.releaseActivatedAt || "не указана"}.`
+    : "PDF сохраняет данные на дату скачивания.";
+  const sourceRows = [...sources].map(([, label], i) => [String(i + 1), label]);
+  // The PDF renderer skips empty sections, including their release note.
+  if (db2 && !sourceRows.length) sourceRows.push(["—", "Ссылки на источники не указаны"]);
+  sections.push({ title: "Источники и полные планы", columns: ["№", "Нажми на документ, чтобы открыть источник"], rows: sourceRows,
+    links: [...sources.keys()].map((url, row) => ({ row, column: 1, url })),
+    note: `Полные списки дисциплин и интерактивные диаграммы доступны по ссылке внизу каждой страницы. ${snapshot} Академический выпуск: ${data.releaseKey}.` });
   return { title: "Сравнение образовательных программ", description: "МГТУ имени Н. Э. Баумана · Андромеда", link, releaseKey: data.releaseKey, sections, programs, categories, semesters, filename: "andromeda-comparison.pdf" };
 }

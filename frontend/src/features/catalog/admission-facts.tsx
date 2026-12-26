@@ -81,12 +81,14 @@ export function RelatedAdmissionPlaces({ summary }: { summary: AdmissionSummary 
 }
 
 export function AdmissionPlacesTable({ columns, year }: { columns: readonly AdmissionColumn[]; year: number }) {
+  const matchesYear = (column: AdmissionColumn) => !db2 || !column.summary || column.summary.year === year;
   return <section className={styles.section} aria-label={`План мест приёма · ${year}`}>
     <h3>Места по плану приёма · {year}</h3>
     <div className={styles.tableWrap}><table className={styles.table}>
       <caption className={styles.srOnly}>План мест и область действия сведений, отдельно от фактического зачисления</caption>
       <thead><tr><th scope="col">Финансирование</th>{columns.map(column => <th scope="col" key={column.key}><ColumnIdentity column={column} /></th>)}</tr></thead>
       <tbody>{["Бюджет", "Платное обучение"].map((label, index) => <tr key={label}><th scope="row">{label}</th>{columns.map(column => {
+        if (!matchesYear(column)) return <td key={column.key} data-program-label={column.label} data-program-details={columnDetails(column)}>Нет данных за {year} год</td>;
         const fact = column.summary?.seats[index];
         return <td key={column.key} data-program-label={column.label} data-program-details={columnDetails(column)}><div className={styles.result}>
           <strong>{!column.summary ? "Не удалось загрузить" : fact?.value === "—" || !fact ? "Не подтверждено" : fact.value}</strong>
@@ -96,7 +98,7 @@ export function AdmissionPlacesTable({ columns, year }: { columns: readonly Admi
         </div></td>;
       })}</tr>)}</tbody>
     </table></div>
-    {columns.map(column => <div key={column.key}>
+    {columns.filter(matchesYear).map(column => <div key={column.key}>
       {column.summary?.seatNote ? <p className={styles.note}><strong>{column.program?.code ?? column.label}:</strong> {column.summary.seatNote}</p> : null}
       <RelatedAdmissionPlaces summary={column.summary} />
     </div>)}

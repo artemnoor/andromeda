@@ -255,6 +255,8 @@ function scopeLabel(value: string | null | undefined): string {
   if (value === "department") return "кафедра";
   if (value === "offering") return "предложение приёма";
   if (value === "direction_and_target_organization") return "направление и организация";
+  if (db2 && value === "competition_pool") return "конкурсный пул";
+  if (db2 && value !== "direction") return "область не указана";
   return "направление";
 }
 
@@ -314,6 +316,10 @@ function selectRelatedPools(
   if (exact.length) {
     const shared = offerings.some((offering) => exactOfferingKeys.has(offering.external_key)
       && (offering.shared_program_keys?.length ?? 0) > 1);
+    if (db2) {
+      const scopes = [...new Set(exact.map(pool => scopeLabel(pool.scope_level)))];
+      return { rows: exact, label: scopes.join(", ") + (shared ? " · для нескольких программ" : ""), unresolved: false };
+    }
     return { rows: exact, label: shared ? "единый приёмный план для нескольких программ" : "предложение приёма, связанное с программой", unresolved: false };
   }
 
@@ -436,14 +442,26 @@ function unresolvedSeatFacts(
   return facts;
 }
 
-function metricValue(pools: readonly PoolDto[]): { value: string; note: string | null } {
+function metricValue(pools: readonly PoolDto[]): Pick<AdmissionMetric, "value" | "note" | "numericValue"> {
   if (!pools.length) return { value: "—", note: null };
   const values = pools.map((pool) => toNumber(pool.places));
   const known = values.filter((value): value is number => value !== null);
+  // V1 exposes pool capacities, without proof of completeness or disjointness.
+  // Even a single capacity cannot populate a program total or its chart.
+  if (db2 && known.length) {
+    if (pools.length > 1) return {
+      value: "Общая сумма не подтверждена",
+      note: `Вместимость указана для ${known.length} из ${pools.length} пулов. Пулы могут пересекаться.`,
+    };
+    return {
+      value: `Вместимость пула · ${placeText(known[0] ?? null)}`,
+      note: "Число мест, выделенных программе, не подтверждено.",
+    };
+  }
   const conflicts = [...new Set(pools.flatMap(poolSourceRows))].sort((a, b) => a - b);
-  if (known.length === values.length) {
+  if (!db2 && known.length === values.length) {
     const total = known.reduce((sum, value) => sum + value, 0);
-    return { value: placeText(total), note: null };
+    return { value: placeText(total), note: null, numericValue: total };
   }
   if (known.length === 0 && conflicts.length > 1) {
     return {
@@ -548,7 +566,7 @@ function campaignStatisticMatchesProgram(statistic: StatisticDto, program: Catal
 export function buildAdmissionSummary(program: CatalogProgram, data: ProgramAdmissionData): AdmissionSummary {
   const { campaign, issue } = admissionCampaign(data.campaigns);
   const year = campaign?.year ?? null;
-  const campaignPools = data.pools.filter((pool) => !campaign || pool.campaign_key === campaign.external_key);
+  const campaignPools = data.pools.filter((pool) => campaign ? pool.campaign_key === campaign.external_key : !db2);
   const selectedPools = selectRelatedPools(program, campaignPools, data.offerings);
   const seats = ([
     ["budget", "Бюджет · по приёмному плану"],
@@ -556,13 +574,13 @@ export function buildAdmissionSummary(program: CatalogProgram, data: ProgramAdmi
   ] as const).map(([funding, label]) => {
     const rows = selectedPools.rows.filter((pool) => pool.funding_type === funding);
     const metric = metricValue(rows);
+    const sources = new Set(rows.map(sourceUrl));
     return {
-      label,
+      label: db2 ? fundingLabel(funding) + " · общий конкурс" : label,
       value: metric.value,
       note: metric.note,
-      sourceUrl: rows.map(sourceUrl).find(Boolean) ?? null,
-      numericValue: rows.length && rows.every((row) => toNumber(row.places) !== null)
-        ? rows.reduce((sum, row) => sum + (toNumber(row.places) ?? 0), 0) : null,
+      sourceUrl: db2 && sources.size > 1 ? null : [...sources].find(Boolean) ?? null,
+      numericValue: metric.numericValue ?? null,
     };
   });
 
@@ -620,7 +638,7 @@ export function buildAdmissionSummary(program: CatalogProgram, data: ProgramAdmi
     offering.study_form ? `Форма обучения: ${offering.study_form}` : "Форма обучения: не указана",
     offering.study_duration_label ? `Срок обучения: ${offering.study_duration_label}` : "",
     offering.language ? `Язык обучения: ${offering.language}` : "",
-    offering.places_total != null ? `Мест по предложению: ${numberText(offering.places_total)}` : "",
+    !db2 && offering.places_total != null ? `Мест по предложению: ${numberText(offering.places_total)}` : "",
   ]).filter(Boolean))];
 
   const tuitionFacts = data.tuition
