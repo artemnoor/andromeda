@@ -19,7 +19,9 @@ BEGIN
     RETURN NEW;
 END $$;
 REVOKE ALL ON FUNCTION prv._check_evidence_fragment FROM PUBLIC;
-CREATE TRIGGER check_evidence_fragment BEFORE INSERT ON prv.evidence_link
+-- Run after capture_run (0012) to preserve the bound import diagnostic
+-- effect_fragment_mismatch. Both checks are immediate and atomic.
+CREATE TRIGGER check_evidence_fragment AFTER INSERT ON prv.evidence_link
     FOR EACH ROW EXECUTE FUNCTION prv._check_evidence_fragment();
 
 -- Decisions for competing claim evidence. A review is tied to one business day

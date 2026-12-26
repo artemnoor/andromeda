@@ -14,6 +14,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import os
 import subprocess
 import uuid
 from contextlib import ExitStack
@@ -75,7 +76,19 @@ class LoadedBundle:
 
 
 def default_product_root() -> Path:
-    return Path(__file__).resolve().parents[4]
+    """Resolve the pinned checkout explicitly when the SDK lives in a wheel."""
+    configured = os.environ.get("ANDROMEDA_DB2_PRODUCT_ROOT")
+    if configured is not None:
+        root = Path(configured)
+        if not root.is_absolute() or not root.is_dir():
+            raise SourceIntegrityError("ANDROMEDA_DB2_PRODUCT_ROOT must be an absolute directory")
+        return root.resolve()
+    module = Path(__file__).resolve()
+    if module.parent.parent.parent.parts[-2:] != ("backend", "db_v2"):
+        raise SourceIntegrityError(
+            "pass product_root or set ANDROMEDA_DB2_PRODUCT_ROOT for the installed SDK"
+        )
+    return module.parents[4]
 
 
 def _parse_time(value: str | None) -> datetime:
