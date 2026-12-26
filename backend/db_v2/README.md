@@ -1,10 +1,10 @@
 # Andromeda DB 2.0 — isolated physical implementation
 
-## Integration RC · 0.4.0rc1 · 0026_compat
+## Integration RC · 0.4.0rc2 · 0028_offer_identity
 
 [Install the application, run acceptance and restore a local backup](INTEGRATION.ru.md).
-The SDK and two additional migrations provide the reviewed university catalogue
-and the application compatibility projection. The opt-in mode also changes API
+The SDK and four additional migrations provide the reviewed university catalogue,
+its [offer keys](INTEGRATION.ru.md#offer-keys), evidence, and application compatibility projection. The opt-in mode also changes API
 and frontend consumers. The sections below document historical stages and their
 respective heads. For new typed datasets see the [extension guide](EXTENSIONS.md)
 and [table import walkthrough](QUICKSTART.ru.md).

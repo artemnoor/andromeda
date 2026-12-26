@@ -741,8 +741,11 @@ def test_like_named_programs_bind_to_the_exact_entities(db):
     assert lab.reader.program(a["id"])["release_id"] == base
     assert lab.reader.program(a["id"])["program_version_id"] == a["program_version_id"]
     changed = lab.editor.revoke(lab.id, base, uuid4())["release_id"]
-    lab.bound = rebind(lab, [dict(rows[0], id="second-key")])
-    error(422, lab.install, changed)
+    with pytest.raises(QuarantinedExtract) as duplicate:
+        rebind(lab, [dict(rows[0], id="second-key")])
+    assert duplicate.value.status_code == 422
+    assert duplicate.value.receipt["issue"] == "identity_conflict"
+    assert lab.reader.program(z["id"])["release_id"] == changed
     assert [r["id"] for r in lab.reader.catalog()["items"]] == [z["id"]]
 
 
@@ -1485,3 +1488,243 @@ def test_new_joint_owner_requires_a_review_covering_the_partner(db):
         first.editor.install(first.org, pending, base, uuid4())
     assert caught.value.status_code in (403, 409, 422)
     assert other.reader.catalog()["release_id"] == base
+
+
+def test_offer_batch_identity_quarantines_before_binding(db):
+    lab = Lab(db)
+    base = lab.install()
+    row = sample("first", "fresh")
+    twin = dict(row, id="second-key")
+    for pos, group in enumerate(([row, twin], [twin, row])):
+        with pytest.raises(QuarantinedExtract) as failed:
+            rebind(lab, group)
+        assert failed.value.receipt["issue"] == "identity_conflict"
+        with pytest.raises(QuarantinedExtract) as retried:
+            rebind(lab, group)
+        assert retried.value.receipt == dict(failed.value.receipt, replayed=True)
+        assert (
+            lab.importer.stage(lab.org, uuid4(), group)["issue"] == "identity_conflict"
+        )
+        with db.admin() as root:
+            assert root.execute(
+                """SELECT count(*) FROM ing.idempotency_record
+                   WHERE scope IN (%s,%s) AND idempotency_key=ANY(%s)""",
+                (
+                    "prg.create_program:" + lab.org,
+                    "prg.create_implementation:" + lab.org,
+                    [
+                        "rc:program:course-fresh",
+                        "rc:cohort:first-fresh",
+                        "rc:cohort:second-key",
+                    ],
+                ),
+            ).fetchone() == (0,), pos
+    lab.bound = rebind(lab, [row, dict(twin, program="course-new", name="Other")])
+    corrected = lab.install(base)
+    assert lab.reader.program("second-key")["release_id"] == corrected
+
+
+def test_offer_batch_semantic_aliases_do_not_merge_raw_values(db):
+    lab = Lab(db)
+    base = lab.install()
+    original = dict(sample("first", "north"), campus="Северный")
+    original["admission"][0]["exams"][0]["minimum"] = 60
+    twin = dict(deepcopy(original), id="north2", campus="Северный ")
+    twin["admission"][0]["exams"][0]["minimum"] = 75
+    twin["admission"][0]["source"] = dict(
+        original["source"], id="other-north", sha256="2" * 64
+    )
+    with pytest.raises(QuarantinedExtract) as failed:
+        rebind(lab, [original, twin])
+    assert failed.value.receipt["issue"] == "identity_conflict"
+    # Both separate reviews may predate the first publication. Activation has
+    # to decide against the current head even if both preflight checks passed.
+    lab.bound = rebind(lab, [twin])
+    competing = lab.approve()
+    lab.bound = rebind(lab, [original])
+    release = lab.install(base)
+    error(422, lab.editor.install, lab.org, competing, release, uuid4())
+    assert lab.reader.program(original["id"])["campus"] == "Северный"
+    assert (
+        lab.reader.program(original["id"])["admission"][0]["exams"][0]["minimum"] == 60
+    )
+    error(404, lab.reader.program, "north2")
+    withdrawn = lab.editor.revoke(original["id"], release, uuid4())["release_id"]
+    error(422, lab.editor.install, lab.org, competing, withdrawn, uuid4())
+    for label in (
+        "Северный",
+        " Северный",
+        "СЕВЕРНЫЙ\u00a0",
+        "Се\ufe0fверный",
+        "Северныи\u0306",
+        "\tСеверный\r\n",
+    ):
+        with pytest.raises(QuarantinedExtract) as collision:
+            rebind(lab, [dict(original, id="north3", campus=label)])
+        assert collision.value.receipt["issue"] == "identity_conflict"
+    error(404, lab.reader.program, original["id"])
+    assert lab.editor.history(original["id"], release)["campus"] == "Северный"
+    # Genuine distinct campus and year, with the original attributed text intact.
+    southern = dict(original, id="south", campus=" Южный ")
+    later = dict(original, id="later", cohort=2027, admission=[])
+    lab.bound = rebind(lab, [southern, later])
+    lab.install(withdrawn)
+    assert lab.reader.program("south")["campus"] == " Южный "
+    assert lab.reader.program("later")["cohort"] == 2027
+
+
+def test_offer_batch_all_default_ignorables(db):
+    # Unicode 16.0 DerivedCoreProperties: Default_Ignorable_Code_Point.
+    ranges = [
+        (0xAD, 0xAD),
+        (0x34F, 0x34F),
+        (0x61C, 0x61C),
+        (0x115F, 0x1160),
+        (0x17B4, 0x17B5),
+        (0x180B, 0x180F),
+        (0x200B, 0x200F),
+        (0x202A, 0x202E),
+        (0x2060, 0x206F),
+        (0x3164, 0x3164),
+        (0xFE00, 0xFE0F),
+        (0xFEFF, 0xFEFF),
+        (0xFFA0, 0xFFA0),
+        (0xFFF0, 0xFFF8),
+        (0x1BCA0, 0x1BCA3),
+        (0x1D173, 0x1D17A),
+        (0xE0000, 0xE0FFF),
+    ]
+    points = [p for lo, hi in ranges for p in range(lo, hi + 1)]
+    with db.admin() as root:
+        assert root.execute(
+            """SELECT count(*), count(*) FILTER(WHERE
+                portal.label_key('Русски'||chr(cp)||'й язык')='русский язык'
+                AND NOT portal.with_text(chr(cp),320))
+               FROM unnest(%s::integer[]) AS n(cp)""",
+            (points,),
+        ).fetchone() == (4174, 4174)
+    lab = Lab(db)
+    for mark in ("\ufe0f", "\U000e0100", "\u180f", "\U0001d173"):
+        row = deepcopy(lab.rows[0])
+        entry = row["admission"][0]
+        exam = entry["exams"][0]
+        exam.update(subject="Русский язык", minimum=60)
+        other = dict(exam, subject="Русский" + mark + " язык", minimum=75)
+        row["admission"].append(
+            dict(entry, source=dict(entry["source"], id="rules-2"), exams=[other])
+        )
+        with pytest.raises(QuarantinedExtract) as exc:
+            rebind(lab, [row])
+        assert exc.value.receipt["issue"] == "conflicting_exams"
+
+
+def test_offer_batch_upgrade_refuses_ambiguous_live_rows_and_pending_reviews(
+    template_cluster,
+):
+    from conftest import _make_test_database
+    from test_remediation_migration_upgrade import _upgrade
+
+    cluster = template_cluster["cluster"]
+    name = "andromeda_db2_test_upgrade_" + uuid4().hex[:8]
+    cluster.bootstrap(name)
+    db = _make_test_database(template_cluster, name)
+    with db.admin() as root:
+        assert root.execute("SELECT current_database()").fetchone() == (name,)
+    _upgrade(db.migrator_dsn, name, "0027_review")
+    first = dict(sample("first", "north"), campus="Северный")
+    twin = dict(first, id="second", campus=" Северный")
+    keep = sample("first", "east")
+    lab = Lab(db, rows=[first, twin, keep])
+    old = lab.install()
+    original = lab.reader.program("second")
+    retained = lab.reader.program(keep["id"])
+    rejected = lab.importer.stage(lab.org, uuid4(), {"not": "an array"})
+    assert rejected["issue"]
+    # Reviewed but still pending when the migration runs.
+    contest = sample("first", "pending")
+    rules = contest["admission"][0]
+    rules["exams"][0].update(subject="Русский язык", minimum=60)
+    contest["admission"].append(
+        dict(
+            rules,
+            source=dict(rules["source"], id="rules-2"),
+            exams=[dict(rules["exams"][0], subject="Русский\ufe0f язык", minimum=75)],
+        )
+    )
+    lab.bound = rebind(lab, [contest])
+    pending = lab.approve()
+    # A previous release that violates the new key rule must not be certified.
+    with pytest.raises(AssertionError, match="identity_conflict"):
+        _upgrade(db.migrator_dsn, name, "0028_offer_identity")
+    with db.admin() as root:
+        assert root.execute(
+            "SELECT version_num FROM db2_meta.alembic_version_db2"
+        ).fetchone() == ("0027_review",)
+        assert root.execute(
+            "SELECT to_regprocedure('portal.require_offer_keys(uuid,jsonb)')"
+        ).fetchone() == (None,)
+    assert lab.reader.program("second") == original
+    after = lab.editor.revoke("second", old, uuid4())["release_id"]
+    # With one conflicting tombstone still in use, the other ID cannot be
+    # treated as a legitimate continuation of that offer.
+    with pytest.raises(AssertionError, match="identity_conflict"):
+        _upgrade(db.migrator_dsn, name, "0028_offer_identity")
+    after = lab.editor.revoke(first["id"], after, uuid4())["release_id"]
+    current = lab.reader.program(keep["id"])
+    for _ in range(2):
+        _upgrade(db.migrator_dsn, name, "0028_offer_identity")
+    assert lab.reader.program(keep["id"]) == current
+    assert lab.editor.history(keep["id"], old) == retained
+    assert lab.editor.history("second", old) == original
+    for key in ["second", first["id"]]:
+        error(404, lab.reader.program, key)
+    # No previously approved invalid admissions may be activated.
+    error(422, lab.editor.install, lab.org, pending, after, uuid4())
+    error(404, lab.reader.program, contest["id"])
+    assert lab.reader.catalog()["release_id"] == after
+    with db.admin() as root:
+        assert root.execute("SELECT count(*) FROM portal.release").fetchone() == (3,)
+        assert root.execute(
+            "SELECT version_num FROM db2_meta.alembic_version_db2"
+        ).fetchone() == ("0028_offer_identity",)
+        # No new function is callable outside its privileged wrapper.
+        assert root.execute("""
+            SELECT count(*) FROM pg_proc p CROSS JOIN
+            (VALUES('andromeda_db2_reader'),('andromeda_db2_importer'),
+                   ('andromeda_db2_editor'),('andromeda_db2_reviewer')) roles(name)
+            WHERE p.pronamespace='portal'::regnamespace
+              AND p.proname IN ('require_offer_keys','require_install_keys','require_batch_fields','require_batch')
+              AND has_function_privilege(roles.name,p.oid,'EXECUTE')
+        """).fetchone() == (0,)
+
+
+def test_offer_batch_authorized_resupply_retains_each_source_spelling(db):
+    first = dict(sample("first", "spacing"), campus="Верхний Город ")
+    lab = Lab(db, rows=[first])
+    old = lab.install()
+    original = lab.reader.program(lab.id)
+    assert original["admission"][0]["exams"][0]["minimum"] == 0
+    latest = deepcopy(first)
+    latest["source"].update(sha256="7" * 64, observed_at="2026-04-04T00:00:00Z")
+    latest["admission"][0]["exams"][0]["minimum"] = 65
+    latest["campus"] = "Верхний Город"
+    with pytest.raises(QuarantinedExtract) as moved:
+        rebind(lab, [dict(latest, campus="Нижний Город")])
+    assert moved.value.receipt["issue"] == "identity_conflict"
+    lab.bound = rebind(lab, [latest])
+    new = lab.install(old)
+    current = lab.reader.program(lab.id)
+    assert current["campus"] == latest["campus"]
+    assert current["admission"][0]["exams"][0]["minimum"] == 65
+    assert current["release_id"] == new
+    assert lab.editor.history(lab.id, old) == original
+    assert original["campus"] == first["campus"]
+    with pytest.raises(QuarantinedExtract) as rival:
+        rebind(lab, [dict(latest, id="fresh-spacing")])
+    assert rival.value.receipt["issue"] == "identity_conflict"
+    # An equivalent spelling is not evidence that a withdrawn source was corrected.
+    withdrawn = lab.editor.revoke(lab.id, new, uuid4())["release_id"]
+    lab.bound = rebind(lab, [dict(latest, campus="ВЕРХНИЙ\u00a0ГОРОД")])
+    error(422, lab.install, withdrawn)
+    error(404, lab.reader.program, lab.id)
+    assert lab.editor.history(lab.id, new) == current

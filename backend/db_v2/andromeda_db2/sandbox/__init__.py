@@ -33,6 +33,39 @@ def write_private(path: Path, text: str):
         out.write(text)
 
 
+def _wait_for_log_writers(path: Path, timeout: float = 10.0):
+    """Wait for the last Windows pg_ctl launcher inheriting a writable log."""
+    if os.name != "nt":
+        return
+    import _winapi
+
+    # Request a read handle that permits other readers but no remaining
+    # writers. pg_ctl -w and the postmaster may both exit before the command
+    # interpreter that launched the service drops its inherited handles.
+    share_read = 1
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            handle = _winapi.CreateFile(
+                str(path),
+                _winapi.GENERIC_READ,
+                share_read,
+                0,
+                _winapi.OPEN_EXISTING,
+                0,
+                0,
+            )
+        except FileNotFoundError:
+            return
+        except PermissionError as exc:
+            if exc.winerror != 32 or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.02)
+        else:
+            _winapi.CloseHandle(handle)
+            return
+
+
 def reserve_port():
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -268,6 +301,8 @@ class Sandbox:
             )
         finally:
             _winapi.CloseHandle(handle)
+        for log in ("control.log", "postgres.log"):
+            _wait_for_log_writers(self.home / log)
 
     def prepare_roles(self):
         self.verify(control=True)

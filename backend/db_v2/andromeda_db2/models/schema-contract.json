@@ -28,7 +28,8 @@
     "0024_curriculum",
     "0025_portal",
     "0026_compat",
-    "0027_review"
+    "0027_review",
+    "0028_offer_identity"
   ],
   "create_all_policy": "forbidden_for_deployment",
   "orm_scope": [

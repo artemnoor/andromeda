@@ -88,7 +88,7 @@ def test_clean_deploy_reproducible_schema_and_repeat_migration(template_cluster)
                 versions = [r[0] for r in conn.execute(
                     "SELECT version_num FROM db2_meta.alembic_version_db2 ORDER BY version_num"
                 ).fetchall()]
-                assert versions == ["0027_review"], versions
+                assert versions == ["0028_offer_identity"], versions
                 # app roles have no direct table privileges; PUBLIC has no function execute
                 leaked = conn.execute(
                     """
@@ -110,3 +110,39 @@ def test_clean_deploy_reproducible_schema_and_repeat_migration(template_cluster)
         for name in names:
             with psycopg.connect(admin_postgres, autocommit=True) as admin:
                 admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+
+def test_disposable_sandbox_waits_for_inherited_logs(tmp_path):
+    import os
+    import tempfile
+    from pathlib import Path
+    from threading import Timer
+
+    import pytest
+
+    from andromeda_db2.sandbox import Sandbox, _wait_for_log_writers
+
+    # Always exercise real init/stop/removal, including an immediate restart.
+    with tempfile.TemporaryDirectory(dir=tmp_path) as directory:
+        box = Sandbox(Path(directory) / "fixture", creating=True)
+        try:
+            box.init_cluster()
+            box.stop()
+            if os.name == "nt":
+                # Deterministically hold another launcher's writable handle.
+                with (box.home / "control.log").open("ab") as writer:
+                    with pytest.raises(PermissionError) as busy:
+                        _wait_for_log_writers(box.home / "control.log", timeout=0)
+                    assert busy.value.winerror == 32
+                    timer = Timer(0.2, writer.close)
+                    timer.start()
+                    try:
+                        _wait_for_log_writers(box.home / "control.log")
+                        assert writer.closed
+                    finally:
+                        timer.join()
+            box.start()
+        finally:
+            box.stop()
+        assert not (box.pg / "postmaster.pid").exists()
+    assert not Path(directory).exists()

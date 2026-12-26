@@ -48,7 +48,7 @@ def test_orm_schema_contract_authority_and_alembic_guard(db):
         "0012_extension", "0013_registry", "0014_manifest", "0015_receipts",
         "0016_dependencies", "0017_temporal_basis", "0018_admission",
         "0019_adm_contract", "0020_adm_temporal", "0021_adm_selection", "0022_adm_exam_evidence",
-        "0023_adm_disclosure", "0024_curriculum", "0025_portal", "0026_compat", "0027_review",
+        "0023_adm_disclosure", "0024_curriculum", "0025_portal", "0026_compat", "0027_review", "0028_offer_identity",
     ]
     assert contract["alembic_autogenerate"]["include_object"].endswith("autogen.include_object")
     assert "check_constraints" in contract["sql_managed_exceptions"]
