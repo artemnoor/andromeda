@@ -887,12 +887,34 @@
             ],
             "title": "Minimum"
           },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
           "options": {
             "items": {
               "type": "string"
             },
             "title": "Options",
             "type": "array"
+          },
+          "source_locator": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Locator"
           }
         },
         "required": [

@@ -70,7 +70,7 @@ CREATE TABLE compat.result_policy (
 );
 INSERT INTO compat.result_policy VALUES
     ('lab-opt-in-v1','title-rules-v1+rankPrograms-v1','8dfc5c4fd4a5114b09d759ec4df411eff64ab5c7',
-     '41f491a2a4d87341a2ee00005dd8660dda1c9e93a7dc200c32492b16ff5fe8b9',
+     '749712e38c0c66ba0e13b6dffc3e59746d7886548699a71e26545933f653d4ad',
      1,2,'title-rules-v1','bmstu-2026-bundle-v5+db2-profile-1',3600);
 
 CREATE TABLE compat.result (
@@ -192,7 +192,9 @@ BEGIN
     IF result IS NULL THEN
         RAISE EXCEPTION 'BMSTU release unavailable' USING ERRCODE='55000';
     END IF;
-    RETURN result||'{"schema_revision":"0026_compat","reconciliation_status":"passed_with_gaps"}'::jsonb;
+    RETURN result||jsonb_build_object('schema_revision',
+        (SELECT version_num FROM db2_meta.alembic_version_db2),
+        'reconciliation_status','passed_with_gaps');
 END $$;
 
 CREATE FUNCTION compat.read_records(kind_arg text, criteria jsonb, exact_key text, after_key text, page_size integer)

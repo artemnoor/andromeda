@@ -27,7 +27,8 @@
     "0023_adm_disclosure",
     "0024_curriculum",
     "0025_portal",
-    "0026_compat"
+    "0026_compat",
+    "0027_review"
   ],
   "create_all_policy": "forbidden_for_deployment",
   "orm_scope": [

@@ -125,9 +125,10 @@ export function Choice({ item, plan, historical }: { item: Card; plan: Plan; his
     <h2>Дисциплины по выбору</h2>
     <p>Отметь варианты, чтобы проверить совместимость и связь с профессиональными задачами.</p>
     {plan.choice_groups.map(group => <fieldset key={group.key}>
-      <legend>{group.key} · {group.maximum == null || group.minimum == null
+      <legend>{group.name || group.key} · {group.maximum == null || group.minimum == null
         ? "число вариантов неизвестно" : group.maximum === group.minimum ? "выбери " + group.maximum
         : "от " + group.minimum + " до " + group.maximum}</legend>
+      {group.source_locator && <small>Источник · {group.source_locator}</small>}
       {group.options.map(locator => <label className={ui.check} key={locator}>
         <input type="checkbox" checked={selection[group.key]?.includes(locator) ?? false}
           onChange={event => {

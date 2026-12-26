@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 from collections.abc import AsyncIterator, Iterator
 from contextlib import ExitStack
+from datetime import datetime
 from typing import Any
 
 import anyio
@@ -169,8 +171,33 @@ def result_store(request: Request):
 
     class GuardedResults(ResultStore):
         def save(self, **payload):
+            versions = request.headers.getlist("X-Andromeda-Profile-Version")
+            starts = request.headers.getlist("X-Andromeda-Started-At")
+            invalid = ProfTestResultError(
+                422, "invalid_attempt", "The test version or start time is invalid."
+            )
+            if len(versions) > 1 or len(starts) > 1 or (starts and not versions):
+                raise invalid
+            if versions and not re.fullmatch(r"[a-z0-9-]{1,48}", versions[0]):
+                raise invalid
+            started = None
+            if starts:
+                if not re.fullmatch(
+                    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z",
+                    starts[0],
+                ):
+                    raise invalid
+                try:
+                    started = datetime.fromisoformat(starts[0])
+                except ValueError:
+                    raise invalid from None
             try:
-                return super().save(**payload)
+                return super().save(
+                    **payload,
+                    started=started,
+                    declared_version=versions[0] if versions else None,
+                    require_replay=True,
+                )
             except CompatibilityUnavailable as error:
                 raise ProfTestResultStoreUnavailable from error
             except StaleResult as error:

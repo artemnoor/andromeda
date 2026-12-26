@@ -16,6 +16,7 @@ const bundle = buildSync({
     contents: [
       'export { buildProgramProfilesFromSnapshot, rankPrograms, NO_AVOID, UNKNOWN_INTEREST } from "./src/features/prof-test/model";',
       'export { buildResultSnapshot } from "./src/features/prof-test/result-share";',
+      'export { QUESTIONNAIRE } from "./src/features/prof-test/questionnaire";',
       'export { mapCategories } from "./src/features/prof-test/api";',
       'export { normalizeCatalogProgram } from "./src/features/catalog/model";',
     ].join("\n"),
@@ -31,7 +32,8 @@ const bundle = buildSync({
 // projection adapter, titles, serializer, lockfile and replay driver too.
 const sources = Object.keys(bundle.metafile.inputs)
   .filter(path => path.startsWith("src/"))
-  .concat(["scripts/verify-db2-result.mjs", "package-lock.json"])
+  .concat(["scripts/verify-db2-result.mjs", "package-lock.json",
+    "src/features/prof-test/prof-test-page.tsx", "src/features/prof-test/session.ts"])
   .sort();
 const identity = createHash("sha256");
 for (const name of sources) {
@@ -49,7 +51,8 @@ if (input.verifier !== checksum) process.exit(11);
 const api = await import("data:text/javascript;base64," +
   Buffer.from(bundle.outputFiles[0].contents).toString("base64"));
 
-function verify({ release, records, snapshot }) {
+function verify({ release, records, snapshot, questionnaire }) {
+  if (!isDeepStrictEqual(questionnaire, api.QUESTIONNAIRE)) process.exit(11);
   const { answers } = snapshot;
   const byKey = rows => new Map(rows.map(row => [row.external_key, row]));
   const directions = byKey(records.directions);
@@ -66,12 +69,17 @@ function verify({ release, records, snapshot }) {
   const { profiles } = api.buildProgramProfilesFromSnapshot({
     programs, plans: records.plans, taxonomy, snapshots: source.profiles,
   });
+  const ranked = api.rankPrograms(profiles, answers);
+  const computed = new Date().toISOString();
   const expected = api.buildResultSnapshot({
     data: { releaseKey: release, programs }, answers, categories: index,
-    ranked: api.rankPrograms(profiles, answers),
+    ranked,
   });
-  return isDeepStrictEqual(snapshot, JSON.parse(JSON.stringify(expected)));
+  const formed = new Date().toISOString();
+  if (!isDeepStrictEqual(snapshot, JSON.parse(JSON.stringify(expected)))) return false;
+  return { version: questionnaire.version, computed, formed };
 }
 
-if (!verify(input)) process.exit(10);
-process.stdout.write("match\n");
+const replay = verify(input);
+if (!replay) process.exit(10);
+process.stdout.write(process.argv[2] === "--receipt" ? JSON.stringify(replay) : "match\n");

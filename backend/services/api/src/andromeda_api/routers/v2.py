@@ -139,6 +139,8 @@ class PortalCatalog(BaseModel):
 
 class ChoiceGroup(BaseModel):
     key: str
+    name: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    source_locator: str | None = Field(default=None, exclude_if=lambda value: value is None)
     options: list[str]
     minimum: int | None
     maximum: int | None

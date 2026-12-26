@@ -1,5 +1,6 @@
 import { storageKey } from "@/shared/browser-state/storage";
 import { db2, requireDB2 } from "@/shared/api/mode";
+import { QUESTIONNAIRE_VERSION } from "./questionnaire";
 import type { ProfTestData } from "./api";
 import {
   ACTIVITY_OPTIONS,
@@ -336,7 +337,7 @@ function apiBase(): string {
   return ((import.meta.env.VITE_API_BASE_URL as string | undefined) ?? "").replace(/\/$/, "");
 }
 
-async function postJson(path: string, body: unknown): Promise<{ status: number; value: unknown }> {
+async function postJson(path: string, body: unknown, startedAt?: string): Promise<{ status: number; value: unknown }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15_000);
   let response: Response;
@@ -344,7 +345,13 @@ async function postJson(path: string, body: unknown): Promise<{ status: number; 
     response = await fetch(`${apiBase()}${path}`, {
       method: "POST",
       ...(db2 && { redirect: "error" }),
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      headers: {
+        "Content-Type": "application/json", Accept: "application/json",
+        ...(db2 && startedAt && {
+          "X-Andromeda-Profile-Version": QUESTIONNAIRE_VERSION,
+          "X-Andromeda-Started-At": startedAt,
+        }),
+      },
       body: JSON.stringify(body),
       cache: "no-store",
       credentials: "omit",
@@ -374,9 +381,9 @@ async function postJson(path: string, body: unknown): Promise<{ status: number; 
   return { status: response.status, value };
 }
 
-export async function saveProfTestResult(token: string, snapshot: ResultSnapshot): Promise<"created" | "existing"> {
+export async function saveProfTestResult(token: string, snapshot: ResultSnapshot, startedAt?: string): Promise<"created" | "existing"> {
   if (!RESULT_TOKEN_PATTERN.test(token)) throw new ResultShareError("invalid_token", "The result token is invalid.");
-  const { value } = await postJson("/api/v1/prof-test/results", { token, snapshot });
+  const { value } = await postJson("/api/v1/prof-test/results", { token, snapshot }, startedAt);
   const status = value && typeof value === "object" ? (value as { status?: unknown }).status : null;
   if (status !== "created" && status !== "existing") {
     throw new ResultShareError("contract_error", "The save response is invalid.");

@@ -42,6 +42,17 @@ def reserve_port():
 GROUPS = {role.removeprefix("andromeda_db2_"): role for role in config.APP_GROUPS}
 
 
+_ATTEMPT = (
+    "compat.save_attempt(text,text,text,text,text,timestamptz,timestamptz,timestamptz)"
+)
+
+
+def _has_attempts(conn):
+    return conn.execute(
+        "SELECT to_regprocedure(%s) IS NOT NULL", (_ATTEMPT,)
+    ).fetchone()[0]
+
+
 class Sandbox:
     """A laboratory cluster with a random identity and no configurable DSN."""
 
@@ -232,9 +243,31 @@ class Sandbox:
         self.verify(control=True)
 
     def stop(self):
-        if (self.pg / "postmaster.pid").exists():
-            self.verify(control=True)
-            self.tool("pg_ctl", "-D", self.pg, "-m", "fast", "-w", "stop")
+        pid = self.pg / "postmaster.pid"
+        if not pid.exists():
+            return
+        self.verify(control=True)
+        args = ("pg_ctl", "-D", self.pg, "-m", "fast", "-w", "stop")
+        if os.name != "nt":
+            self.tool(*args)
+            return
+        # The postmaster removes its PID file before Windows releases its
+        # inherited control log. Hold a wait-only handle across pg_ctl -w.
+        # This also prevents a later process reusing the PID being mistaken
+        # for the postmaster. The data directory was verified above.
+        import _winapi
+
+        with pid.open("rb") as stream:
+            process_id = int(stream.readline())
+        handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, process_id)
+        try:
+            self.tool(*args)
+            need(
+                _winapi.WaitForSingleObject(handle, 10000) == _winapi.WAIT_OBJECT_0,
+                "PostgreSQL process still exiting",
+            )
+        finally:
+            _winapi.CloseHandle(handle)
 
     def prepare_roles(self):
         self.verify(control=True)
@@ -405,6 +438,12 @@ class Sandbox:
             ):
                 conn.execute("""REVOKE EXECUTE ON FUNCTION compat.resolve_result(text),
                              compat.save_result(text,text,text) FROM andromeda_db2_reader""")
+                if _has_attempts(conn):
+                    conn.execute(
+                        "REVOKE EXECUTE ON FUNCTION "
+                        + _ATTEMPT
+                        + " FROM andromeda_db2_reader"
+                    )
                 self.local["results_sealed"] = True
         self.persist()
         self.verify()
@@ -430,7 +469,8 @@ class Sandbox:
         )
         need(self.local.get("results_sealed"), "No pending result reconciliation")
         columns = """SELECT result_id, status, revoked_at, release_key, policy_version,
-                     algorithm_version, expires_at, payload_sha256 FROM compat.result"""
+                     algorithm_version, expires_at, payload_sha256, saved_at,
+                     encode(sha256(convert_to(token_sha256,'UTF8')),'hex') FROM compat.result"""
         changed = 0
         with source.connect() as origin, self.connect() as recovered:
             for conn in (origin, recovered):
@@ -450,17 +490,29 @@ class Sandbox:
             )
             latest = {row[0]: row[1:] for row in origin.execute(columns)}
             copies = recovered.execute(columns).fetchall()
-            for rid, status, revoked, release, policy, algo, expiry, digest in copies:
+            for (
+                rid,
+                status,
+                revoked,
+                release,
+                policy,
+                algo,
+                expiry,
+                digest,
+                saved,
+                identity,
+            ) in copies:
                 observed = latest.get(rid)
                 need(
                     observed is not None
-                    and observed[2:6] == (release, policy, algo, expiry),
+                    and observed[2:6] == (release, policy, algo, expiry)
+                    and observed[7:] == (saved, identity),
                     "Missing result or changed release/policy metadata",
                 )
                 desired, when = observed[:2]
                 if status == desired:
                     need(
-                        (digest, revoked) == (observed[-1], when),
+                        (digest, revoked) == (observed[6], when),
                         "Saved result differed",
                     )
                     continue
@@ -481,6 +533,30 @@ class Sandbox:
                     (desired, when, rid),
                 )
                 changed += 1
+            # Only compare rows from this backup. The source may have
+            # additional, newer shares. Deletions cascade before this check.
+            if _has_attempts(recovered):
+                need(_has_attempts(origin), "Missing questionnaire on origin")
+                for connection in (origin, recovered):
+                    connection.execute("SET LOCAL TIME ZONE 'UTC'")
+                    connection.execute(
+                        "LOCK TABLE compat.test_attempt,compat.test_result,"
+                        "compat.recommendation IN SHARE MODE"
+                    )
+                ids = [row[0] for row in copies]
+                for table in ("test_attempt", "test_result", "recommendation"):
+                    query = sql.SQL(
+                        "SELECT to_jsonb(d) FROM compat.{} d "
+                        "WHERE result_id=ANY(%s::uuid[]) ORDER BY to_jsonb(d)"
+                    ).format(sql.Identifier(table))
+                    need(
+                        origin.execute(query, (ids,)).fetchall()
+                        == recovered.execute(query, (ids,)).fetchall(),
+                        "Profile attribution differed. Shares remain sealed.",
+                    )
+                recovered.execute(
+                    "GRANT EXECUTE ON FUNCTION " + _ATTEMPT + " TO andromeda_db2_reader"
+                )
             recovered.execute("""GRANT EXECUTE ON FUNCTION compat.resolve_result(text),
                                compat.save_result(text,text,text) TO andromeda_db2_reader""")
         self.local["results_sealed"] = False

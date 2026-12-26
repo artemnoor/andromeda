@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 import psycopg
@@ -30,6 +32,15 @@ class CompatibilityUnavailable(Exception):
 
 class StaleResult(Exception):
     """This snapshot was produced for a different version."""
+
+
+@dataclass(frozen=True)
+class ReplayReceipt:
+    """Service clock readings after ranking and after presentation was built."""
+
+    version: str
+    computed: datetime
+    formed: datetime
 
 
 @contextmanager
@@ -83,15 +94,17 @@ class Snapshot:
 
     def replay_inputs(self) -> dict:
         try:
-            records = self._conn.execute("SELECT compat.replay_inputs()").fetchone()[0]
+            records, definition = self._conn.execute(
+                "SELECT compat.replay_inputs(), compat.questionnaire()"
+            ).fetchone()
         except psycopg.Error as error:
             raise CompatibilityUnavailable(type(error).__name__) from None
-        if not records:
+        if not records or not definition:
             raise CompatibilityUnavailable("Missing result policy")
-        return records
+        return {**records, "questionnaire": definition}
 
     def results(
-        self, *, verify: Callable[[Snapshot, dict], None] | None = None
+        self, *, verify: Callable[[Snapshot, dict], ReplayReceipt | None] | None = None
     ) -> SnapshotResults:
         """Hold release and result locks until the snapshot context exits."""
         return SnapshotResults(self, verify)
@@ -123,29 +136,71 @@ class ResultStore:
         dsn: str | LocalPool,
         notify: Callable[[dict], None] | None = None,
         *,
-        verify: Callable[[Snapshot, dict], None] | None = None,
+        verify: Callable[[Snapshot, dict], ReplayReceipt | None] | None = None,
     ):
         self._dsn = dsn
         self._notify = notify
         self._verify = verify
 
-    def _invoke(self, query: str, args: tuple, writing: dict | None = None):
+    def _invoke(
+        self,
+        query: str,
+        args: tuple,
+        writing: dict | None = None,
+        *,
+        declared_version: str | None = None,
+        started: datetime | None = None,
+        require_replay: bool = False,
+    ):
         with _connect(self._dsn, ROLE_READER) as conn:
             reader = Snapshot(conn)
             if self._notify:
                 self._notify(reader.metadata)
-            if self._verify and writing is not None:
-                self._verify(reader, writing)
+            if writing is not None:
+                replay = self._verify(reader, writing) if self._verify else None
+                if isinstance(replay, ReplayReceipt):
+                    if any(
+                        d.tzinfo is None
+                        for d in (replay.computed, replay.formed, started)
+                        if d is not None
+                    ):
+                        raise CompatibilityUnavailable("Missing replay timezone")
+                    query = "SELECT compat.save_attempt(%s,%s,%s,%s,%s,%s,%s,%s)"
+                    args += (
+                        replay.version,
+                        declared_version,
+                        started,
+                        replay.computed,
+                        replay.formed,
+                    )
+                elif (
+                    require_replay
+                    or declared_version is not None
+                    or started is not None
+                ):
+                    raise CompatibilityUnavailable("Missing replay receipt")
             value = conn.execute(query, args).fetchone()[0]
             if self._verify and writing is None and value is not None:
                 self._verify(reader, value)
             return value
 
-    def save(self, *, token_sha256: str, payload: dict, payload_sha256: str) -> str:
+    def save(
+        self,
+        *,
+        token_sha256: str,
+        payload: dict,
+        payload_sha256: str,
+        declared_version: str | None = None,
+        started: datetime | None = None,
+        require_replay: bool = False,
+    ) -> str:
         result = self._invoke(
             "SELECT compat.save_result(%s,%s,%s)",
             (token_sha256, canonical(payload), payload_sha256),
             writing=payload,
+            declared_version=declared_version,
+            started=started,
+            require_replay=require_replay,
         )
         if result == "stale":
             raise StaleResult
@@ -159,7 +214,9 @@ class SnapshotResults:
     """Resolve on the request transaction. Saves require an independent commit."""
 
     def __init__(
-        self, reader: Snapshot, verify: Callable[[Snapshot, dict], None] | None
+        self,
+        reader: Snapshot,
+        verify: Callable[[Snapshot, dict], ReplayReceipt | None] | None,
     ):
         self._reader = reader
         self._verify = verify

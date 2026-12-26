@@ -207,6 +207,10 @@ class Portal:
             )
             for element in edition["elements"]
         ]
+        labels = {row["group_key"]: row for row in plan.get("group_details", [])}
+        for group in result["choice_groups"]:
+            if label := labels.get(group["key"]):
+                group.update(name=label["name"], source_locator=label["source_locator"])
         card["plan"] = {
             "id": edition["id"],
             "choice_groups": result["choice_groups"],

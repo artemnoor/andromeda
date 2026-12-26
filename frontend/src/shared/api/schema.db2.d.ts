@@ -899,8 +899,12 @@ export interface components {
             maximum: number | null;
             /** Minimum */
             minimum: number | null;
+            /** Name */
+            name?: string | null;
             /** Options */
             options: string[];
+            /** Source Locator */
+            source_locator?: string | null;
         };
         /** Choices */
         Choices: {

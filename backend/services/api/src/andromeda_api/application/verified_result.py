@@ -4,17 +4,19 @@ from __future__ import annotations
 
 import json
 import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .prof_test_results import ProfTestResultError, ProfTestResultStoreUnavailable
 
 if TYPE_CHECKING:
-    from andromeda_db2.compat import Snapshot
+    from andromeda_db2.compat import ReplayReceipt, Snapshot
 
 
-def verify_result(reader: Snapshot, payload: dict) -> None:
+def verify_result(reader: Snapshot, payload: dict) -> ReplayReceipt:
     """A saved client document is never evidence of a computed score on its own."""
+    from andromeda_db2.compat import ReplayReceipt
     from andromeda_db2.sandbox.runtime import local_env, node
 
     if payload.get("releaseKey") != reader.metadata["release_key"]:
@@ -28,7 +30,7 @@ def verify_result(reader: Snapshot, payload: dict) -> None:
     web = Path(__file__).resolve().parents[6] / "frontend"
     try:
         proc = subprocess.run(
-            [node(), "scripts/verify-db2-result.mjs"],
+            [node(), "scripts/verify-db2-result.mjs", "--receipt"],
             cwd=web,
             env=local_env(),
             input=json.dumps(
@@ -47,5 +49,16 @@ def verify_result(reader: Snapshot, payload: dict) -> None:
             "invalid_result_snapshot",
             "The saved result does not match the answers and active profiles.",
         )
-    if proc.returncode or proc.stdout.strip() != b"match":
+    if proc.returncode:
         raise ProfTestResultStoreUnavailable
+    try:
+        receipt = json.loads(proc.stdout)
+        if receipt["version"] != inputs["questionnaire"]["version"]:
+            raise ProfTestResultStoreUnavailable
+        computed = datetime.fromisoformat(receipt["computed"])
+        formed = datetime.fromisoformat(receipt["formed"])
+        if computed.tzinfo != UTC or formed.tzinfo != UTC or formed < computed:
+            raise ProfTestResultStoreUnavailable
+        return ReplayReceipt(receipt["version"], computed, formed)
+    except (TypeError, KeyError, ValueError):
+        raise ProfTestResultStoreUnavailable from None

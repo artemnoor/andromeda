@@ -53,6 +53,10 @@ import { PreferencesView } from "./preferences-view";
 import { ResultSharePanel, type ResultShareStatus } from "./result-share-panel";
 import { SavedResultView } from "./saved-result-view";
 import {
+  ACTIVITY_TITLE, ALL_LABEL, AVOID_EMPHASIS, AVOID_PREFIX, COMPARE_TITLE,
+  INTEREST_TITLE, SKIP_LABEL, UNKNOWN_LABEL,
+} from "./questionnaire";
+import {
   ResultShareError,
   buildResultSnapshot,
   canCreateResultLink,
@@ -177,6 +181,8 @@ export function ProfTestPage() {
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [loadState, setLoadState] = useState<LoadState>({ status: "loading", progress: INITIAL_PROGRESS });
   const [flow, setFlow] = useState(initialFlow);
+  // Memory only. Restored answers cannot establish an original start or version.
+  const attempt = useRef<{ startedAt?: string } | null>(null);
   const [applicantScores, setApplicantScores] = useState(readApplicantScores);
   const [feedback, setFeedback] = useState("");
   const [comparisonFeedback, setComparisonFeedback] = useState("");
@@ -294,6 +300,7 @@ export function ProfTestPage() {
             setSharedNotice(restored ? `${message} Ваши сохранённые ответы восстановлены.` : message);
           }
         }
+        attempt.current = restored ? null : {};
         setFlow(restored ?? initialFlow());
         setDraftRestored(Boolean(restored));
         setLoadState({ status: "ready", data });
@@ -417,7 +424,7 @@ export function ProfTestPage() {
     const isCurrent = () => pendingShare.current?.token === token && pendingShare.current.snapshot === snapshot;
     setShareState({ status: "saving" });
     try {
-      await saveProfTestResult(token, snapshot);
+      await saveProfTestResult(token, snapshot, attempt.current?.startedAt);
       if (!isCurrent()) return;
       setShareState({ status: "ready", link: resultLink(token, window.location.origin) });
       trackEvent("prof_test_result_saved");
@@ -483,6 +490,7 @@ export function ProfTestPage() {
   }
 
   function toggleInterest(code: string) {
+    if (db2 && attempt.current) attempt.current.startedAt ??= new Date().toISOString();
     if (code === UNKNOWN_INTEREST) {
       updateAnswers((answers) => ({
         ...answers,
@@ -610,6 +618,7 @@ export function ProfTestPage() {
   }
 
   function restartTest() {
+    attempt.current = {};
     setBackwards(true);
     trackEvent("prof_test_restarted");
     profTestLog.info("flow.restart", { phase: flow.phase });
@@ -777,10 +786,10 @@ export function ProfTestPage() {
               <section key={flow.phase === "compare" ? `compare:${flow.answers.comparisons.length}` : flow.phase} data-back={backwards} className={styles.question} ref={questionRef} tabIndex={-1} aria-labelledby="prof-question-title">
                 {flow.phase === "interests" ? (
                   <>
-                    <QuestionHeading title="Что тебе интересно изучать?" description="Выбери до пяти тем. Достаточно интереса — разбираться в них уже сейчас необязательно." />
+                    <QuestionHeading title={INTEREST_TITLE} description="Выбери до пяти тем. Достаточно интереса — разбираться в них уже сейчас необязательно." />
                     <p className="ux-count" role="status" key={flow.answers.interests.length}>Выбрано {flow.answers.interests.filter(code=>code!==UNKNOWN_INTEREST).length} из {MAX_INTERESTS}</p>
                     <button className={styles.unsureChoice} type="button" aria-pressed={flow.answers.interests.includes(UNKNOWN_INTEREST)} onClick={() => toggleInterest(UNKNOWN_INTEREST)}>
-                      <span className={styles.unsureCopy}><strong>Пока трудно выбрать</strong><span>Помогут следующие вопросы</span></span>
+                      <span className={styles.unsureCopy}><strong>{UNKNOWN_LABEL}</strong><span>Помогут следующие вопросы</span></span>
                       <span className={styles.unsureState} aria-hidden="true">{flow.answers.interests.includes(UNKNOWN_INTEREST) ? "Выбрано ✓" : "Выбрать"}</span>
                     </button>
                     <div className={`${styles.choiceGrid} ${styles.categoryChoiceGrid}`}>
@@ -799,7 +808,7 @@ export function ProfTestPage() {
 
                 {flow.phase === "activity" ? (
                   <>
-                    <QuestionHeading title="Какой формат учебной работы тебе ближе?" description="Представь обычный учебный день. Что тебе приятнее делать? Выбери один вариант или пропусти, если всё зависит от предмета." />
+                    <QuestionHeading title={ACTIVITY_TITLE} description="Представь обычный учебный день. Что тебе приятнее делать? Выбери один вариант или пропусти, если всё зависит от предмета." />
                     <div className={styles.choiceGrid}>
                       {ACTIVITY_OPTIONS.map((option) => (
                         <button
@@ -821,7 +830,7 @@ export function ProfTestPage() {
                         onClick={() => updateAnswers((answers) => ({ ...answers, activity: NO_ACTIVITY }))}
                       >
                         <span className={styles.choiceKicker}>ЛЮБОЙ ФОРМАТ</span>
-                        <strong>Не уверен — пропустить</strong>
+                        <strong>{SKIP_LABEL}</strong>
                         <span>Тогда учтём только интересы.</span>
                       </button>
                     </div>
@@ -831,7 +840,7 @@ export function ProfTestPage() {
 
                 {flow.phase === "avoid" ? (
                   <>
-                    <QuestionHeading title={<>Какие области хотелось бы изучать <strong className={styles.emphasis}>меньше</strong>?</>} description="Необязательный вопрос. Выбери до трёх тем или просто продолжи. Мы учтём пожелание, но не исключим программы целиком." />
+                    <QuestionHeading title={<>{AVOID_PREFIX}<strong className={styles.emphasis}>{AVOID_EMPHASIS}</strong>?</>} description="Необязательный вопрос. Выбери до трёх тем или просто продолжи. Мы учтём пожелание, но не исключим программы целиком." />
                     <div className={`${styles.choiceGrid} ${styles.categoryChoiceGrid}`}>
                       {data.categories.map((category) => (
                         <CategoryChoice
@@ -849,7 +858,7 @@ export function ProfTestPage() {
                         onClick={() => toggleAvoid(NO_AVOID)}
                       >
                         <span className={styles.choiceKicker}>МОЖНО ПРОПУСТИТЬ</span>
-                        <strong>Готов попробовать всё</strong>
+                        <strong>{ALL_LABEL}</strong>
                         <span>Нет тем, которых хочется избегать.</span>
                       </button>
                     </div>
@@ -863,7 +872,7 @@ export function ProfTestPage() {
                   <>
                     {flow.currentPair ? (
                       <>
-                        <QuestionHeading title="Что из двух хочется изучать чаще?" description="Представь, что выбираешь занятие на свободный день. Что тебя больше увлечёт? Если разницы нет или не нравятся обе темы, выбери «Одинаково»." />
+                        <QuestionHeading title={COMPARE_TITLE} description="Представь, что выбираешь занятие на свободный день. Что тебя больше увлечёт? Если разницы нет или не нравятся обе темы, выбери «Одинаково»." />
                         <div className={styles.pairQuestion}>
                           <PairSide category={categoryByCode.get(flow.currentPair.left)} label="A" />
                           <span className={styles.pairVs}>ИЛИ</span>
