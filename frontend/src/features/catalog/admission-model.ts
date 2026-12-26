@@ -1,7 +1,9 @@
 import type { ApiSchemas } from "@/shared/api/client";
 import type { CatalogProgram } from "./model";
 import { safeExternalUrl } from "./model";
-import { requirementMatchesProgramScope } from "./admission-requirement-scope";
+import { minimumLabel, requirementApplicantCategory, requirementIdentity, scopedRequirements } from "./admission-requirement-scope";
+import { admissionCampaign } from "./admission-campaign";
+import { db2 } from "@/shared/api/mode";
 
 type CampaignDto = ApiSchemas["AdmissionCampaignRecord"];
 type OfferingDto = ApiSchemas["AdmissionOfferingRecord"];
@@ -356,6 +358,10 @@ function requirementExpression(
 ): string {
   if (node.kind === "leaf") {
     const name = subjectLabel(node.subject_name || node.subject_code || "Предмет не указан");
+    if (db2) {
+      const minimum = minimumLabel(node.minimum_score);
+      return minimum === null ? name + " · минимум не указан" : name + " от " + minimum;
+    }
     const score = toNumber(node.minimum_score);
     return score === null ? name : `${name} от ${numberText(score)}`;
   }
@@ -382,16 +388,6 @@ function requirementCategory(node: RequirementNode): string {
     return "Тип условия не указан";
   }
   return node.operator === "AND" ? "Все условия" : node.operator === "OR" ? "Альтернативные условия" : "Выбор по условию";
-}
-
-function requirementApplicantCategory(value: string | null | undefined): string | null {
-  const text = value?.trim().replace(/\s+/gu, " ");
-  if (!text) return null;
-  // Legacy extraction captured the PDF page/table context here, including
-  // unrelated directions. It is provenance, not an applicant category.
-  if (/\d{2}\.\d{2}\.\d{2}/u.test(text)
-    || /приложение\s*\d|минимально\s*необходимые\s*баллы|код\s*нп/iu.test(text)) return null;
-  return text;
 }
 
 function statisticDepartmentMatch(statistic: StatisticDto, departmentCode: string | null): boolean {
@@ -550,9 +546,7 @@ function campaignStatisticMatchesProgram(statistic: StatisticDto, program: Catal
 }
 
 export function buildAdmissionSummary(program: CatalogProgram, data: ProgramAdmissionData): AdmissionSummary {
-  const campaign = data.campaigns
-    .filter((item) => item.campaign_kind === "admission")
-    .sort((left, right) => right.year - left.year)[0];
+  const { campaign, issue } = admissionCampaign(data.campaigns);
   const year = campaign?.year ?? null;
   const campaignPools = data.pools.filter((pool) => !campaign || pool.campaign_key === campaign.external_key);
   const selectedPools = selectRelatedPools(program, campaignPools, data.offerings);
@@ -596,12 +590,13 @@ export function buildAdmissionSummary(program: CatalogProgram, data: ProgramAdmi
     sourceUrls: Set<string>;
     sourceRecordCount: number;
   }>();
-  for (const requirement of data.requirements.filter((item) => item.direction_key === program.direction_key
-    && requirementMatchesProgramScope(item, program))) {
+  const scoped = scopedRequirements(program, db2
+    ? data.requirements.filter(row => campaign && row.campaign_key === campaign.external_key) : data.requirements);
+  for (const requirement of scoped.requirements) {
     const applicantCategory = requirementApplicantCategory(requirement.applicant_category);
     const category = `${requirementCategory(requirement.root)}${applicantCategory ? ` · ${applicantCategory}` : ""}`;
     const text = requirementExpression(requirement.root);
-    const groupKey = `${category}\u0000${text}`;
+    const groupKey = db2 ? requirementIdentity(requirement) : `${category}\u0000${text}`;
     const group = requirementGroups.get(groupKey) ?? {
       category,
       text,
@@ -791,7 +786,7 @@ export function buildAdmissionSummary(program: CatalogProgram, data: ProgramAdmi
         sourceUrl: sourceUrl(statistic),
       })),
     requirements,
-    requirementsNote: requirements.length
+    requirementsNote: db2 && !requirements.length ? issue ?? scoped.issue : requirements.length
       ? `Требования опубликованы на уровне направления ${program.directionCode ?? "без указанного кода"}; источник не связывает их с конкретным профилем. Полностью совпадающие наборы объединены, различающиеся условия показаны отдельно.`
       : null,
     offers,

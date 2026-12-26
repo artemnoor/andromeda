@@ -33,7 +33,8 @@ const bundle = buildSync({
 const sources = Object.keys(bundle.metafile.inputs)
   .filter(path => path.startsWith("src/"))
   .concat(["scripts/verify-db2-result.mjs", "package-lock.json",
-    "src/features/prof-test/prof-test-page.tsx", "src/features/prof-test/session.ts"])
+    "src/features/prof-test/prof-test-page.tsx", "src/features/prof-test/session.ts",
+    "src/features/prof-test/use-profile-check.ts"])
   .sort();
 const identity = createHash("sha256");
 for (const name of sources) {

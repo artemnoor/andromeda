@@ -23,6 +23,12 @@ function open(filter: string) {
 }
 const params = () => new URLSearchParams(screen.getByTestId("query").textContent!);
 
+it("identifies the loaded release without assuming the campaign year", () => {
+  open("scope=bmstu");
+  expect(screen.queryByText(/2026 года/)).not.toBeInTheDocument();
+  expect(screen.getByTitle("fixture")).toHaveTextContent("fixture");
+});
+
 it("keeps the BMSTU catalog while editing a legacy code and undoing a reset", () => {
   open("code=01.03.02");
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "01.03.03" } });

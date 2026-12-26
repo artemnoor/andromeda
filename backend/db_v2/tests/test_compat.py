@@ -90,18 +90,25 @@ def test_compat_rejects_routing_overrides(variable, monkeypatch):
 @pytest.fixture
 def profile_db(db):
     """Synthetic registered projection. The full import is covered by the API suite."""
+    return seed_profiles(db)
+
+
+def seed_profiles(db):
     with db.admin() as conn:
         conn.execute(
             """INSERT INTO compat.publication
                    (release_key, source_bundle_sha256, mapper_version, projection_sha256, row_count)
-               VALUES ('release', %s, 'bmstu-2026-bundle-v5+db2-profile-1', %s, 2)""",
+               VALUES ('release', %s, 'bmstu-2026-bundle-v5+db2-profile-1', %s, 4)""",
             (SOURCE, "0" * 64),
         )
         conn.execute(
             """INSERT INTO compat.record VALUES
                ('release','profiles','current',
                '{"method":"title-rules-v1","schema_version":2,"program_count":1,
-                 "selected_plan_count":1,"profiles":[{"program_key":"program"}]}'),
+                 "selected_plan_count":1,"profiles":[{"program_key":"program","plan_key":"plan"}]}'),
+               ('release','programs','program','{"external_key":"program"}'),
+               ('release','plans','plan','{"external_key":"plan","program_key":"program",
+                 "status":"parsed","profile_link_status":"verified"}'),
                ('release','items','item','{"study_plan_key":"plan","external_key":"item"}')"""
         )
     return db

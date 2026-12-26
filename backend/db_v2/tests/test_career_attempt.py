@@ -211,3 +211,117 @@ def test_erasure_and_publication_withdrawal(profile_db):
         assert conn.execute("SELECT count(*) FROM compat.test_question").fetchone() == (
             4,
         )
+
+
+@pytest.mark.parametrize(
+    "defect",
+    ["ambiguous", "unverified", "other_program", "missing_program", "other_plan"],
+)
+def test_profile_rank_requires_exact_release_plan(profile_db, defect):
+    db = profile_db
+    with db.admin() as conn:
+        # Simulate an inconsistent materialization before an attempted save.
+        conn.execute("ALTER TABLE compat.record DISABLE TRIGGER immutable")
+        if defect == "ambiguous":
+            conn.execute("""INSERT INTO compat.record
+                SELECT release_key,kind,'other',body||'{"external_key":"other"}'::jsonb
+                FROM compat.record WHERE kind='plans'""")
+        elif defect == "missing_program":
+            conn.execute("DELETE FROM compat.record WHERE kind='programs'")
+        elif defect == "other_plan":
+            conn.execute("""UPDATE compat.record SET body=jsonb_set(body,
+                '{profiles,0,plan_key}','"other"') WHERE kind='profiles'""")
+        else:
+            field = "profile_link_status" if defect == "unverified" else "program_key"
+            conn.execute(
+                """UPDATE compat.record SET body=body||jsonb_build_object(%s::text,'other')
+                WHERE kind='plans'""",
+                (field,),
+            )
+        conn.execute("ALTER TABLE compat.record ENABLE TRIGGER immutable")
+    with pytest.raises(CompatibilityUnavailable):
+        ResultStore(db.role_dsns["reader"], verify=replay).save(**command())
+    assert counts(db) == (0, 0, 0)
+    with db.admin() as conn:
+        assert conn.execute("SELECT count(*) FROM compat.result_event").fetchone() == (
+            0,
+        )
+
+
+def test_profile_does_not_authorize_an_implementation(profile_db):
+    db = profile_db
+    ResultStore(db.role_dsns["reader"], verify=replay).save(**command())
+    with db.admin() as conn:
+        assert conn.execute(
+            """SELECT status,release_key,plan_key FROM compat.recommendation"""
+        ).fetchall() == [("preliminary", "release", "plan")]
+        for field, value, error in [
+            ("status", "active", psycopg.errors.CheckViolation),
+            ("release_key", "another", psycopg.errors.InvalidParameterValue),
+            ("plan_key", "another", psycopg.errors.InvalidParameterValue),
+        ]:
+            with pytest.raises(error), conn.transaction():
+                (result_id,) = conn.execute(
+                    "DELETE FROM compat.recommendation RETURNING result_id"
+                ).fetchone()
+                conn.execute(
+                    f"INSERT INTO compat.recommendation(result_id,rank,{field}) VALUES (%s,1,%s)",
+                    (result_id, value),
+                )
+        assert conn.execute(
+            "SELECT count(*) FROM compat.recommendation"
+        ).fetchone() == (1,)
+
+
+def test_legacy_0026_result_replayed_without_attribution_backfill(template_cluster):
+    from uuid import uuid4
+
+    from conftest import _make_test_database
+    from test_compat import seed_profiles
+    from test_remediation_migration_upgrade import _upgrade
+
+    cluster = template_cluster["cluster"]
+    name = "andromeda_db2_test_upgrade_" + uuid4().hex[:8]
+    cluster.bootstrap(name)
+    db = _make_test_database(template_cluster, name)
+    with db.admin() as conn:
+        assert conn.execute("SELECT current_database()").fetchone() == (name,)
+    _upgrade(db.migrator_dsn, name, "0026_compat")
+    seed_profiles(db)
+    dsn = db.role_dsns["reader"]
+    old = command("from 26")
+    store = ResultStore(dsn)
+    assert store.save(**old) == "created"
+    with snapshot(dsn) as reader:
+        assert reader.metadata["schema_revision"] == "0026_compat"
+    with db.admin() as conn:
+        original = conn.execute("SELECT * FROM compat.result").fetchone()
+        old_verifier = conn.execute(
+            "SELECT verifier_sha256 FROM compat.result_policy"
+        ).fetchone()[0]
+    _upgrade(db.migrator_dsn, name, "0027_review")
+    _upgrade(db.migrator_dsn, name, "0027_review")
+    with snapshot(dsn) as reader:
+        assert reader.metadata["schema_revision"] == "0027_review"
+        inputs = reader.replay_inputs()
+    with db.admin() as conn:
+        assert conn.execute("SELECT * FROM compat.result").fetchone() == original
+        assert (
+            conn.execute("SELECT verifier_sha256 FROM compat.result_policy").fetchone()[
+                0
+            ]
+            == old_verifier
+        )
+        assert (
+            conn.execute(
+                "SELECT verifier_sha256 FROM compat.career_version"
+            ).fetchone()[0]
+            == inputs["verifier"]
+        )
+        assert old_verifier != inputs["verifier"]
+    current = ResultStore(dsn, verify=replay)
+    assert current.resolve(token_sha256=old["token_sha256"]) == old["payload"]
+    assert current.save(**old, require_replay=True) == "existing"
+    assert counts(db) == (0, 0, 0)
+    assert current.save(**command("from 27"), require_replay=True) == "created"
+    assert counts(db) == (1, 1, 1)

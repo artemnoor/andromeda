@@ -337,7 +337,7 @@ function apiBase(): string {
   return ((import.meta.env.VITE_API_BASE_URL as string | undefined) ?? "").replace(/\/$/, "");
 }
 
-async function postJson(path: string, body: unknown, startedAt?: string): Promise<{ status: number; value: unknown }> {
+async function postJson(path: string, body: unknown, startedAt?: string, signal?: AbortSignal): Promise<{ status: number; value: unknown }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15_000);
   let response: Response;
@@ -356,7 +356,7 @@ async function postJson(path: string, body: unknown, startedAt?: string): Promis
       cache: "no-store",
       credentials: "omit",
       referrerPolicy: "no-referrer",
-      signal: controller.signal,
+      signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
     });
   } catch (error) {
     if (controller.signal.aborted) throw new ResultShareError("request_timeout", "The result request timed out.");
@@ -391,9 +391,9 @@ export async function saveProfTestResult(token: string, snapshot: ResultSnapshot
   return status;
 }
 
-export async function resolveProfTestResult(token: string): Promise<ResultSnapshot> {
+export async function resolveProfTestResult(token: string, signal?: AbortSignal): Promise<ResultSnapshot> {
   if (!RESULT_TOKEN_PATTERN.test(token)) throw new ResultShareError("invalid_token", "The result token is invalid.");
-  const { value } = await postJson("/api/v1/prof-test/results/resolve", { token });
+  const { value } = await postJson("/api/v1/prof-test/results/resolve", { token }, undefined, signal);
   const snapshot = value && typeof value === "object" ? (value as { snapshot?: unknown }).snapshot : null;
   if (!isResultSnapshot(snapshot)) {
     throw new ResultShareError("contract_error", "The saved result has an invalid shape.");

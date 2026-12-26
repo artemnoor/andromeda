@@ -9,6 +9,7 @@ CREATE TABLE compat.career_version (
     version_label text PRIMARY KEY CHECK (gov._review_text(version_label)),
     test_key text NOT NULL REFERENCES compat.career_test(test_key),
     policy_version text NOT NULL UNIQUE REFERENCES compat.result_policy(policy_version),
+    verifier_sha256 text NOT NULL CHECK (verifier_sha256 ~ '^[0-9a-f]{64}$'),
     algorithm_key text NOT NULL CHECK (gov._review_text(algorithm_key)),
     algorithm_description text NOT NULL CHECK (gov._review_text(algorithm_description)),
     status text NOT NULL CHECK (status IN ('active','archived'))
@@ -37,7 +38,9 @@ CREATE TABLE compat.test_option (
 INSERT INTO compat.career_test VALUES
     ('discover','Проф-тест','Подбор программ по интересам и предпочтениям в учебной работе');
 INSERT INTO compat.career_version VALUES
-    ('discover-1','discover','lab-opt-in-v1','rankPrograms',
+    ('discover-1','discover','lab-opt-in-v1',
+    '74295a970003cfc477c8f524e0ce367b8b90f2fab0fc5ed4e4f43d63edd03401',
+    'rankPrograms',
     'Сопоставление интересов, форм занятий и нежелательных тем с учебными планами','active');
 INSERT INTO compat.test_question VALUES
     ('discover-1','interests',1,'Что тебе интересно изучать?','multi_choice',true),
@@ -80,8 +83,52 @@ CREATE TABLE compat.test_result (
 CREATE TABLE compat.recommendation (
     result_id uuid NOT NULL REFERENCES compat.test_result(result_id),
     rank integer NOT NULL CHECK (rank BETWEEN 1 AND 5),
-    PRIMARY KEY (result_id,rank)
+    -- A valid, unexpired link can point at a preliminary program match.
+    -- No reviewed mapping to a particular implementation exists in this
+    -- bundle. Do not infer one from a campaign, department or similar name.
+    status text NOT NULL DEFAULT 'preliminary' CHECK (status='preliminary'),
+    release_key text NOT NULL,
+    plan_kind text NOT NULL DEFAULT 'plans' CHECK (plan_kind='plans'),
+    plan_key text NOT NULL,
+    PRIMARY KEY (result_id,rank),
+    UNIQUE (result_id,plan_key),
+    FOREIGN KEY (release_key,plan_kind,plan_key)
+        REFERENCES compat.record(release_key,kind,external_key)
 );
+
+CREATE FUNCTION compat._pin_recommendation() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE
+    k text; program text; plan text; cnt integer; unique_plan text;
+BEGIN
+    SELECT r.release_key,r.payload->'recommendations'->(NEW.rank-1)->>'programKey'
+        INTO k,program FROM compat.result r
+        WHERE r.result_id=NEW.result_id AND r.status='active';
+    PERFORM cur.check(k IS NOT NULL AND gov._review_text(program) AND
+        (NEW.release_key IS NULL OR NEW.release_key=k) AND EXISTS (
+            SELECT FROM compat.record c WHERE c.release_key=k AND c.kind='programs'
+                AND c.external_key=program AND c.body->>'external_key'=program
+        ),'invalid recommendation program');
+    SELECT count(*),min(f.item->>'plan_key') INTO cnt,plan
+        FROM compat.record c
+        CROSS JOIN LATERAL jsonb_array_elements(c.body->'profiles') AS f(item)
+        WHERE c.release_key=k AND c.kind='profiles' AND c.external_key='current'
+            AND f.item->>'program_key'=program;
+    PERFORM cur.check(cnt=1 AND gov._review_text(plan)
+        AND (NEW.plan_key IS NULL OR NEW.plan_key=plan),'invalid recommendation profile');
+    SELECT count(*),min(c.external_key) INTO cnt,unique_plan
+        FROM compat.record c
+        WHERE c.release_key=k AND c.kind='plans' AND c.body->>'program_key'=program
+            AND c.body->>'status'='parsed' AND c.body->>'profile_link_status'='verified'
+            AND c.body->>'external_key'=c.external_key;
+    PERFORM cur.check(cnt=1 AND plan=unique_plan,'ambiguous or missing recommendation plan');
+    NEW.release_key:=k;
+    NEW.plan_key:=plan;
+    RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION compat._pin_recommendation FROM PUBLIC;
+CREATE TRIGGER pin_recommendation BEFORE INSERT ON compat.recommendation
+    FOR EACH ROW EXECUTE FUNCTION compat._pin_recommendation();
 
 DO $$
 DECLARE t text;
@@ -94,6 +141,43 @@ BEGIN
             FOR EACH ROW EXECUTE FUNCTION prv.immutable_row()',
             CASE WHEN t IN ('test_attempt','test_result','recommendation') THEN '' ELSE 'OR DELETE' END,t);
     END LOOP;
+END $$;
+
+-- 0026 retains the verifying artifact used by that intermediate release.
+-- The scoring algorithm and wire snapshot did not change. At 0027 use the
+-- immutable verifier bound to this questionnaire. Replay any surviving
+-- legacy snapshot, without backfilling an attempt or browser timestamps.
+CREATE OR REPLACE FUNCTION compat.current_release() RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE result jsonb;
+BEGIN
+    PERFORM cur.check(current_setting('transaction_isolation')='read committed','requires read committed');
+    PERFORM pg_advisory_xact_lock_shared(260026,1);
+    SELECT to_jsonb(p)-'projection_sha256'-'row_count' INTO result
+        FROM compat.publication p WHERE NOT EXISTS (SELECT FROM compat.withdrawal);
+    IF result IS NULL THEN
+        RAISE EXCEPTION 'BMSTU release unavailable' USING ERRCODE='55000';
+    END IF;
+    RETURN result||jsonb_build_object('schema_revision',
+        (SELECT version_num FROM db2_meta.alembic_version_db2),
+        'reconciliation_status','passed_with_gaps');
+END $$;
+
+CREATE OR REPLACE FUNCTION compat.replay_inputs() RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE k text := compat.current_release()->>'release_key';
+BEGIN
+    RETURN (
+        SELECT jsonb_build_object('release', k, 'verifier', v.verifier_sha256, 'records',
+            (SELECT jsonb_object_agg(kind,bodies) FROM (
+                SELECT kind,jsonb_agg(body ORDER BY external_key) bodies
+                FROM compat.record WHERE release_key=k AND kind IN
+                    ('profiles','taxonomy','plans','departments','programs','directions')
+                GROUP BY kind
+            ) r))
+        FROM compat.active_result_policy(k) p JOIN compat.career_version v USING(policy_version)
+        WHERE v.status='active'
+    );
 END $$;
 
 CREATE FUNCTION compat.questionnaire() RETURNS jsonb
@@ -158,7 +242,7 @@ BEGIN
         SELECT FROM jsonb_array_elements(r.payload->'recommendations') WITH ORDINALITY AS item(body,n)
         WHERE body->'rank' IS DISTINCT FROM to_jsonb(n)
     ),'invalid recommendation rank');
-    INSERT INTO compat.recommendation
+    INSERT INTO compat.recommendation(result_id,rank)
         SELECT r.result_id,n FROM generate_series(1,jsonb_array_length(r.payload->'recommendations')) n;
     RETURN outcome;
 END $$;

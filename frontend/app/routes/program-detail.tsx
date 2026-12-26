@@ -119,6 +119,7 @@ export default function ProgramDetail({ loaderData }: { loaderData: Awaited<Retu
   }))];
   const offeringDurations = [...new Set(offers.filter((offer) => offer.startsWith("Срок обучения: ")).map((offer) => offer.slice("Срок обучения: ".length)))];
   const studyDuration = resolveStudyDuration(offeringDurations, verifiedPlan?.duration_label, duration);
+  const scoreYear = summary?.year ?? (import.meta.env.VITE_ANDROMEDA_DB2 === "1" ? null : 2026);
   const seats = summary?.seats ?? [];
   const seatMax = Math.max(1, ...seats.map((fact) => fact.numericValue ?? 0));
   const semesterMax = Math.max(1, ...(curriculum?.semesters ?? []).map((entry) => entry.hours.value));
@@ -189,8 +190,8 @@ export default function ProgramDetail({ loaderData }: { loaderData: Awaited<Retu
         <div className={styles.admissionGrid}>
           <div className={styles.panel}><h3 className={styles.panelTitle}>Вступительные испытания</h3><AdmissionExams summary={summary} /></div>
           <div className={styles.panel}><h3 className={styles.panelTitle}>Проходные баллы{summary?.year ? ` · ${summary.year}` : ""}</h3>
-            {SCORE_ROWS.map((row) => {
-              const cell = scoreCell(summary, summary?.year ?? 2026, row);
+            {scoreYear === null ? <p>Год приёмной кампании не установлен.</p> : SCORE_ROWS.map((row) => {
+              const cell = scoreCell(summary, scoreYear, row);
               return <div className={styles.score} key={row.key}><span>{row.label}</span><strong>{cell.value}</strong>{cell.note ? <p>{cell.note}</p> : null}<Source href={cell.sourceUrl} /><Source href={cell.bviSourceUrl} /></div>;
             })}
             <p className={styles.note}>Минимум по отдельному экзамену — условие допуска к конкурсу. Проходной балл — результат зачисления.</p>

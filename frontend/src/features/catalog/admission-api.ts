@@ -21,6 +21,7 @@ import {
 } from "@/shared/api/client";
 import type { CatalogProgram } from "./model";
 import type { ProgramAdmissionData } from "./admission-model";
+import { admissionCampaign } from "./admission-campaign";
 
 interface CampaignData {
   readonly offerings: AcademicCollection<AdmissionOfferingDto>;
@@ -217,9 +218,7 @@ export async function getProgramAdmission(
   const key = releaseCacheKey(expectedReleaseKey, program.external_key);
   const result = await cached(programCache, key, signal, async (requestSignal) => {
     const campaigns = await campaignsFor(expectedReleaseKey, requestSignal);
-    const campaign = campaigns.items
-      .filter((item) => item.campaign_kind === "admission")
-      .sort((left, right) => right.year - left.year)[0];
+    const { campaign } = admissionCampaign(campaigns.items);
     if (!campaign) {
       const noCampaignData = {
         releaseKey: campaigns.releaseKey,

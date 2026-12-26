@@ -5,6 +5,8 @@ import type { CatalogProgram } from "./model";
 import { ProgramIdentity, programIdentityText } from "./program-identity";
 import { DepartmentCode } from "@/shared/ui/department-badge";
 import { subjectLabel, type AdmissionSummary } from "./admission-model";
+import { db2 } from "@/shared/api/mode";
+import { directionScopeNote, minimumLabel, multipleConditions } from "./admission-requirement-scope";
 import { ENROLLMENT_ROWS, SCORE_ROWS, enrollmentCell, scoreCell } from "./admission-table-model";
 import styles from "./admission-facts.module.css";
 
@@ -182,10 +184,11 @@ type RequirementNode = ApiSchemas["RequirementTreeRecord"]["root"];
 
 function ExamCondition({ node }: { node: RequirementNode }) {
   if (node.kind === "leaf") {
-    const minimum = node.minimum_score == null ? null : Number(node.minimum_score);
+    const minimum = db2 ? minimumLabel(node.minimum_score) :
+      node.minimum_score == null || !Number.isFinite(Number(node.minimum_score)) ? null : String(Number(node.minimum_score));
     return <div className={styles.exam}>
       <span>{subjectLabel(node.subject_name || node.subject_code || "Предмет не указан")}</span>
-      <strong>{minimum !== null && Number.isFinite(minimum) ? `от ${minimum}` : "Минимум не указан"}</strong>
+      <strong>{minimum !== null ? `от ${minimum}` : "Минимум не указан"}</strong>
     </div>;
   }
   const label = node.operator === "AND" ? "Все условия обязательны"
@@ -199,13 +202,14 @@ function ExamCondition({ node }: { node: RequirementNode }) {
 
 export function AdmissionExams({ summary }: { summary: AdmissionSummary | undefined }) {
   if (!summary) return <p className={styles.note}>Не удалось загрузить экзамены. Повторите загрузку.</p>;
-  if (!summary.requirements.length) return <p className={styles.note}>Экзамены не опубликованы в доступных данных.</p>;
+  if (!summary.requirements.length) return <p className={styles.note}>{(db2 && summary.requirementsNote) || "Экзамены не опубликованы в доступных данных."}</p>;
   if (summary.requirements.length > 1) return <div className={styles.exams}>
-    <p className={styles.note}>Минимальные баллы для выбранной программы требуют уточнения по правилам приёма.</p>
+    <p className={styles.note}>{db2 && summary.year && `${summary.year} · `}{multipleConditions}</p>
     <div className={styles.sources}>{[...new Set(summary.requirements.flatMap((item) => item.sourceUrls))].map((href) => <Source key={href} href={href} />)}</div>
   </div>;
   return <div className={styles.exams}>
     <p className={styles.note}>Минимальные баллы для допуска к конкурсу · {summary.year ?? "год не указан"}</p>
+    {db2 && <p className={styles.note}>{directionScopeNote}</p>}
     <div className={styles.variants}>
       {summary.requirements.map((requirement) => <section className={styles.variant} key={`${requirement.category}:${requirement.text}`}>
         {requirement.applicantCategory ? <h4>{requirement.applicantCategory}</h4> : null}

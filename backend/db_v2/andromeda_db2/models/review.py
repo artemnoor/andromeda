@@ -265,6 +265,7 @@ compat_career_version = Table(
     Column("version_label", Text, nullable=False),
     Column("test_key", Text, nullable=False),
     Column("policy_version", Text, nullable=False),
+    Column("verifier_sha256", Text, nullable=False),
     Column("algorithm_key", Text, nullable=False),
     Column("algorithm_description", Text, nullable=False),
     Column("status", Text, nullable=False),
@@ -287,12 +288,28 @@ compat_recommendation = Table(
     Base.metadata,
     Column("result_id", UUID, nullable=False),
     Column("rank", Integer, nullable=False),
+    Column("status", Text, nullable=False),
+    Column("release_key", Text, nullable=False),
+    Column("plan_kind", Text, nullable=False),
+    Column("plan_key", Text, nullable=False),
+    ForeignKeyConstraint(
+        ["release_key", "plan_kind", "plan_key"],
+        [
+            "compat.record.release_key",
+            "compat.record.kind",
+            "compat.record.external_key",
+        ],
+        name="recommendation_release_key_plan_kind_plan_key_fkey",
+    ),
     ForeignKeyConstraint(
         ["result_id"],
         ["compat.test_result.result_id"],
         name="recommendation_result_id_fkey",
     ),
     PrimaryKeyConstraint(*["result_id", "rank"], name="recommendation_pkey"),
+    UniqueConstraint(
+        *["result_id", "plan_key"], name="recommendation_result_id_plan_key_key"
+    ),
     schema="compat",
 )
 compat_test_attempt = Table(

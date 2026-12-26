@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Activity, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { trackEvent } from "@/shared/analytics/analytics";
 import { percentage } from "@/features/comparison/presentation";
 import { db2 } from "@/shared/api/mode";
@@ -23,6 +23,7 @@ import {
   readApplicantScores,
 } from "@/shared/browser-state/storage";
 import { formatCount, russianPlural, safeExternalUrl } from "@/features/catalog/model";
+import { directionScopeNote, profileRequirements } from "@/features/catalog/admission-requirement-scope";
 import { AndromedaHeader } from "@/widgets/andromeda-navigation/andromeda-header";
 import { loadProfTestAdmissionStatus, loadProfTestData, type ProfTestAdmissionStatus } from "./api";
 import { profTestLog } from "./logger";
@@ -51,6 +52,7 @@ import styles from "./prof-test.module.css";
 import { activityBasis, categoryPresentation, profileMethod } from "./presentation";
 import { PreferencesView } from "./preferences-view";
 import { ResultSharePanel, type ResultShareStatus } from "./result-share-panel";
+import { useProfileCheck } from "./use-profile-check";
 import { SavedResultView } from "./saved-result-view";
 import {
   ACTIVITY_TITLE, ALL_LABEL, AVOID_EMPHASIS, AVOID_PREFIX, COMPARE_TITLE,
@@ -64,7 +66,6 @@ import {
   getOrCreateResultToken,
   readResultFragment,
   resetResultToken,
-  resolveProfTestResult,
   resultLink,
   saveProfTestResult,
   type ResultFragment,
@@ -179,7 +180,7 @@ export function ProfTestPage() {
   const sharedResult = searchParams.get("result");
   const [sharedNotice, setSharedNotice] = useState("");
   const [loadAttempt, setLoadAttempt] = useState(0);
-  const [loadState, setLoadState] = useState<LoadState>({ status: "loading", progress: INITIAL_PROGRESS });
+  const [catalog, setCatalog] = useState<LoadState>({ status: "loading", progress: INITIAL_PROGRESS });
   const [flow, setFlow] = useState(initialFlow);
   // Memory only. Restored answers cannot establish an original start or version.
   const attempt = useRef<{ startedAt?: string } | null>(null);
@@ -196,75 +197,52 @@ export function ProfTestPage() {
   const previousQuestion = useRef<string | null>(null);
   const comparisonKeys = useComparisonSelection();
   const viewMode = searchParams.get("view") === "preferences";
-  const savedMode = useRef<ResultFragment>({ kind: "none" });
-  const [saved, setSaved] = useState<SavedState>({ status: "none" });
-  const [savedAttempt, setSavedAttempt] = useState(0);
-  const [hashAttempt, setHashAttempt] = useState(0);
+  const [fragment, setFragment] = useState<ResultFragment | null>(null);
+  const [checkAttempt, setCheckAttempt] = useState(0);
+  const check = useProfileCheck(fragment, catalog.status === "ready" ? catalog.data : null,
+    flow.phase === "results", checkAttempt);
+  const loadState: LoadState = fragment?.kind !== "none" || check.status === "loading"
+    ? { status: "loading", progress: INITIAL_PROGRESS }
+    : check.status === "error" ? { status: "error", message: errorMessage(check.error) } : catalog;
+  function savedState(): SavedState {
+    if (!fragment || fragment.kind === "none") return { status: "none" };
+    if (fragment.kind === "invalid") return { status: "invalid", message: "Ссылка на результат повреждена." };
+    if (check.status === "error") {
+      const mapped = savedErrorMessage(check.error);
+      return mapped.notFound
+        ? { status: "invalid", message: mapped.message }
+        : { status: "error", message: mapped.message, retryable: mapped.retryable };
+    }
+    return check.status === "ready" && check.snapshot
+      ? { status: "ready", snapshot: check.snapshot }
+      : { status: "loading" };
+  }
+  const saved = savedState();
   const [shareState, setShareState] = useState<ResultShareStatus | { readonly status: "idle" }>({ status: "idle" });
   const pendingShare = useRef<{ readonly token: string; readonly snapshot: ResultSnapshot } | null>(null);
   const attemptedShare = useRef<string | null>(null);
   const [sharedInput, setSharedInput] = useState("");
 
   useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      const fragment = readResultFragment(window.location.hash);
-      savedMode.current = fragment;
-      if (fragment.kind === "none") {
-        if (!cancelled) setSaved({ status: "none" });
-        return;
-      }
-      if (fragment.kind === "invalid") {
-        if (!cancelled) setSaved({ status: "invalid", message: "Ссылка на результат повреждена." });
-        return;
-      }
-      if (fragment.kind !== "token") return;
-      setSaved({ status: "loading" });
-      try {
-        const snapshot = await resolveProfTestResult(fragment.token);
-        if (db2 && document.visibilityState === "hidden") return;
-        if (!cancelled) setSaved({ status: "ready", snapshot });
-      } catch (error) {
-        if (cancelled) return;
-        const mapped = savedErrorMessage(error);
-        setSaved(mapped.notFound
-          ? { status: "invalid", message: mapped.message }
-          : { status: "error", message: mapped.message, retryable: mapped.retryable });
-      }
-    })();
-    return () => {
-      cancelled = true;
+    const refreshFromLocation = () => {
+      const next = readResultFragment(window.location.hash);
+      setFragment(previous => {
+        if (db2 && previous?.kind === next.kind &&
+          (next.kind !== "token" || (previous.kind === "token" && previous.token === next.token))) return previous;
+        return next;
+      });
     };
-  }, [savedAttempt, hashAttempt]);
-
-  useEffect(() => {
-    const refreshFromLocation = () => setHashAttempt((value) => value + 1);
-    const holdSaved = () => {
-      if (db2 && savedMode.current.kind === "token") setSaved({ status: "loading" });
-    };
-    const recheckSaved = () => {
-      if (!db2 || savedMode.current.kind !== "token") return;
-      holdSaved();
-      if (document.visibilityState === "visible") refreshFromLocation();
-    };
-    const show = (event: PageTransitionEvent) => { if (event.persisted) recheckSaved(); };
-    window.addEventListener("pagehide", holdSaved);
-    window.addEventListener("pageshow", show);
-    document.addEventListener("visibilitychange", recheckSaved);
+    refreshFromLocation();
     window.addEventListener("hashchange", refreshFromLocation);
     window.addEventListener("popstate", refreshFromLocation);
     return () => {
-      window.removeEventListener("pagehide", holdSaved);
-      window.removeEventListener("pageshow", show);
-      document.removeEventListener("visibilitychange", recheckSaved);
       window.removeEventListener("hashchange", refreshFromLocation);
       window.removeEventListener("popstate", refreshFromLocation);
     };
   }, []);
 
-  function retrySavedResult() {
-    setSaved({ status: "loading" });
-    setSavedAttempt((attempt) => attempt + 1);
+  function retryCheck() {
+    setCheckAttempt((attempt) => attempt + 1);
   }
 
   function leaveSavedResult() {
@@ -273,12 +251,13 @@ export function ProfTestPage() {
   }
 
   useEffect(() => {
-    if (savedMode.current.kind !== "none") return;
+    if (fragment?.kind !== "none") return;
+    let loaded = false;
     const controller = new AbortController();
     const abort = () => controller.abort();
     const resume = (event: PageTransitionEvent) => {
-      if (event.persisted) {
-        setLoadState({ status: "loading", progress: INITIAL_PROGRESS });
+      if (event.persisted && (!db2 || !loaded)) {
+        setCatalog({ status: "loading", progress: INITIAL_PROGRESS });
         setLoadAttempt((attempt) => attempt + 1);
       }
     };
@@ -286,9 +265,10 @@ export function ProfTestPage() {
     window.addEventListener("pagehide", abort);
     window.addEventListener("pageshow", resume);
     void loadProfTestData(controller.signal, (progress) => {
-      if (!controller.signal.aborted) setLoadState({ status: "loading", progress });
+      if (!controller.signal.aborted) setCatalog({ status: "loading", progress });
     }).then((data) => {
       if (!controller.signal.aborted) {
+        loaded = true;
         let restored = readProfTestSession(data.releaseKey, data.categories) ?? savedDraft(data.releaseKey, data.categories);
         setSharedNotice("");
         if (sharedResult !== null) {
@@ -303,10 +283,10 @@ export function ProfTestPage() {
         attempt.current = restored ? null : {};
         setFlow(restored ?? initialFlow());
         setDraftRestored(Boolean(restored));
-        setLoadState({ status: "ready", data });
+        setCatalog({ status: "ready", data });
       }
     }).catch((error: unknown) => {
-      if (!controller.signal.aborted) setLoadState({ status: "error", message: errorMessage(error) });
+      if (!controller.signal.aborted) setCatalog({ status: "error", message: errorMessage(error) });
     }).finally(() => window.removeEventListener("beforeunload", abort));
     return () => {
       window.removeEventListener("beforeunload", abort);
@@ -314,9 +294,14 @@ export function ProfTestPage() {
       window.removeEventListener("pageshow", resume);
       controller.abort();
     };
-  }, [loadAttempt, sharedResult, hashAttempt]);
+  }, [loadAttempt, sharedResult, fragment]);
 
-  const readyReleaseKey = loadState.status === "ready" ? loadState.data.releaseKey : null;
+  const readyReleaseKey = fragment?.kind === "none" && catalog.status === "ready" ? catalog.data.releaseKey : null;
+  const data = loadState.status === "ready" ? loadState.data : null;
+  // Preserve the search field while the tab is hidden. A failed check
+  // removes the entire view, including the program list.
+  const preferencesData = check.status === "loading" && fragment?.kind === "none" && catalog.status === "ready"
+    ? catalog.data : data;
   const admissionState = admissionResult?.releaseKey === readyReleaseKey
     ? admissionResult.state
     : { status: "loading" as const };
@@ -325,7 +310,7 @@ export function ProfTestPage() {
     const controller = new AbortController();
     const abort = () => controller.abort();
     window.addEventListener("beforeunload", abort);
-    window.addEventListener("pagehide", abort);
+    if (!db2) window.addEventListener("pagehide", abort);
     void loadProfTestAdmissionStatus(readyReleaseKey, controller.signal).then((data) => {
       if (!controller.signal.aborted) setAdmissionResult({ releaseKey: readyReleaseKey, state: { status: "ready", data } });
     }).catch((error: unknown) => {
@@ -348,24 +333,24 @@ export function ProfTestPage() {
   useEffect(() => {
     // Shared-link notices explain whose result is displayed. Keep them in view
     // instead of scrolling past them when a link restores the result phase.
-    if (flow.phase !== "results" || sharedResult !== null) return;
+    if (!data || flow.phase !== "results" || sharedResult !== null) return;
     const frame = window.requestAnimationFrame(() => {
       const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
       resultsRef.current?.focus({ preventScroll: true });
       resultsRef.current?.scrollIntoView({ behavior, block: "start" });
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [flow.phase, sharedResult]);
+  }, [data, flow.phase, sharedResult]);
 
   useEffect(() => {
-    if (!viewMode || flow.phase !== "results") return;
+    if (!data || !viewMode || flow.phase !== "results") return;
     const frame = window.requestAnimationFrame(() => {
       const view = document.getElementById("prof-preferences-view");
       view?.focus({ preventScroll: true });
       view?.scrollIntoView({ block: "start" });
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [flow.phase, viewMode]);
+  }, [data, flow.phase, viewMode]);
 
   useEffect(() => {
     const refreshScores = (event: StorageEvent) => {
@@ -377,7 +362,6 @@ export function ProfTestPage() {
     return () => window.removeEventListener("storage", refreshScores);
   }, []);
 
-  const data = loadState.status === "ready" ? loadState.data : null;
   const analyticsStep = useRef<string | null>(null);
   useEffect(() => {
     if (!data) return;
@@ -448,7 +432,7 @@ export function ProfTestPage() {
   const shareSignature = resultSnapshot && data ? `${data.releaseKey}:${JSON.stringify(flow.answers)}` : "";
   const visibleShare = db2 && sharedInput !== shareSignature ? { status: "idle" } as const : shareState;
   const startShare = useCallback(() => {
-    if (!data || flow.phase !== "results" || !resultSnapshot || savedMode.current.kind !== "none") return;
+    if (!data || flow.phase !== "results" || !resultSnapshot || fragment?.kind !== "none") return;
     if (attemptedShare.current === shareSignature) return;
     attemptedShare.current = shareSignature;
     void (async () => {
@@ -464,7 +448,7 @@ export function ProfTestPage() {
       pendingShare.current = { token, snapshot: resultSnapshot };
       await persistShare(token, resultSnapshot);
     })();
-  }, [data, flow.phase, resultSnapshot, flow.answers, persistShare, shareSignature]);
+  }, [data, flow.phase, resultSnapshot, flow.answers, persistShare, shareSignature, fragment]);
 
   useEffect(() => {
     if (!db2) startShare();
@@ -676,7 +660,8 @@ export function ProfTestPage() {
   }
 
   function retryLoad() {
-    setLoadState({ status: "loading", progress: INITIAL_PROGRESS });
+    if (check.status === "error") return retryCheck();
+    setCatalog({ status: "loading", progress: INITIAL_PROGRESS });
     setLoadAttempt((attempt) => attempt + 1);
     setFeedback("");
   }
@@ -745,7 +730,7 @@ export function ProfTestPage() {
               <p>{saved.message}</p>
               <div className={styles.resultsFooter}>
                 {saved.status === "error" && saved.retryable ? (
-                  <button className={`${styles.button} ${styles.buttonSecondary}`} type="button" onClick={retrySavedResult}>Повторить</button>
+                  <button className={`${styles.button} ${styles.buttonSecondary}`} type="button" onClick={retryCheck}>Повторить</button>
                 ) : null}
                 <button className={`${styles.button} ${styles.buttonBlue}`} type="button" onClick={leaveSavedResult}>Пройти тест заново</button>
               </div>
@@ -755,7 +740,7 @@ export function ProfTestPage() {
 
         {saved.status === "ready" ? <SavedResultView snapshot={saved.snapshot} onRestart={leaveSavedResult} /> : null}
 
-        {sharedNotice && <p className={styles.resultsMethodNote} role="status">{sharedNotice}</p>}
+        {data && sharedNotice && <p className={styles.resultsMethodNote} role="status">{sharedNotice}</p>}
         {data && flow.phase !== "results" ? (
           <section className={styles.shell} aria-labelledby="test-experience-title" aria-busy="false">
             <h2 className={styles.srOnly} id="test-experience-title">Подбор образовательной программы</h2>
@@ -994,17 +979,19 @@ export function ProfTestPage() {
           </section>
         ) : null}
 
-        {data && flow.phase === "results" && viewMode ? (
-          <PreferencesView
-            data={data}
-            flow={flow}
-            ranked={ranked}
-            hasSignal={hasRankingSignal}
-            categories={categoryByCode}
-            comparisonKeys={comparisonKeys}
-            onToggleComparison={toggleComparison}
-            onBack={closePreferences}
-          />
+        {preferencesData && flow.phase === "results" && viewMode ? (
+          <Activity mode={data ? "visible" : "hidden"}>
+            <PreferencesView
+              data={preferencesData}
+              flow={flow}
+              ranked={ranked}
+              hasSignal={hasRankingSignal}
+              categories={categoryByCode}
+              comparisonKeys={comparisonKeys}
+              onToggleComparison={toggleComparison}
+              onBack={closePreferences}
+            />
+          </Activity>
         ) : null}
       </main>
     </div>
@@ -1100,11 +1087,16 @@ export function RecommendationCard({
   const coverage = !db2 && profile.totalHours > 0 ? Math.min(1, profile.assignedHours / profile.totalHours) : 0;
   const sourceUrl = safeExternalUrl(profile.plan.document_url ?? profile.plan.study_plan_url ?? profile.plan.download_url);
   const activity = ACTIVITY_OPTIONS.find((option) => option.key === answers.activity);
-  const requirements = admissionState.status === "ready"
+  const directionRequirements = admissionState.status === "ready"
     ? admissionState.data.requirementsByDirection.get(program.direction_key) ?? []
     : [];
+  const campaign = db2 && admissionState.status === "ready" && admissionState.data.status === "ready"
+    ? admissionState.data : null;
+  const scoped = campaign ? profileRequirements(program, directionRequirements) : null;
+  const issue = campaign?.campaignIssue ?? scoped?.issue;
+  const requirements = scoped?.requirements ?? directionRequirements;
   const requirementsCount = requirements.length;
-  const scoreStatus = admissionState.status === "ready" && admissionState.data.status === "ready"
+  const scoreStatus = !issue && admissionState.status === "ready" && admissionState.data.status === "ready"
     ? admissionScoreStatus(requirements, applicantScores)
     : null;
   const admissionStatus = admissionState.status === "loading"
@@ -1185,7 +1177,9 @@ export function RecommendationCard({
           {profile.reviewRows === 0 && profile.assignedRows > 0 ? <><br />Все назначенные категории этого плана отмечены как классифицированные.</> : null}
         </p>}
         {sourceUrl && <p><a className={styles.sourceLink} href={sourceUrl} target="_blank" rel="noopener noreferrer">Оригинал учебного плана ↗</a></p>}
-        <div><strong>{admissionStatus}</strong><p>{admissionNote}</p>
+        <div><strong>{campaign?.year && `Приём ${campaign.year} · `}{issue ? "сверка недоступна" : admissionStatus}</strong>
+        <p>{issue ?? admissionNote}</p>
+        {campaign?.year && !issue && <p>{directionScopeNote}</p>}
         <Link viewTransition to={academicCatalog(`direction=${encodeURIComponent(program.directionCode ?? "")}`)}>Все условия направления ↗</Link>
         </div>
       </details>

@@ -48,6 +48,7 @@ it("discloses the same denominators on a saved result without attaching current 
       reviewRows: 42, activityShare: .4, score: 55, reasons: [{ code: "01", title: "Тема", share: .7 }], avoids: [] }],
   }}/></MemoryRouter>);
   expect(screen.getByText(/title-rules-v1/)).toBeVisible();
+  expect(screen.getByText(/конкретный набор и форму обучения/)).toBeVisible();
   expect(screen.getByText(/доля учтённых часов/)).toBeVisible();
   expect(screen.getByText(/40% часов, распределённых по форматам/)).toBeVisible();
 });
@@ -66,5 +67,6 @@ it("retains small positive shares and remainders when saving and reopening a rec
 it("includes the method in the printable body of the report", async () => {
   const report = await profTestReport({ releaseKey: "fixture", categories: [] } as unknown as ProfTestData, answers, [item], "");
   expect(report.result?.method).toContain("title-rules-v1");
+  expect(report.result?.method).toContain("конкретный набор и форму обучения");
   expect(report.result?.method).toContain("только");
 });
