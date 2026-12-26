@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from time import perf_counter
 
@@ -28,8 +29,33 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def checkout(root):
+    # Both tracked inputs and new, untracked resources can affect the build.
+    need((root / ".git").exists(), "Expected an independent checkout")
+    need(
+        not subprocess.check_output(
+            [
+                "git",
+                "-C",
+                str(root),
+                "status",
+                "--porcelain",
+                "--untracked-files=normal",
+            ]
+        ).strip(),
+        "Use a clean checkout before and after installation",
+    )
+    return subprocess.check_output(
+        ["git", "-C", str(root), "rev-parse", "HEAD"], encoding="ascii"
+    ).strip()
+
+
 def setup(out, research, resume=False):
     started = perf_counter()
+    pins = {
+        "product": checkout(ROOT),
+        "research": checkout(research) if research else None,
+    }
     need(
         not any((d / ".git").exists() for d in (out, *out.parents)),
         "Use a private output directory outside both repositories",
@@ -111,14 +137,17 @@ def setup(out, research, resume=False):
         "uv_lock_sha256": digest(SERVER / "uv.lock"),
         "npm_lock_sha256": digest(WEB / "package-lock.json"),
     }
-    pin = out / "product.sha"
+    need(result["product"] == pins["product"], "Product changed during setup")
+    pin = out / "checkouts.json"
     if pin.exists():
         need(
-            pin.read_text(encoding="ascii") == result["product"],
-            "Resume requires unchanged Product HEAD",
+            json.loads(pin.read_bytes()) == pins,
+            "Resume requires the same clean Git pair",
         )
     else:
-        pin.write_text(result["product"], encoding="ascii")
+        staged = out / "checkouts.tmp"
+        staged.write_text(json.dumps(pins, sort_keys=True), encoding="ascii")
+        staged.replace(pin)
     need("16.12" in result["postgres"].split(), "PostgreSQL 16.12 required")
     need(
         tuple(map(int, result["node"].removeprefix("v").split(".")[:2])) >= (22, 12),
@@ -136,11 +165,24 @@ def setup(out, research, resume=False):
         "3.11",
     )
     dest = out / "distribution"
-    if not (resume and list(dest.glob("*.whl.json"))):
-        run("wheel", PY, "-I", DB2 / "release.py", "--out", dest)
-    (wheel,) = dest.glob("*.whl")
-    result["wheel"] = json.loads(wheel.with_suffix(".whl.json").read_bytes())
-    need(result["wheel"]["sha256"] == digest(wheel), "Unexpected wheel checksum")
+    # Resume also rebuilds. An interrupted write of either file cannot be
+    # mistaken for a verified artifact from the current input pair.
+    dest.mkdir(exist_ok=True)
+    need(dest.resolve() == dest, "Expected a private distribution directory")
+    with tempfile.TemporaryDirectory(dir=out, prefix="wheel-") as work:
+        run("wheel", PY, "-I", DB2 / "release.py", "--out", work)
+        (candidate,) = Path(work).glob("*.whl")
+        manifest = candidate.with_suffix(".whl.json")
+        result["wheel"] = json.loads(manifest.read_bytes())
+        need(
+            result["wheel"]["builds"] == 2
+            and result["wheel"]["wheel"] == candidate.name
+            and result["wheel"]["sha256"] == digest(candidate),
+            "Unexpected wheel checksum",
+        )
+        wheel = dest / candidate.name
+        candidate.replace(wheel)
+        manifest.replace(dest / manifest.name)
     run(
         "install",
         "uv",
@@ -188,9 +230,9 @@ def setup(out, research, resume=False):
         result["research"] = run("research", "git", "rev-parse", "HEAD", cwd=research)
         result["research_lock_sha256"] = digest(requirements)
         lab = out / "lab"
-        if not lab.exists():
-            run("lab", "uv", "venv", "--python", "3.11", lab)
         oracle = lab / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        if not oracle.exists():
+            run("lab", "uv", "venv", "--allow-existing", "--python", "3.11", lab)
         run(
             "oracle",
             "uv",
@@ -214,12 +256,20 @@ def setup(out, research, resume=False):
             wheel,
         )
         run("oracle-check", "uv", "pip", "check", "--python", oracle)
+    need(checkout(ROOT) == pins["product"], "Product changed during installation")
+    if research:
+        need(
+            checkout(research) == pins["research"] == result["research"],
+            "Research changed during installation",
+        )
     result.update(seconds=round(perf_counter() - started, 3), steps=durations)
-    (out / "installation.json").write_text(
+    staged = out / "installation.tmp"
+    staged.write_text(
         json.dumps(result, sort_keys=True, indent=2) + "\n",
         encoding="utf-8",
         newline="\n",
     )
+    staged.replace(out / "installation.json")
     print("Installed and checked", wheel.name, result["wheel"]["sha256"])
 
 
