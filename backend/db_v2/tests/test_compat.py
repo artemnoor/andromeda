@@ -1,4 +1,5 @@
 """DB permissions and fail-closed gates before any compatible publication."""
+
 from __future__ import annotations
 
 import psycopg
@@ -14,7 +15,9 @@ def test_reject_unregistered_source_and_unverified_content(db):
         with pytest.raises(CompatibilityUnavailable):
             install(db.role_dsns["importer"], source, [])
     with db.admin() as conn:
-        assert conn.execute("SELECT count(*) FROM compat.publication").fetchone()[0] == 0
+        assert (
+            conn.execute("SELECT count(*) FROM compat.publication").fetchone()[0] == 0
+        )
     with pytest.raises(CompatibilityUnavailable), snapshot(db.role_dsns["reader"]):
         pytest.fail("unavailable release")
 
@@ -29,11 +32,16 @@ def test_compat_privilege_boundary(db):
         ("importer", "SELECT compat.resolve_result('x')"),
         ("editor", "SELECT * FROM compat.publication"),
     ]:
-        with db.connect(role) as conn, pytest.raises(psycopg.errors.InsufficientPrivilege):
+        with (
+            db.connect(role) as conn,
+            pytest.raises(psycopg.errors.InsufficientPrivilege),
+        ):
             conn.execute(query)
 
 
-@pytest.mark.parametrize("dsn", ["", "host=localhost dbname=test", "host=example.invalid dbname=test"])
+@pytest.mark.parametrize(
+    "dsn", ["", "host=localhost dbname=test", "host=example.invalid dbname=test"]
+)
 def test_compat_requires_explicit_isolated_target(dsn):
     with pytest.raises(CompatibilityUnavailable), snapshot(dsn):
         pytest.fail("unsafe target")
@@ -47,7 +55,8 @@ def test_compat_rejects_routing_overrides(variable, monkeypatch):
         pytest.fail("a connection attempt was made")
 
     monkeypatch.setattr(psycopg, "connect", forbidden)
-    with pytest.raises(CompatibilityUnavailable), snapshot(
-        "host=127.0.0.1 port=5432 dbname=andromeda_db2_test_example"
+    with (
+        pytest.raises(CompatibilityUnavailable),
+        snapshot("host=127.0.0.1 port=5432 dbname=andromeda_db2_test_example"),
     ):
         pytest.fail("unexpected redirect")

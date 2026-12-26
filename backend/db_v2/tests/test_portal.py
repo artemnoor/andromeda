@@ -1,0 +1,643 @@
+"""Synthetic counterexamples on role-separated PostgreSQL 16.12 databases."""
+
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from copy import deepcopy
+from datetime import date
+from uuid import uuid4
+
+import psycopg
+import pytest
+from auth_helpers import setup_org_roles
+from test_m1_foundation import insert_grant
+
+from andromeda_db2.catalog_intake import AcademicBinder
+from andromeda_db2.portal import Portal, PortalError
+from andromeda_db2.transport import LocalPool
+
+
+def sample(slug, key="a"):
+    source = {
+        "id": "edition",
+        "url": "https://example.test/plan",
+        "sha256": "0" * 64,
+        "observed_at": "2026-03-29T01:30:00+02:00",
+        "locator": "row 17",
+    }
+    exam = {
+        "basis": "СОО",
+        "funding": None,
+        "subject": "Тест",
+        "slot": 1,
+        "minimum": 0,
+        "minimum_state": "known",
+        "applicability": "documented",
+    }
+    exams = [
+        exam,
+        dict(exam, subject="Вариант", minimum_state="unknown", minimum=None),
+        dict(
+            exam,
+            subject="Особое",
+            slot=None,
+            minimum_state="not_applicable",
+            minimum=None,
+        ),
+    ]
+    return {
+        "id": slug + "-" + key,
+        "organization": slug,
+        "university": "Вуз " + slug,
+        "program": "course-" + key,
+        "name": "Обработка данных " + key,
+        "code": "01.03.02",
+        "campus": None,
+        "level": "bachelor",
+        "direction": "Прикладная математика",
+        "cohort": 2026,
+        "coverage": "catalog",
+        "source": source,
+        "admission": [
+            {"year": 2026, "source": source, "statement": "Test basis", "exams": exams}
+        ],
+    }
+
+
+def error(code, method, *args, **kwargs):
+    with pytest.raises(PortalError) as caught:
+        method(*args, **kwargs)
+    assert caught.value.status_code == code, caught.value.code
+
+
+def compete(*actions):
+    gate = threading.Barrier(len(actions))
+
+    def run(action):
+        gate.wait(10)
+        try:
+            return action()
+        except PortalError as e:
+            return e.status_code
+
+    with ThreadPoolExecutor(max_workers=len(actions)) as workers:
+        return list(workers.map(run, actions))
+
+
+class Lab:
+    def __init__(self, db, slug="first", rows=None):
+        self.db = db
+        self.org = str(uuid4())
+        self.keys = setup_org_roles(db, self.org, read=True)
+        with db.admin() as root:
+            insert_grant(
+                root,
+                organization_id=self.org,
+                actor_id=self.keys["editor"]["actor_id"],
+                module_scope="explicit:portal",
+                release_scope="unrestricted",
+            )
+        self.importer = self.client("importer")
+        self.reader = self.client("reader")
+        self.reviewer = self.client("reviewer")
+        self.editor = self.client("editor")
+        self.rows = rows or [sample(slug, "a"), sample(slug, "b")]
+        with ExitStack() as stack:
+            roles = ["importer", "reviewer", "editor"]
+            conns = [stack.enter_context(db.connect(r, autocommit=True)) for r in roles]
+            binder = AcademicBinder(
+                self.org, *conns, {r: self.keys[r]["token"] for r in roles}
+            )
+            self.bound = binder.bind(self.rows)
+        self.id = self.bound[0]["id"]
+        self.correction = {
+            "locator": "page 8",
+            "source_sha256": "0" * 64,
+            "note": "Rectified page reference",
+        }
+
+    def client(self, role):
+        return Portal(self.db.role_dsns[role], self.keys[role]["token"])
+
+    def approve(self, batch=None):
+        batch = batch or uuid4()
+        result = self.importer.stage(self.org, batch, self.bound)
+        assert not result["issue"], result["issue"]
+        self.reviewer.review(self.org, batch, result["sha256"], "Checked both versions")
+        return batch
+
+    def install(self, base=None):
+        self.batch = self.approve()
+        self.command = uuid4()
+        return self.editor.install(self.org, self.batch, base, self.command)[
+            "release_id"
+        ]
+
+
+def test_native_references_quarantine_and_review(db):
+    lab = Lab(db)
+    for field in (
+        "campus",
+        "organization",
+        "program",
+        "name",
+        "cohort",
+        "code",
+        "direction",
+        "university",
+        "academic_decision_id",
+        "observation_id",
+        "program_version_id",
+        "implementation_version_id",
+    ):
+        mismatch = deepcopy(lab.bound[0])
+        mismatch[field] = (
+            lab.bound[1][field]
+            if field.endswith("_id")
+            else (2025 if field == "cohort" else "unexpected")
+        )
+        key = uuid4()
+        rejection = lab.importer.stage(lab.org, key, [mismatch])
+        assert rejection["issue"] and not rejection["replayed"], field
+        assert lab.importer.stage(lab.org, key, [mismatch]) == dict(
+            rejection, replayed=True
+        )
+        error(
+            422,
+            lab.reviewer.review,
+            lab.org,
+            key,
+            rejection["sha256"],
+            "Ignore mismatch",
+        )
+        error(409, lab.importer.stage, lab.org, key, lab.bound)
+    with db.admin() as dbconn:
+        assert dbconn.execute("select count(*) from portal.card").fetchone() == (0,)
+    error(503, lab.reader.catalog)
+    key = uuid4()
+    ticket = lab.importer.stage(lab.org, key, lab.bound)
+    error(422, lab.editor.install, lab.org, key, None, uuid4())
+    error(422, lab.reviewer.review, lab.org, key, "f" * 64, "Forged")
+    assert lab.approve(key) == key
+    error(409, lab.reviewer.review, lab.org, key, ticket["sha256"], "Different review")
+    error(403, lab.reader.install, lab.org, key, None, uuid4())
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "decimal",
+        "text",
+        "negative",
+        "out_of_range",
+        "wrong_year",
+        "mixed_states",
+        "dup",
+        "extra",
+    ],
+)
+def test_typed_exams_validate_even_reviewed_observations(db, change):
+    row = sample("first")
+    fact = row["admission"][0]
+    test = fact["exams"][0]
+    if change == "wrong_year":
+        fact["year"] = 2025
+    elif change == "mixed_states":
+        test["minimum_state"] = "unknown"
+    elif change == "dup":
+        fact["exams"].append(test)
+    elif change == "extra":
+        test["extra"] = True
+    else:
+        test["minimum"] = {
+            "decimal": 0.0,
+            "text": "0",
+            "negative": -1,
+            "out_of_range": 101,
+        }[change]
+    lab = Lab(db, rows=[row])
+    ticket = lab.importer.stage(lab.org, uuid4(), lab.bound)
+    assert ticket["issue"]
+    with db.admin() as check:
+        assert check.execute("select count(*) from portal.exam").fetchone() == (0,)
+
+
+def test_zones_local_search_absence_and_provenance(db):
+    lab = Lab(db)
+    base = lab.install()
+    assert (
+        lab.reader.catalog(q="ОБРАБОТКА", organization="first", year=2026, limit=1)[
+            "items"
+        ][0]["id"]
+        == lab.id
+    )
+    assert lab.reader.catalog(q="%")["items"] == []
+    assert lab.reader.catalog(year=2024)["items"] == []
+    for inputs in [
+        {"year": True},
+        {"limit": False},
+        {"limit": 0},
+        {"year": 1899},
+        {"q": "a" * 321},
+    ]:
+        error(422, lab.reader.catalog, **inputs)
+    with db.connect("reader") as conn:
+        conn.execute("SET LOCAL timezone='Pacific/Honolulu'")
+        card = Portal(conn, lab.keys["reader"]["token"]).program(lab.id)
+    assert card == lab.reader.program(lab.id) == lab.editor.history(lab.id, base)
+    assert card["plan"] is None and card["campus"] is None
+    assert card["source"]["observed_at"] == "2026-03-28T23:30:00+00:00"
+    assert card["admission"][0]["exams"] == lab.rows[0]["admission"][0]["exams"]
+    assert card["program_version_id"] == lab.bound[0]["program_version_id"]
+    assert card["review_decision_id"]
+    error(409, lab.reader.evaluate, lab.id, {}, base)
+    error(403, lab.reader.history, lab.id, base)
+    error(
+        401, Portal(db.role_dsns["editor"], lab.keys["reader"]["token"]).program, lab.id
+    )
+
+
+def test_scoped_discovery_matches_single_object_and_expiry(db):
+    first = Lab(db)
+    base = first.install()
+    other = Lab(db, "second")
+    current = other.install(base)
+    assert {v["organization"] for v in first.reader.catalog()["items"]} == {"first"}
+    assert other.reader.catalog()["facets"]["organizations"] == [
+        {"organization": "second", "university": "Вуз second"}
+    ]
+    assert first.reader.catalog(organization="second")["items"] == []
+    error(403, first.reader.program, other.id)
+    error(403, first.editor.publish, other.id, current, uuid4(), other.correction)
+    error(403, other.importer.stage, first.org, uuid4(), first.bound)
+    for kwargs in (
+        {"object_scope": "explicit:catalog:" + first.id},
+        {
+            "valid_to": date(2000, 1, 1),
+            "valid_from": date(1999, 1, 1),
+            "valid_to_open": False,
+        },
+        {"module_scope": "explicit:academic"},
+        {"data_status_scope": "explicit:history"},
+        {"release_scope": "explicit:" + base},
+    ):
+        with db.admin() as root:
+            user = db.create_actor(root, "limited")
+            opts = {"module_scope": "explicit:portal", "release_scope": "unrestricted"}
+            insert_grant(
+                root, organization_id=first.org, actor_id=user, **(opts | kwargs)
+            )
+        scoped = Portal(
+            db.role_dsns["reader"],
+            db.issue_token_for("reader", user, ["reader"], first.org),
+        )
+        error(403, scoped.catalog)
+        error(403, scoped.program, first.bound[1]["id"])
+        if "object_scope" in kwargs:
+            assert scoped.program(first.id)["release_id"] == current
+        else:
+            error(403, scoped.program, first.id)
+    with db.admin() as root:
+        root.execute(
+            "UPDATE gov.permission_grant SET status='expired' WHERE actor_id=%s",
+            (first.keys["reader"]["actor_id"],),
+        )
+    error(403, first.reader.catalog)
+    error(403, first.reader.program, first.id)
+    error(403, other.reader.catalog)
+    fresh = Portal(
+        db.role_dsns["reader"],
+        db.issue_token_for(
+            "reader", other.keys["reader"]["actor_id"], ["reader"], other.org
+        ),
+    )
+    assert fresh.program(other.id)["id"] == other.id
+
+
+def test_same_delivery_and_global_compare_and_swap(db):
+    lab = Lab(db)
+    key, token = uuid4(), uuid4()
+
+    def stage():
+        return lab.importer.stage(lab.org, key, lab.bound)
+
+    results = compete(stage, stage, stage)
+    assert (
+        len({r["sha256"] for r in results}) == 1
+        and sum(r["replayed"] for r in results) == 2
+    )
+    assert lab.approve(key) == key
+
+    def activate():
+        return lab.editor.install(lab.org, key, None, token)
+
+    first, second = compete(activate, activate)
+    assert first == dict(second, replayed=not second["replayed"])
+    base = first["release_id"]
+    other = Lab(db, "second")
+    new_batch = other.approve()
+    a, b = compete(
+        lambda: lab.editor.publish(lab.id, base, uuid4(), lab.correction),
+        lambda: other.editor.install(other.org, new_batch, base, uuid4()),
+    )
+    assert [a, b].count(409) == 1
+    assert lab.reader.catalog()["release_id"] == (b if a == 409 else a)["release_id"]
+    with db.admin() as conn:
+        assert conn.execute("SELECT count(*) FROM portal.outbox").fetchone() == (2,)
+
+
+def test_abort_late_command_rollback_history_and_stale_retries(db):
+    lab = Lab(db)
+    base = lab.install()
+    original = lab.reader.program(lab.id)
+    key = uuid4()
+    for correction in (
+        {},
+        dict(lab.correction, source_sha256="1" * 64),
+        dict(lab.correction, note="  "),
+        dict(lab.correction, locator=None),
+        dict(lab.correction, name="extra"),
+        dict(lab.correction, note=42),
+    ):
+        error(422, lab.editor.publish, lab.id, base, key, correction)
+    with (
+        pytest.raises(RuntimeError, match="cancel"),
+        db.connect("editor") as conn,
+        conn.transaction(),
+    ):
+        portal = Portal(conn, lab.keys["editor"]["token"])
+        receipt = portal.publish(lab.id, base, key, lab.correction)
+        assert receipt["release_id"] != base
+        raise RuntimeError("cancel")
+    assert lab.reader.program(lab.id) == original
+
+    def correct():
+        return lab.editor.publish(lab.id, base, key, lab.correction)
+
+    a, b = compete(correct, correct)
+    assert a == dict(b, replayed=not b["replayed"])
+    changed = a["release_id"]
+    updated = lab.reader.program(lab.id)
+    assert updated["source"]["locator"] == lab.correction["locator"]
+    assert original == lab.editor.history(lab.id, base)
+    error(
+        409,
+        lab.editor.publish,
+        lab.id,
+        base,
+        key,
+        dict(lab.correction, note="conflict"),
+    )
+    error(409, lab.editor.revoke, lab.id, base, uuid4())
+    error(422, lab.editor.install, lab.org, lab.approve(), changed, uuid4())
+    rolled = lab.editor.rollback(lab.id, changed, uuid4(), base)
+    assert rolled["release_id"] not in (base, changed)
+    assert lab.reader.program(lab.id) == dict(original, release_id=rolled["release_id"])
+    assert updated == lab.editor.history(lab.id, changed)
+    assert correct() == dict(a, replayed=True)
+    assert lab.reader.program(lab.id)["editorial"] is None
+    with db.admin() as conn:
+        assert conn.execute("SELECT count(*) FROM portal.release").fetchone() == (3,)
+        assert conn.execute("SELECT count(*) FROM portal.outbox").fetchone() == (3,)
+
+
+def test_withdrawal_serializes_readers_and_invalidates_current(db):
+    lab = Lab(db)
+    base = lab.install()
+    original = lab.reader.program(lab.id)
+    pool = LocalPool(db.role_dsns["reader"], 4)
+    consumer = Portal(pool, lab.keys["reader"]["token"])
+    try:
+        assert consumer.program(lab.id) == original
+        with ThreadPoolExecutor(max_workers=4) as threads:
+            with db.connect("editor") as conn, conn.transaction():
+                receipt = Portal(conn, lab.keys["editor"]["token"]).revoke(
+                    lab.id, base, uuid4()
+                )
+                pending = threads.submit(error, 404, consumer.program, lab.id)
+                with db.connect("reader") as blocked:
+                    blocked.execute("SET LOCAL lock_timeout='80ms'")
+                    error(
+                        503,
+                        Portal(blocked, lab.keys["reader"]["token"]).program,
+                        lab.id,
+                    )
+                assert not pending.done()
+            pending.result(timeout=5)
+            list(
+                threads.map(lambda _: error(404, consumer.program, lab.id), range(100))
+            )
+        assert [x["id"] for x in consumer.catalog()["items"]] == ["first-b"]
+        assert lab.editor.history(lab.id, base) == original
+        error(404, lab.editor.rollback, lab.id, receipt["release_id"], uuid4(), base)
+        error(
+            422,
+            lab.editor.install,
+            lab.org,
+            lab.approve(),
+            receipt["release_id"],
+            uuid4(),
+        )
+        assert lab.editor.install(lab.org, lab.batch, None, lab.command)["replayed"]
+        error(404, consumer.program, lab.id)
+    finally:
+        pool.close()
+
+
+def test_no_direct_read_or_write_and_invalid_session(db):
+    lab = Lab(db)
+    lab.install()
+    for key in ["reader", "reviewer", "editor", "importer"]:
+        for sql in [
+            "SELECT * FROM portal.delivery",
+            "SELECT * FROM portal.plan_projection",
+            "UPDATE portal.current_card SET revision=revision",
+            "DELETE FROM portal.exam",
+        ]:
+            with (
+                db.connect(key) as conn,
+                pytest.raises(psycopg.errors.InsufficientPrivilege),
+            ):
+                conn.execute(sql)
+    error(401, Portal(db.role_dsns["reader"], "expired").catalog)
+    with db.connect("reader") as conn:
+        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        error(503, Portal(conn, lab.keys["reader"]["token"]).catalog)
+
+
+def rebind(lab, rows):
+    with ExitStack() as stack:
+        roles = ["importer", "reviewer", "editor"]
+        conns = [stack.enter_context(lab.db.connect(r, autocommit=True)) for r in roles]
+        tokens = {r: lab.keys[r]["token"] for r in roles}
+        return AcademicBinder(lab.org, *conns, tokens).bind(rows)
+
+
+def test_late_admission_revision_pins_review_and_keeps_academic_identity(db):
+    lab = Lab(db)
+    base = lab.install()
+    delayed = lab.approve()
+    old = lab.bound
+    rows = deepcopy(lab.rows)
+    rows[0]["admission"][0]["exams"][0]["minimum"] = 42
+    # The plan and exams share a document key. Only the admission changed.
+    rows[0]["admission"][0]["source"] = dict(
+        rows[0]["source"], sha256="2" * 64, observed_at="2026-04-04T00:00:00Z"
+    )
+    lab.bound = rebind(lab, rows)
+    assert lab.bound[0]["observation_id"] != old[0]["observation_id"]
+    for field in (
+        "implementation_version_id",
+        "direction_version_id",
+        "program_version_id",
+    ):
+        assert old[0][field] == lab.bound[0][field]
+    latest = lab.install(base)
+
+    def minimum(card):
+        return card["admission"][0]["exams"][0]["minimum"]
+
+    assert minimum(lab.reader.program(lab.id)) == 42
+    error(409, lab.editor.install, lab.org, delayed, latest, uuid4())
+    same = lab.install(latest)
+    lab.bound = old
+    error(422, lab.install, same)
+    assert minimum(lab.reader.program(lab.id)) == 42
+    assert minimum(lab.editor.history(lab.id, base)) == 0
+    assert minimum(lab.editor.history(lab.id, latest)) == 42
+
+
+def rename(lab, conn):
+    with lab.db.admin() as root:
+        pid = root.execute(
+            "select entity_id from prg.program_version where version_id=%s",
+            (lab.bound[0]["program_version_id"],),
+        ).fetchone()[0]
+    with lab.db.connect("reviewer") as reviewer:
+        decision = reviewer.execute(
+            """SELECT gov.create_decision(%s,%s,'rename',%s,'Correction',
+                     %s,NULL,NULL,%s)""",
+            (
+                lab.keys["reviewer"]["token"],
+                lab.org,
+                [str(pid)],
+                [str(lab.bound[0]["observation_id"])],
+                "rename-a",
+            ),
+        ).fetchone()[0]
+    return conn.execute(
+        """SELECT prg.rename_program(p_token=>%s,p_organization_id=>%s::uuid,
+            p_program_id=>%s::uuid,p_new_name=>%s,p_decision_id=>%s::uuid,
+            p_observation_id=>%s::uuid,p_idempotency_key=>%s)""",
+        (
+            lab.keys["editor"]["token"],
+            lab.org,
+            pid,
+            "Renamed",
+            decision,
+            lab.bound[0]["observation_id"],
+            "ren-a",
+        ),
+    ).fetchone()[0]
+
+
+def test_academic_supersession_serializes_activation_and_requires_fresh_review(db):
+    lab = Lab(db)
+    base = lab.install()
+    reviewed = lab.approve()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with db.connect("editor") as conn:
+            replacement = rename(lab, conn)
+            pending = pool.submit(
+                error, 422, lab.editor.install, lab.org, reviewed, base, uuid4()
+            )
+            # The superseding row is uncommitted. A release must not pass a pre-race check.
+            with db.connect("editor") as other:
+                other.execute("SET LOCAL lock_timeout='140ms'")
+                error(
+                    503,
+                    Portal(other, lab.keys["editor"]["token"]).install,
+                    lab.org,
+                    reviewed,
+                    base,
+                    uuid4(),
+                )
+            assert not pending.done()
+        pending.result(timeout=5)
+    assert lab.importer.stage(lab.org, uuid4(), lab.bound)["issue"] == "academic_scope"
+    error(422, lab.editor.install, lab.org, reviewed, base, uuid4())
+    error(422, lab.editor.publish, lab.id, base, uuid4(), lab.correction)
+    lab.rows[0]["name"] = "Renamed"
+    lab.bound = rebind(lab, lab.rows)
+    assert lab.bound[0]["program_version_id"] == replacement["version_id"]
+    new = lab.install(base)
+    assert new != base and lab.reader.program(lab.id)["name"] == "Renamed"
+    assert lab.editor.history(lab.id, base)["name"] != "Renamed"
+
+
+def test_continuation_does_not_mix_releases(db):
+    lab = Lab(db)
+    base = lab.install()
+    first = lab.reader.catalog(limit=1)
+    assert first["next_after"] == "first-a"
+    second = lab.reader.catalog(
+        limit=1, after=first["next_after"], expected_release_id=base
+    )
+    assert second["next_after"] is None
+    assert [r["id"] for r in first["items"] + second["items"]] == ["first-a", "first-b"]
+    error(422, lab.reader.catalog, after=first["next_after"])
+    error(422, lab.reader.catalog, after="?", expected_release_id=base)
+    lab.editor.publish(lab.id, base, uuid4(), lab.correction)
+    error(409, lab.reader.catalog, after=first["next_after"], expected_release_id=base)
+
+
+def test_new_joint_owner_changes_access_even_for_unmodified_published_data(db):
+    first = Lab(db)
+    base = first.install()
+    other = Lab(db, "second")
+    other.install(base)
+    with db.admin() as root:
+        pid = root.execute(
+            "select entity_id from prg.program_version where version_id=%s",
+            (first.bound[0]["program_version_id"],),
+        ).fetchone()[0]
+        insert_grant(
+            root,
+            organization_id=other.org,
+            actor_id=first.keys["editor"]["actor_id"],
+            permission="edit",
+            module_scope="explicit:academic",
+        )
+    with db.connect("editor") as conn:
+        conn.execute(
+            """SELECT prg.add_program_owner(%s,%s,%s,%s,'partner',%s,%s,%s)""",
+            (
+                first.keys["editor"]["token"],
+                first.org,
+                pid,
+                other.org,
+                first.bound[0]["observation_id"],
+                first.bound[0]["academic_decision_id"],
+                "attach-partner",
+            ),
+        )
+    error(403, first.reader.program, first.id)
+    error(403, first.editor.history, first.id, base)
+    error(403, first.importer.stage, first.org, uuid4(), first.bound)
+    assert [r["id"] for r in first.reader.catalog()["items"]] == ["first-b"]
+    with db.admin() as root:
+        insert_grant(
+            root,
+            organization_id=other.org,
+            actor_id=first.keys["reader"]["actor_id"],
+            module_scope="explicit:portal",
+            release_scope="unrestricted",
+            data_status_scope="explicit:public",
+        )
+    assert first.reader.program(first.id)["id"] == first.id
+    assert {r["id"] for r in first.reader.catalog()["items"]} == {
+        "first-a",
+        "first-b",
+        "second-a",
+        "second-b",
+    }

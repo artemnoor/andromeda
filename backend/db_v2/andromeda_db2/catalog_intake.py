@@ -1,4 +1,5 @@
 """Bind a normalized, attributed catalogue to the public Academic commands."""
+
 from __future__ import annotations
 
 import hashlib
@@ -7,7 +8,13 @@ from urllib.parse import urlsplit
 
 
 def canonical(value):
-    return json.dumps(value,ensure_ascii=False,allow_nan=False,sort_keys=True,separators=(",",":"))
+    return json.dumps(
+        value,
+        ensure_ascii=False,
+        allow_nan=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
 
 
 def _digest(value):
@@ -23,70 +30,165 @@ class AcademicBinder:
     """
 
     def __init__(self, owner, importer, reviewer, editor, tokens):
-        self.owner=owner
-        self.importer=importer
-        self.reviewer=reviewer
-        self.editor=editor
-        self.tokens=tokens
+        self.owner = owner
+        self.importer = importer
+        self.reviewer = reviewer
+        self.editor = editor
+        self.tokens = tokens
 
     def evidence(self, card):
-        o=self.owner
-        doc=card["source"]
-        token=self.tokens["importer"]
-        value=canonical(card)
-        digest=_digest(card)
-        source=self.importer.execute("""SELECT prv.register_source(%s,%s,%s,%s,
+        o = self.owner
+        doc = card["source"]
+        token = self.tokens["importer"]
+        value = canonical(card)
+        digest = _digest(card)
+        source = self.importer.execute(
+            """SELECT prv.register_source(%s,%s,%s,%s,
             'document_repository','aggregator','unknown',NULL)""",
-            (token,o,"rc:catalog:"+o,"Reviewed catalogue extracts")).fetchone()[0]
-        artifact=self.importer.execute("""SELECT prv.ingest_artifact(%s,%s,%s,%s,%s,%s::timestamptz,
+            (token, o, "rc:catalog:" + o, "Reviewed catalogue extracts"),
+        ).fetchone()[0]
+        artifact = self.importer.execute(
+            """SELECT prv.ingest_artifact(%s,%s,%s,%s,%s,%s::timestamptz,
             'application/json',%s,'stored','catalog-extract')""",
-            (token,o,source,doc["url"],doc["url"],doc["observed_at"],value.encode("utf-8"))).fetchone()[0]
-        edition=self.importer.execute("""SELECT prv.register_document_edition(%s,%s,%s,
+            (
+                token,
+                o,
+                source,
+                doc["url"],
+                doc["url"],
+                doc["observed_at"],
+                value.encode("utf-8"),
+            ),
+        ).fetchone()[0]
+        edition = self.importer.execute(
+            """SELECT prv.register_document_edition(%s,%s,%s,
             'source',%s,%s,'catalog-extract',%s,NULL,'ru',%s,NULL)""",
-            (token,o,artifact,source,card["name"],card["id"],digest)).fetchone()[0]
-        observation=self.importer.execute("""SELECT prv.record_observation(%s,%s,%s,%s,
+            (
+                token,
+                o,
+                artifact,
+                source,
+                "Reviewed extract " + card["id"],
+                card["id"],
+                digest,
+            ),
+        ).fetchone()[0]
+        observation = self.importer.execute(
+            """SELECT prv.record_observation(%s,%s,%s,%s,
             'file','catalog-extract.json',%s,'portal-intake','import',%s::timestamptz,'ok','known','portal-v1')""",
-            (token,o,artifact,edition,value,doc["observed_at"])).fetchone()[0]
-        decision=self.reviewer.execute("""SELECT gov.create_decision(%s,%s,'accept',%s,
+            (token, o, artifact, edition, value, doc["observed_at"]),
+        ).fetchone()[0]
+        decision = self.reviewer.execute(
+            """SELECT gov.create_decision(%s,%s,'accept',%s,
             'Registered programme, campus and cohort for the isolated catalogue',%s,NULL,NULL,%s)""",
-            (self.tokens["reviewer"],o,[card["id"]],[str(observation),doc["sha256"],doc["locator"]],
-             "rc:accept:"+digest)).fetchone()[0]
-        return observation,decision
+            (
+                self.tokens["reviewer"],
+                o,
+                [card["id"]],
+                [str(observation), doc["sha256"], doc["locator"]],
+                "rc:accept:" + digest,
+            ),
+        ).fetchone()[0]
+        return observation, decision
 
     def bind(self, cards, *, existing_owner=False):
-        directions={}
-        programs={}
-        bound=[]
-        token=self.tokens["editor"]
-        o=self.owner
-        for card in sorted(cards,key=lambda x:x["id"]):
-            anchor=self.evidence(card)
+        directions = {}
+        programs = {}
+        bound = []
+        token = self.tokens["editor"]
+        o = self.owner
+        # On an upgrade the old schema deliberately has no portal lookup.
+        # New observations must not change the idempotency digest of an older
+        # academic creation command. Resolve its stable entity and latest leaf.
+        resolvable = self.editor.execute("""SELECT to_regprocedure(
+            'portal.academic_binding(text,uuid,text,text)') IS NOT NULL""").fetchone()[
+            0
+        ]
+
+        def prior(kind, key):
+            if not resolvable:
+                return None
+            return self.editor.execute(
+                "SELECT portal.academic_binding(%s,%s,%s,%s)", (token, o, kind, key)
+            ).fetchone()[0]
+
+        if not existing_owner:
+            known = prior("organization", "rc:org:" + o)
+            existing_owner = known is not None
+        for card in sorted(cards, key=lambda x: x["id"]):
+            anchor = self.evidence(card)
             if not existing_owner:
-                url=urlsplit(card["source"]["url"])
-                self.editor.execute("""SELECT core.create_organization(%s,%s,%s,'university',NULL,
+                url = urlsplit(card["source"]["url"])
+                self.editor.execute(
+                    """SELECT core.create_organization(%s,%s,%s,'university',NULL,
                     %s,'active',NULL,NULL,false,false,%s,%s,%s)""",
-                    (token,o,card["university"],f"{url.scheme}://{url.netloc}",*anchor,"rc:org:"+o))
-                existing_owner=True
-            key=(card["level"],card["code"],card["direction"])
+                    (
+                        token,
+                        o,
+                        card["university"],
+                        f"{url.scheme}://{url.netloc}",
+                        *anchor,
+                        "rc:org:" + o,
+                    ),
+                )
+                existing_owner = True
+            key = (card["level"], card["code"], card["direction"])
             if key not in directions:
-                directions[key]=self.editor.execute("""SELECT prg.create_direction(p_token=>%s,
+                directions[key] = (
+                    prior("direction", "rc:direction:" + _digest(key))
+                    or self.editor.execute(
+                        """SELECT prg.create_direction(p_token=>%s,
                     p_organization_id=>%s,p_level_code=>%s,p_official_code=>%s,p_name=>%s,
                     p_observation_id=>%s,p_decision_id=>%s,p_idempotency_key=>%s)""",
-                    (token,o,*key,*anchor,"rc:direction:"+_digest(key))).fetchone()[0]
-            dr=directions[key]
-            program=card["program"]
+                        (token, o, *key, *anchor, "rc:direction:" + _digest(key)),
+                    ).fetchone()[0]
+                )
+            dr = directions[key]
+            program = card["program"]
             if program not in programs:
-                programs[program]=self.editor.execute("""SELECT prg.create_program(p_token=>%s,
+                programs[program] = (
+                    prior("program", "rc:program:" + program)
+                    or self.editor.execute(
+                        """SELECT prg.create_program(p_token=>%s,
                     p_organization_id=>%s,p_direction_id=>%s,p_name=>%s,
                     p_observation_id=>%s,p_decision_id=>%s,p_idempotency_key=>%s)""",
-                    (token,o,dr["entity_id"],card["name"],*anchor,"rc:program:"+program)).fetchone()[0]
-            pr=programs[program]
-            impl=None
+                        (
+                            token,
+                            o,
+                            dr["entity_id"],
+                            card["name"],
+                            *anchor,
+                            "rc:program:" + program,
+                        ),
+                    ).fetchone()[0]
+                )
+            pr = programs[program]
+            impl = None
             if card["cohort"] is not None:
-                impl=self.editor.execute("""SELECT prg.create_implementation(p_token=>%s,
+                impl = (
+                    prior("implementation", "rc:cohort:" + card["id"])
+                    or self.editor.execute(
+                        """SELECT prg.create_implementation(p_token=>%s,
                     p_organization_id=>%s,p_program_id=>%s,p_admission_year=>%s::integer,
                     p_observation_id=>%s,p_decision_id=>%s,p_idempotency_key=>%s)""",
-                    (token,o,pr["entity_id"],card["cohort"],*anchor,"rc:cohort:"+card["id"])).fetchone()[0]["version_id"]
-            bound.append(dict(card,program_version_id=pr["version_id"],
-                              direction_version_id=dr["version_id"],implementation_version_id=impl))
+                        (
+                            token,
+                            o,
+                            pr["entity_id"],
+                            card["cohort"],
+                            *anchor,
+                            "rc:cohort:" + card["id"],
+                        ),
+                    ).fetchone()[0]
+                )["version_id"]
+            bound.append(
+                dict(
+                    card,
+                    observation_id=str(anchor[0]),
+                    academic_decision_id=str(anchor[1]),
+                    program_version_id=pr["version_id"],
+                    direction_version_id=dr["version_id"],
+                    implementation_version_id=impl,
+                )
+            )
         return bound

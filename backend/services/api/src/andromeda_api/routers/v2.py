@@ -1,4 +1,5 @@
 """Versioned DB 2.0 API. The composition root registers it only in DB 2.0 mode."""
+
 from __future__ import annotations
 
 from typing import Annotated, Literal
@@ -21,20 +22,31 @@ trace_headers = {
         "X-Source-Id": "SHA-256 of the catalog manifest, card source, or profile bundle",
     }.items()
 }
-router = APIRouter(prefix="/api/v2", tags=["DB 2.0"], responses={
-    200: {"headers": trace_headers},
-    503: {"model": ApiErrorEnvelope, "description": "Publication or database unavailable"},
-})
-programs = APIRouter(prefix="/programs", dependencies=[Depends(portal_errors)], responses={
-    status: {"model": ApiErrorEnvelope, "description": description}
-    for status, description in {
-        401: "Missing or invalid identity",
-        403: "Identity does not have the requested scope",
-        404: "Program unavailable in this publication",
-        409: "Stale release, unavailable plan, or conflicting command",
-        422: "Invalid request",
-    }.items()
-})
+router = APIRouter(
+    prefix="/api/v2",
+    tags=["DB 2.0"],
+    responses={
+        200: {"headers": trace_headers},
+        503: {
+            "model": ApiErrorEnvelope,
+            "description": "Publication or database unavailable",
+        },
+    },
+)
+programs = APIRouter(
+    prefix="/programs",
+    dependencies=[Depends(portal_errors)],
+    responses={
+        status: {"model": ApiErrorEnvelope, "description": description}
+        for status, description in {
+            401: "Missing or invalid identity",
+            403: "Identity does not have the requested scope",
+            404: "Program unavailable in this publication",
+            409: "Stale release, unavailable plan, or conflicting command",
+            422: "Invalid request",
+        }.items()
+    },
+)
 bearer = HTTPBearer(auto_error=False)
 Credentials = Annotated[HTTPAuthorizationCredentials | None, Security(bearer)]
 Digest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
@@ -48,10 +60,21 @@ class Source(BaseModel):
     observed_at: str
 
 
+class Exam(BaseModel):
+    basis: str
+    funding: str | None
+    subject: str
+    slot: int | None
+    minimum_state: Literal["known", "unknown", "not_applicable"]
+    minimum: int | None
+    applicability: Literal["documented", "limited", "conflicting"]
+
+
 class Admission(BaseModel):
     year: int
     statement: str
     source: Source
+    exams: list[Exam]
 
 
 class Editorial(BaseModel):
@@ -76,6 +99,11 @@ class Summary(BaseModel):
     coverage: Literal["catalog", "outline", "parsed", "excerpt"]
     release_id: UUID
     editorial: Editorial | None
+    review_decision_id: UUID
+    program_version_id: UUID
+    implementation_version_id: UUID | None
+    curriculum_release: UUID | None
+    direction_version_id: UUID
 
 
 class Organization(BaseModel):
@@ -93,6 +121,7 @@ class PortalCatalog(BaseModel):
     manifest_sha256: Digest
     items: list[Summary]
     facets: Facets
+    next_after: str | None
 
 
 class ChoiceGroup(BaseModel):
@@ -241,7 +270,9 @@ class ProfileSnapshot(BaseModel):
 
 def authorized(request: Request, credentials: Credentials):
     if not credentials or len(request.headers.getlist("authorization")) != 1:
-        raise ApiReadError(401, "credentials_required", "A single bearer credential is required.")
+        raise ApiReadError(
+            401, "credentials_required", "A single bearer credential is required."
+        )
     return portal(request, credentials.credentials)
 
 
@@ -255,10 +286,21 @@ def catalog(
     organization: str | None = Query(None, max_length=120),
     year: int | None = Query(None, ge=1900, le=2300),
     limit: int | None = Query(None, ge=1, le=500),
+    after: str | None = Query(None, pattern=r"^[a-zA-Z0-9_-]{1,160}$"),
+    expected_release_id: UUID | None = None,
 ) -> PortalCatalog:
     """Search the current catalog. Facets are independent of the search results."""
-    options = {} if limit is None else {"limit": limit}
-    return trace(request, portal(request).catalog(q=q, organization=organization, year=year, **options))
+    return trace(
+        request,
+        portal(request).catalog(
+            q=q,
+            organization=organization,
+            year=year,
+            limit=limit,
+            after=after,
+            expected_release_id=expected_release_id,
+        ),
+    )
 
 
 @programs.get("/{id}")
@@ -268,7 +310,9 @@ def program(request: Request, id: str) -> Card:
 
 @programs.post("/{id}/evaluate")
 def evaluate(request: Request, id: str, data: Choices) -> Evaluation:
-    return trace(request, portal(request).evaluate(id, data.choices, str(data.release_id)))
+    return trace(
+        request, portal(request).evaluate(id, data.choices, str(data.release_id))
+    )
 
 
 @programs.get("/{id}/history/{release_id}")
@@ -279,7 +323,11 @@ def history(request: Request, id: str, release_id: UUID, admin: Admin) -> Card:
 
 @programs.post("/{id}/history/{release_id}/evaluate")
 def evaluate_history(
-    request: Request, id: str, release_id: UUID, data: HistoricalChoices, admin: Admin,
+    request: Request,
+    id: str,
+    release_id: UUID,
+    data: HistoricalChoices,
+    admin: Admin,
 ) -> Evaluation:
     return trace(request, admin.evaluate_history(id, data.choices, str(release_id)))
 

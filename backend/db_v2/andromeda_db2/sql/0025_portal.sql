@@ -15,6 +15,7 @@ CREATE TABLE portal.delivery (
 );
 CREATE TABLE portal.review (
     delivery_id uuid PRIMARY KEY REFERENCES portal.delivery(id),
+    reviewed_revision bigint NOT NULL CHECK (reviewed_revision>=0),
     decision_id uuid NOT NULL UNIQUE REFERENCES gov.editorial_decision(id)
 );
 CREATE TABLE portal.source (
@@ -51,6 +52,8 @@ CREATE TABLE portal.card (
     implementation_version_id uuid REFERENCES prg.implementation_version(version_id),
     edition_id uuid,
     curriculum_release uuid,
+    observation_id uuid NOT NULL REFERENCES prv.observation(id),
+    academic_decision_id uuid NOT NULL REFERENCES gov.editorial_decision(id),
     PRIMARY KEY (delivery_id,card_key),
     FOREIGN KEY (organization_id,delivery_id) REFERENCES portal.delivery(organization_id,id),
     FOREIGN KEY (organization_id,source_id) REFERENCES portal.source(organization_id,id),
@@ -75,6 +78,37 @@ CREATE TABLE portal.admission (
     FOREIGN KEY (organization_id,delivery_id) REFERENCES portal.delivery(organization_id,id),
     FOREIGN KEY (delivery_id,card_key) REFERENCES portal.card(delivery_id,card_key),
     FOREIGN KEY (organization_id,source_id) REFERENCES portal.source(organization_id,id)
+);
+
+-- Equal priorities are not enough to assert that two exams are alternatives.
+-- A slot is present only for a documented member of a local choice group.
+CREATE TABLE portal.exam (
+    delivery_id uuid NOT NULL,
+    card_key text NOT NULL,
+    admission_ordinal integer NOT NULL,
+    ordinal integer NOT NULL CHECK (ordinal > 0),
+    basis text NOT NULL CHECK (length(btrim(basis)) BETWEEN 1 AND 160),
+    funding text CHECK (length(btrim(funding)) BETWEEN 1 AND 100),
+    subject text NOT NULL CHECK (length(btrim(subject)) BETWEEN 1 AND 320),
+    slot integer CHECK (slot BETWEEN 1 AND 100),
+    minimum_state text NOT NULL CHECK (minimum_state IN ('known','unknown','not_applicable')),
+    minimum integer CHECK (minimum BETWEEN 0 AND 100),
+    applicability text NOT NULL CHECK (applicability IN ('documented','limited','conflicting')),
+    CHECK ((minimum_state='known')=(minimum IS NOT NULL)),
+    PRIMARY KEY (delivery_id,card_key,admission_ordinal,ordinal),
+    UNIQUE NULLS NOT DISTINCT (delivery_id,card_key,admission_ordinal,basis,funding,subject),
+    FOREIGN KEY (delivery_id,card_key,admission_ordinal) REFERENCES portal.admission(delivery_id,card_key,ordinal)
+);
+-- Immutable derivation. It can only be read through the current or historical gates.
+CREATE TABLE portal.plan_projection (
+    organization_id uuid NOT NULL,
+    curriculum_release uuid NOT NULL,
+    edition_id uuid NOT NULL,
+    route jsonb NOT NULL,
+    terms jsonb NOT NULL,
+    PRIMARY KEY (organization_id,curriculum_release,edition_id),
+    FOREIGN KEY (organization_id,edition_id) REFERENCES cur.edition(organization_id,id),
+    FOREIGN KEY (organization_id,curriculum_release) REFERENCES cur.release(organization_id,id)
 );
 
 -- A release is an immutable ordered delta over its predecessor. The head and the
@@ -132,6 +166,40 @@ BEGIN
     RETURN gov.require_permission(t,op,o,'portal','catalog',object_key,rel,status);
 END $$;
 
+-- A new document can change an admission requirement without changing the
+-- programme. Resolve an existing, scoped creation receipt, not its old anchor.
+CREATE FUNCTION portal.academic_binding(t text, o uuid, kind text, k text) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE command_scope text; entity uuid; version uuid;
+BEGIN
+    PERFORM gov.require_permission(t,'edit',o,'academic',kind,k,'not_applicable','canonical');
+    command_scope:=CASE kind WHEN 'organization' THEN 'core.create_organization:'
+        WHEN 'direction' THEN 'prg.create_direction:' WHEN 'program' THEN 'prg.create_program:'
+        WHEN 'implementation' THEN 'prg.create_implementation:' END;
+    PERFORM cur.check(command_scope IS NOT NULL AND left(k,3)='rc:', 'invalid_binding');
+    SELECT (i.result_json->>'entity_id')::uuid INTO entity FROM ing.idempotency_record i
+        WHERE i.scope=command_scope||o::text AND i.idempotency_key=k AND i.state='completed';
+    IF NOT FOUND THEN RETURN NULL; END IF;
+    IF kind='program' THEN
+        SELECT v.version_id INTO STRICT version FROM prg.program_version v
+        WHERE v.entity_id=entity AND v.organization_id=o AND NOT EXISTS
+            (SELECT FROM prg.program_version n WHERE n.supersedes_version_id=v.version_id);
+    ELSIF kind='direction' THEN
+        SELECT v.version_id INTO STRICT version FROM prg.direction_version v
+        WHERE v.entity_id=entity AND v.organization_id=o AND NOT EXISTS
+            (SELECT FROM prg.direction_version n WHERE n.supersedes_version_id=v.version_id);
+    ELSIF kind='implementation' THEN
+        SELECT v.version_id INTO STRICT version FROM prg.implementation_version v
+        WHERE v.entity_id=entity AND v.organization_id=o AND NOT EXISTS
+            (SELECT FROM prg.implementation_version n WHERE n.supersedes_version_id=v.version_id);
+    ELSE
+        SELECT v.version_id INTO STRICT version FROM core.organization_version v
+        WHERE v.entity_id=entity AND v.organization_id=o AND NOT EXISTS
+            (SELECT FROM core.organization_version n WHERE n.supersedes_version_id=v.version_id);
+    END IF;
+    RETURN jsonb_build_object('entity_id',entity,'version_id',version);
+END $$;
+
 CREATE FUNCTION portal.source_ref(o uuid, src jsonb) RETURNS uuid
 LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
 DECLARE ref uuid;
@@ -151,54 +219,101 @@ BEGIN
     RETURN ref;
 END $$;
 
-CREATE FUNCTION portal.card_guard() RETURNS trigger
+CREATE FUNCTION portal.validate_card(item portal.card) RETURNS void
 LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
     PERFORM cur.check(EXISTS(
         SELECT FROM prg.program_version p JOIN prg.program pr ON pr.id=p.entity_id
         JOIN prg.direction_version d ON d.entity_id=pr.direction_id
-        WHERE p.organization_id=NEW.organization_id AND d.organization_id=NEW.organization_id
-          AND p.version_id=NEW.program_version_id AND d.version_id=NEW.direction_version_id
-          AND d.official_code=NEW.code AND d.level_code=NEW.level_code AND d.name=NEW.direction
-          AND p.name=NEW.title AND p.status='active' AND d.status='active'
+        WHERE p.organization_id=item.organization_id AND d.organization_id=item.organization_id
+          AND p.version_id=item.program_version_id AND d.version_id=item.direction_version_id
+          AND d.official_code=item.code AND d.level_code=item.level_code AND d.name=item.direction
+          AND p.name=item.title AND p.status='active' AND d.status='active'
           AND NOT EXISTS (SELECT FROM prg.program_version newer WHERE newer.supersedes_version_id=p.version_id)
           AND NOT EXISTS (SELECT FROM prg.direction_version newer WHERE newer.supersedes_version_id=d.version_id)
     ), 'academic_scope');
-    IF NEW.cohort IS NOT NULL THEN
+    IF item.cohort IS NOT NULL THEN
         PERFORM cur.check(EXISTS(
             SELECT FROM prg.implementation_version v
             JOIN prg.program_version p ON p.entity_id=v.program_id AND p.organization_id=v.organization_id
-            WHERE v.version_id=NEW.implementation_version_id AND v.organization_id=NEW.organization_id
-              AND v.admission_year=NEW.cohort AND p.version_id=NEW.program_version_id
+            WHERE v.version_id=item.implementation_version_id AND v.organization_id=item.organization_id
+              AND v.admission_year=item.cohort AND p.version_id=item.program_version_id AND v.status='active'
               AND NOT EXISTS (SELECT FROM prg.implementation_version newer WHERE newer.supersedes_version_id=v.version_id)
         ), 'academic_scope');
     END IF;
-    IF NEW.edition_id IS NOT NULL THEN
+    IF item.edition_id IS NOT NULL THEN
         PERFORM cur.check(EXISTS(
             SELECT FROM cur.edition e JOIN cur.document d ON (d.organization_id,d.id)=(e.organization_id,e.document_id)
-            JOIN cur.release r ON (r.organization_id,r.id)=(NEW.organization_id,NEW.curriculum_release)
-            JOIN portal.source s ON (s.organization_id,s.id)=(NEW.organization_id,NEW.source_id)
-            WHERE e.id=NEW.edition_id AND e.organization_id=NEW.organization_id
-              AND e.cohort=NEW.cohort AND e.plan_key=NEW.program_key||':plan'
-              AND e.implementation_version_id=NEW.implementation_version_id
+            JOIN cur.release r ON (r.organization_id,r.id)=(item.organization_id,item.curriculum_release)
+            JOIN portal.source s ON (s.organization_id,s.id)=(item.organization_id,item.source_id)
+            WHERE e.id=item.edition_id AND e.organization_id=item.organization_id
+              AND e.cohort=item.cohort AND e.plan_key=item.program_key||':plan'
+              AND e.implementation_version_id=item.implementation_version_id
               AND d.source_key=s.source_key AND d.origin=s.origin AND d.observed_at=s.observed_at
-              AND ((NEW.coverage='parsed' AND d.sha256=s.sha256 AND e.coverage='parsed')
-                OR (NEW.coverage='excerpt' AND d.media_type='application/json' AND e.coverage='outline'
+              AND ((item.coverage='parsed' AND d.sha256=s.sha256 AND e.coverage='parsed')
+                OR (item.coverage='excerpt' AND d.media_type='application/json' AND e.coverage='outline'
                     AND convert_from(d.payload,'UTF8')::jsonb->>'upstream_sha256'=s.sha256))
               AND e.at_revision<=r.revision AND cur.has_current_document(e.organization_id,e.document_id,r.revision)
               AND NOT EXISTS(SELECT FROM cur.edition n WHERE n.organization_id=e.organization_id
                     AND n.plan_key=e.plan_key AND n.cohort=e.cohort AND n.at_revision BETWEEN e.at_revision+1 AND r.revision)
         ), 'curriculum_scope');
     END IF;
+
+END $$;
+CREATE FUNCTION portal.card_guard() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+    PERFORM portal.validate_card(NEW);
     RETURN NEW;
 END $$;
+
+-- Existing Academic commands append successors with foreign keys to these
+-- exact predecessor rows. Lock first, then validate in a fresh RC snapshot.
+-- Either the publication precedes the change, or it detects the successor.
+CREATE FUNCTION portal.revalidate(item portal.card) RETURNS void
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+    PERFORM FROM prg.direction_version WHERE version_id=item.direction_version_id FOR UPDATE;
+    PERFORM FROM prg.program_version WHERE version_id=item.program_version_id FOR UPDATE;
+    IF item.implementation_version_id IS NOT NULL THEN
+        PERFORM FROM prg.implementation_version WHERE version_id=item.implementation_version_id FOR UPDATE;
+    END IF;
+    PERFORM portal.validate_card(item);
+END $$;
+
+-- Evaluate the union of academic owners, including implementation participants.
+-- All reads of earlier releases must also satisfy the present access policy.
+CREATE FUNCTION portal.owners(c portal.card) RETURNS uuid[]
+LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
+    SELECT ARRAY(
+        SELECT unnest(prv.canonical_owner_orgs('program',p.entity_id))
+            FROM prg.program_version p WHERE p.version_id=c.program_version_id
+        UNION
+        SELECT unnest(prv.canonical_owner_orgs('implementation',v.entity_id))
+            FROM prg.implementation_version v WHERE v.version_id=c.implementation_version_id
+        ORDER BY 1)
+$$;
+
+CREATE FUNCTION portal.partners(t text, op text, o uuid, delivery uuid, target text, obj text,
+                                rel text, state text) RETURNS void
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
+DECLARE partner uuid;
+BEGIN
+    FOR partner IN SELECT DISTINCT member FROM portal.card row_data,
+        LATERAL unnest(portal.owners(row_data)) member
+        WHERE row_data.delivery_id=delivery AND (target IS NULL OR row_data.card_key=target)
+          AND member<>o ORDER BY member LOOP
+        PERFORM portal.authorize(t,op,partner,obj,rel,state);
+    END LOOP;
+END $$;
+
 CREATE TRIGGER card_scope BEFORE INSERT ON portal.card FOR EACH ROW EXECUTE FUNCTION portal.card_guard();
 
 
 CREATE FUNCTION portal.stage(t text, o uuid, batch uuid, items jsonb) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE
-    actor uuid; row_input jsonb; adm jsonb; n integer;
+    actor uuid; row_input jsonb; adm jsonb; exam jsonb; n integer; pos integer;
     fingerprint_input text := cur.hash(items); fault text; prior portal.delivery;
 BEGIN
     actor := portal.authorize(t,'ingest',o,'batch','staging','draft');
@@ -208,6 +323,7 @@ BEGIN
     IF FOUND THEN
         IF (prior.organization_id,prior.actor_id,prior.fingerprint) IS DISTINCT FROM (o,actor,fingerprint_input)
         THEN RAISE EXCEPTION 'delivery_conflict' USING ERRCODE='23505'; END IF;
+        PERFORM portal.partners(t,'ingest',o,batch,NULL,'batch','staging','draft');
         RETURN jsonb_build_object('id',batch,'replayed',true,'issue',prior.issue,'sha256',prior.fingerprint);
     END IF;
     BEGIN
@@ -218,13 +334,28 @@ BEGIN
             PERFORM cur.check(jsonb_typeof(row_input)='object' AND
                 row_input - ARRAY['id','organization','university','program','name','code','campus','level',
                     'direction','cohort','coverage','source','admission','implementation_version_id',
-                    'edition_id','curriculum_release','program_version_id','direction_version_id'] = '{}'::jsonb AND
+                    'edition_id','curriculum_release','program_version_id','direction_version_id','observation_id','academic_decision_id'] = '{}'::jsonb AND
                 NOT EXISTS (SELECT FROM jsonb_each(row_input) WHERE
                     key NOT IN ('cohort','source','admission') AND jsonb_typeof(value)<>'string'
                     AND NOT (value='null'::jsonb AND key IN ('campus','implementation_version_id','edition_id','curriculum_release'))) AND
                 ((row_input->'cohort'='null'::jsonb) OR
                  (jsonb_typeof(row_input->'cohort')='number' AND row_input->>'cohort' ~ '^[0-9]{4}$')) AND
                 jsonb_typeof(row_input->'admission')='array','invalid_card');
+            -- Check the entire curated observation, including the programme/campus
+            -- identity and all published exam options. IDs resolved by the binder
+            -- are not part of the upstream extract.
+            PERFORM cur.check(EXISTS(
+                SELECT FROM prv.observation x JOIN gov.editorial_decision g
+                  ON g.organization_id=x.organization_id AND g.id=(row_input->>'academic_decision_id')::uuid
+                WHERE x.organization_id=o AND x.id=(row_input->>'observation_id')::uuid
+                  AND x.dataset_name='portal-intake' AND x.extraction_status='ok' AND x.epistemic_status='known'
+                  AND x.observed_at=(row_input#>>'{source,observed_at}')::timestamptz
+                  AND g.decision_kind='accept' AND g.status='effective' AND g.actor_id<>actor
+                  AND g.target_refs=ARRAY[row_input->>'id']
+                  AND g.evidence_refs=ARRAY[x.id::text,row_input#>>'{source,sha256}',row_input#>>'{source,locator}']
+                  AND x.raw_value::jsonb=(row_input-ARRAY['observation_id','academic_decision_id',
+                     'program_version_id','direction_version_id','implementation_version_id','edition_id','curriculum_release'])
+            ), 'unbound_evidence');
             INSERT INTO portal.institution VALUES(o,row_input->>'organization') ON CONFLICT DO NOTHING;
             PERFORM cur.check(EXISTS(SELECT FROM portal.institution WHERE organization_id=o AND slug=row_input->>'organization'),
                               'owner_conflict');
@@ -234,35 +365,53 @@ BEGIN
                 (row_input->>'cohort')::integer,row_input->>'coverage',portal.source_ref(o,row_input->'source'),
                 row_input#>>'{source,locator}',(row_input->>'program_version_id')::uuid,
                 (row_input->>'direction_version_id')::uuid,(row_input->>'implementation_version_id')::uuid,
-                (row_input->>'edition_id')::uuid,(row_input->>'curriculum_release')::uuid);
+                (row_input->>'edition_id')::uuid,(row_input->>'curriculum_release')::uuid,
+                (row_input->>'observation_id')::uuid,(row_input->>'academic_decision_id')::uuid);
             n := 0;
             FOR adm IN SELECT value FROM jsonb_array_elements(row_input->'admission') LOOP
-                PERFORM cur.check(jsonb_typeof(adm)='object' AND adm-ARRAY['year','statement','source']='{}'::jsonb
+                PERFORM cur.check(jsonb_typeof(adm)='object' AND adm-ARRAY['year','statement','source','exams']='{}'::jsonb
+                    AND jsonb_typeof(adm->'exams')='array'
                     AND jsonb_typeof(adm->'year')='number' AND adm->>'year'=row_input->>'cohort'
                     AND jsonb_typeof(adm->'statement')='string','campaign_scope');
                 n:=n+1;
                 INSERT INTO portal.admission VALUES(batch,row_input->>'id',n,o,(adm->>'year')::integer,
                     adm->>'statement',portal.source_ref(o,adm->'source'),adm#>>'{source,locator}');
+                pos:=0;
+                FOR exam IN SELECT value FROM jsonb_array_elements(adm->'exams') LOOP
+                    PERFORM cur.check(jsonb_typeof(exam)='object' AND
+                        exam-ARRAY['basis','funding','subject','slot','minimum_state','minimum','applicability']='{}'::jsonb
+                        AND jsonb_typeof(exam->'basis')='string' AND jsonb_typeof(exam->'subject')='string'
+                        AND jsonb_typeof(exam->'funding') IN ('null','string')
+                        AND (exam->'slot'='null' OR (jsonb_typeof(exam->'slot')='number' AND exam->>'slot' ~ '^[0-9]+$'))
+                        AND (exam->'minimum'='null' OR (jsonb_typeof(exam->'minimum')='number' AND exam->>'minimum' ~ '^[0-9]+$')),
+                        'invalid_exam');
+                    pos:=pos+1;
+                    INSERT INTO portal.exam VALUES(batch,row_input->>'id',n,pos,exam->>'basis',exam->>'funding',
+                        exam->>'subject',(exam->>'slot')::integer,exam->>'minimum_state',(exam->>'minimum')::integer,
+                        exam->>'applicability');
+                END LOOP;
             END LOOP;
         END LOOP;
     EXCEPTION WHEN data_exception OR integrity_constraint_violation THEN
         fault := CASE WHEN SQLSTATE='22023' AND SQLERRM IN
            ('invalid_card','owner_conflict','campaign_scope','curriculum_scope','source_fields',
-            'source_origin_conflict','academic_scope','empty_batch') THEN SQLERRM ELSE 'invalid_input_'||SQLSTATE END;
+            'source_origin_conflict','academic_scope','empty_batch','unbound_evidence','invalid_exam') THEN SQLERRM ELSE 'invalid_input_'||SQLSTATE END;
         INSERT INTO portal.delivery(id,organization_id,actor_id,fingerprint,payload,issue)
             VALUES(batch,o,actor,fingerprint_input,items,fault);
     END;
+    PERFORM portal.partners(t,'ingest',o,batch,NULL,'batch','staging','draft');
     RETURN jsonb_build_object('id',batch,'replayed',false,'issue',fault,'sha256',fingerprint_input);
 END $$;
 
 CREATE FUNCTION portal.review_delivery(t text, o uuid, batch uuid, fingerprint_input text, rationale text)
 RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
-DECLARE actor uuid; decision uuid; prior gov.editorial_decision;
+DECLARE actor uuid; decision uuid; prior gov.editorial_decision; reviewed_head bigint;
 BEGIN
     actor := portal.authorize(t,'decide',o,'batch','staging','draft');
     PERFORM pg_advisory_xact_lock(hashtextextended('portal:delivery:'||batch::text,0));
     PERFORM cur.check(EXISTS(SELECT FROM portal.delivery WHERE organization_id=o AND id=batch AND issue IS NULL
         AND fingerprint=fingerprint_input AND actor_id<>actor), 'invalid_delivery_review');
+    PERFORM portal.partners(t,'decide',o,batch,NULL,'batch','staging','draft');
     SELECT d.* INTO prior FROM portal.review r JOIN gov.editorial_decision d ON d.id=r.decision_id
         WHERE r.delivery_id=batch;
     IF FOUND THEN
@@ -273,7 +422,8 @@ BEGIN
     END IF;
     INSERT INTO gov.editorial_decision(organization_id,decision_kind,actor_id,rationale,target_refs,evidence_refs)
         VALUES(o,'accept',actor,rationale,ARRAY[batch::text],ARRAY[fingerprint_input]) RETURNING id INTO decision;
-    INSERT INTO portal.review VALUES(batch,decision);
+    SELECT coalesce(revision,0) INTO reviewed_head FROM portal.head WHERE singleton FOR SHARE;
+    INSERT INTO portal.review VALUES(batch,reviewed_head,decision);
     RETURN decision;
 END $$;
 
@@ -305,7 +455,7 @@ RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_te
 DECLARE
     actor uuid; top_release portal.release; existing portal.release; next_release portal.release;
     base bigint; n bigint; fingerprint_input text; doc_hash text; decision uuid; old portal.delta;
-    c portal.card; chosen portal.delta; item record; proof text;
+    c portal.card; chosen portal.delta; item record; proof text; accepted_head bigint;
 BEGIN
     PERFORM cur.check(op IN ('install','publish','revoke','rollback') AND command_key IS NOT NULL
        AND ((op='install')=(batch IS NOT NULL)) AND ((op='install')=(card_id IS NULL))
@@ -321,6 +471,8 @@ BEGIN
         o := c.organization_id;
     END IF;
     actor := portal.authorize(t,'publish',o,coalesce(card_id,'batch'),coalesce(expected::text,'initial'),'canonical');
+    PERFORM portal.partners(t,'publish',o,coalesce(batch,old.delivery_id),card_id,
+        coalesce(card_id,'batch'),coalesce(expected::text,'initial'),'canonical');
     fingerprint_input := cur.hash(jsonb_build_array(o,actor,expected,op,batch,card_id,correction,restore_from));
     SELECT * INTO existing FROM portal.release WHERE command_id=command_key;
     IF FOUND THEN
@@ -334,13 +486,19 @@ BEGIN
         IF EXISTS(SELECT FROM portal.release WHERE delivery_id=batch) THEN
             RAISE EXCEPTION 'already_installed' USING ERRCODE='23505';
         END IF;
-        SELECT r.decision_id,d.fingerprint INTO decision,proof
+        SELECT r.decision_id,d.fingerprint,r.reviewed_revision INTO decision,proof,accepted_head
           FROM portal.review r JOIN portal.delivery d ON d.id=r.delivery_id
           JOIN gov.editorial_decision g ON g.id=r.decision_id
           WHERE d.id=batch AND d.organization_id=o AND d.issue IS NULL AND g.status='effective'
             AND g.actor_id<>actor AND g.organization_id=o AND d.actor_id<>actor;
         PERFORM cur.check(decision IS NOT NULL AND EXISTS(SELECT FROM portal.card WHERE delivery_id=batch),
                           'review_required');
+        -- A caller who knows today's head UUID cannot carry an older review
+        -- past a subsequent edit of one of the reviewed cards.
+        IF EXISTS(SELECT FROM portal.card incoming JOIN portal.current_card a USING(card_key)
+            WHERE incoming.delivery_id=batch AND a.revision>accepted_head) THEN
+            RAISE EXCEPTION 'stale_review' USING ERRCODE='P0001';
+        END IF;
         -- A slug can never be reassigned to a different owner / program / intake.
         PERFORM cur.check(NOT EXISTS(
             SELECT FROM portal.card incoming JOIN portal.current_card a USING(card_key)
@@ -350,12 +508,53 @@ BEGIN
                 (incoming.organization_id,incoming.program_key,incoming.cohort)
                 IS DISTINCT FROM (prev.organization_id,prev.program_key,prev.cohort)
         ),'identity_conflict');
+        -- A re-sent old source cannot silently resurrect a retracted card,
+        -- or hide a later correction under a different delivery identifier.
+        PERFORM cur.check(NOT EXISTS(
+            SELECT FROM portal.card incoming JOIN portal.current_card a USING(card_key)
+            JOIN portal.delta d ON (d.card_key,d.revision)=(a.card_key,a.revision)
+            JOIN portal.card prev ON (prev.card_key,prev.delivery_id)=(a.card_key,d.delivery_id)
+            JOIN portal.source next_doc ON next_doc.id=incoming.source_id
+            JOIN portal.source prior_doc ON prior_doc.id=prev.source_id
+            WHERE incoming.delivery_id=batch AND (d.withdrawn OR d.note IS NOT NULL)
+              AND (prior_doc.sha256=next_doc.sha256 OR prior_doc.observed_at>=next_doc.observed_at)
+        ),'reviewed_replacement_required');
+        PERFORM cur.check(NOT EXISTS(
+            WITH raw_evidence AS (
+                SELECT delivery_id,card_key,'academic' AS purpose,source_id FROM portal.card
+                UNION ALL SELECT delivery_id,card_key,'admission',source_id FROM portal.admission
+            ), evidence AS (
+                SELECT DISTINCT ON (e.delivery_id,e.card_key,e.purpose,s.source_key)
+                    e.delivery_id,e.card_key,e.purpose,s.source_key,s.observed_at,
+                    array_agg(DISTINCT s.sha256 ORDER BY s.sha256) AS hashes
+                FROM raw_evidence e JOIN portal.source s ON s.id=e.source_id
+                WHERE e.delivery_id=batch OR EXISTS (SELECT FROM portal.delta active
+                    JOIN portal.current_card a USING (card_key,revision)
+                    JOIN portal.card entry ON entry.card_key=a.card_key AND entry.delivery_id=batch
+                    WHERE active.delivery_id=e.delivery_id AND active.card_key=e.card_key)
+                GROUP BY 1,2,3,4,5 ORDER BY 1,2,3,4,5 DESC
+            )
+            SELECT FROM evidence incoming JOIN portal.current_card a USING(card_key)
+            JOIN portal.delta d ON (d.card_key,d.revision)=(a.card_key,a.revision)
+            JOIN evidence prev ON (prev.card_key,prev.delivery_id)=(a.card_key,d.delivery_id)
+            WHERE incoming.delivery_id=batch AND (prev.purpose,prev.source_key)=(incoming.purpose,incoming.source_key)
+              AND (prev.observed_at>incoming.observed_at OR
+                (prev.observed_at=incoming.observed_at AND prev.hashes<>incoming.hashes))
+        ),'older_or_ambiguous_evidence');
+        PERFORM portal.revalidate(current_row) FROM portal.card current_row
+            WHERE current_row.delivery_id=batch ORDER BY current_row.program_version_id,current_row.card_key;
         FOR item IN SELECT DISTINCT curriculum_release FROM portal.card WHERE delivery_id=batch LOOP
             PERFORM portal.lock_curriculum(o,item.curriculum_release);
         END LOOP;
+        INSERT INTO portal.plan_projection
+            SELECT incoming_card.organization_id,incoming_card.curriculum_release,incoming_card.edition_id,portal.derive_route(incoming_card),
+                   portal.terms(incoming_card.organization_id,incoming_card.edition_id)
+            FROM portal.card incoming_card WHERE incoming_card.delivery_id=batch AND incoming_card.edition_id IS NOT NULL
+            ON CONFLICT DO NOTHING;
     ELSE
         IF old.withdrawn THEN RAISE EXCEPTION 'withdrawn_program' USING ERRCODE='P0002'; END IF;
         PERFORM portal.authorize(t,'edit',o,card_id,expected::text,'canonical');
+        PERFORM portal.partners(t,'edit',o,old.delivery_id,card_id,card_id,expected::text,'canonical');
         SELECT sha256 INTO STRICT doc_hash FROM portal.source WHERE id=c.source_id;
         proof:=doc_hash;
         IF op='publish' THEN
@@ -364,6 +563,7 @@ BEGIN
                 AND jsonb_typeof(correction->'locator')='string' AND jsonb_typeof(correction->'note')='string'
                 AND length(btrim(correction->>'locator')) BETWEEN 1 AND 240
                 AND length(btrim(correction->>'note')) BETWEEN 1 AND 500
+                AND jsonb_typeof(correction->'source_sha256')='string'
                 AND correction->>'source_sha256'=doc_hash,'invalid_source_correction');
         ELSIF op='rollback' THEN
             SELECT d.* INTO chosen FROM portal.delta d JOIN portal.release r ON r.id=restore_from
@@ -371,8 +571,12 @@ BEGIN
             PERFORM cur.check(FOUND AND NOT chosen.withdrawn AND chosen.delivery_id=old.delivery_id
                               AND chosen.revision<old.revision,'invalid_rollback');
             PERFORM portal.authorize(t,'read',o,card_id,restore_from::text,'history');
+            PERFORM portal.partners(t,'read',o,old.delivery_id,card_id,card_id,restore_from::text,'history');
         END IF;
-        IF op<>'revoke' THEN PERFORM portal.lock_curriculum(o,c.curriculum_release); END IF;
+        IF op<>'revoke' THEN
+            PERFORM portal.revalidate(c);
+            PERFORM portal.lock_curriculum(o,c.curriculum_release);
+        END IF;
         INSERT INTO gov.editorial_decision(organization_id,decision_kind,actor_id,rationale,target_refs,evidence_refs,
                                           before_value,after_value)
            VALUES(o,CASE WHEN op='revoke' THEN 'retract' ELSE 'correct' END,actor,
@@ -400,6 +604,8 @@ BEGIN
     UPDATE portal.head SET revision=n WHERE singleton;
     INSERT INTO portal.outbox(release_id,event_type) VALUES(next_release.id,op);
     PERFORM portal.authorize(t,'publish',o,coalesce(card_id,'batch'),coalesce(expected::text,'initial'),'canonical');
+    PERFORM portal.partners(t,'publish',o,coalesce(batch,old.delivery_id),card_id,
+        coalesce(card_id,'batch'),coalesce(expected::text,'initial'),'canonical');
     RETURN portal.receipt(next_release,card_id,false);
 END $$;
 
@@ -412,16 +618,26 @@ CREATE FUNCTION portal.summary(c portal.card, d portal.delta, rel uuid) RETURNS 
 LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
     SELECT jsonb_build_object(
         'id',c.card_key,'organization',i.slug,'program',c.program_key,'university',c.university,
+        'review_decision_id',review.decision_id,'program_version_id',c.program_version_id,
+        'direction_version_id',c.direction_version_id,'implementation_version_id',c.implementation_version_id,
+        'curriculum_release',c.curriculum_release,
         'code',c.code,'name',c.title,'campus',c.campus,'level',c.level_code,'direction',c.direction,
         'cohort',c.cohort,'release_id',rel,'coverage',c.coverage,
         'source',portal.source_info(s,coalesce(d.locator,c.locator)),
         'editorial',CASE WHEN d.note IS NOT NULL THEN
             jsonb_build_object('note',d.note,'locator',d.locator,'decision_id',d.decision_id) END,
         'admission',coalesce((SELECT jsonb_agg(jsonb_build_object('year',a.campaign_year,
-            'statement',a.statement,'source',portal.source_info(proof,a.locator)) ORDER BY a.ordinal)
+            'statement',a.statement,'source',portal.source_info(proof,a.locator),
+            'exams',coalesce((SELECT jsonb_agg(jsonb_build_object(
+                'basis',e.basis,'funding',e.funding,'subject',e.subject,'slot',e.slot,
+                'minimum_state',e.minimum_state,'minimum',e.minimum,'applicability',e.applicability)
+                ORDER BY e.ordinal) FROM portal.exam e
+                WHERE (e.delivery_id,e.card_key,e.admission_ordinal)=(a.delivery_id,a.card_key,a.ordinal)),'[]'::jsonb)
+            ) ORDER BY a.ordinal)
             FROM portal.admission a JOIN portal.source proof ON proof.id=a.source_id
             WHERE (a.delivery_id,a.card_key)=(c.delivery_id,c.card_key)),'[]'::jsonb))
-    FROM portal.source s, portal.institution i WHERE s.id=c.source_id AND i.organization_id=c.organization_id
+    FROM portal.source s, portal.institution i, portal.review review
+    WHERE s.id=c.source_id AND i.organization_id=c.organization_id AND review.delivery_id=c.delivery_id
 $$;
 
 CREATE FUNCTION portal.terms(o uuid, edition uuid) RETURNS jsonb
@@ -439,11 +655,22 @@ LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
     ) AS by_item
 $$;
 
+CREATE FUNCTION portal.derive_route(c portal.card) RETURNS jsonb
+LANGUAGE plpgsql STABLE SET search_path=pg_catalog,pg_temp SET timezone='UTC' AS $$
+DECLARE snap jsonb; edition_data jsonb;
+BEGIN
+    snap:=cur.snapshot(c.organization_id,c.curriculum_release,c.program_key||':plan',NULL);
+    SELECT value INTO edition_data FROM jsonb_array_elements(snap->'editions')
+        WHERE value->>'id'=c.edition_id::text;
+    PERFORM cur.check(edition_data IS NOT NULL AND snap->>'status'='ready','missing_edition');
+    RETURN jsonb_build_object('edition',edition_data,'requirements',snap->'requirements');
+END $$;
+
 CREATE FUNCTION portal.card_at(t text, card_id text, historical uuid, expected uuid, with_terms boolean)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET timezone='UTC' AS $$
 DECLARE
     base bigint; rel portal.release; d portal.delta; c portal.card; scope_status text;
-    snap jsonb; edition_data jsonb; plan_data jsonb;
+    plan_data jsonb;
 BEGIN
     IF historical IS NULL THEN
         SELECT revision INTO base FROM portal.head WHERE singleton FOR SHARE;
@@ -466,74 +693,105 @@ BEGIN
     PERFORM portal.authorize(t,'read',c.organization_id,card_id,rel.id::text,scope_status);
     IF c.edition_id IS NOT NULL THEN
         IF historical IS NULL THEN PERFORM portal.lock_curriculum(c.organization_id,c.curriculum_release); END IF;
-        snap:=cur.snapshot(c.organization_id,c.curriculum_release,c.program_key||':plan',NULL);
-        SELECT value INTO edition_data FROM jsonb_array_elements(snap->'editions')
-            WHERE value->>'id'=c.edition_id::text;
-        PERFORM cur.check(edition_data IS NOT NULL AND snap->>'status'='ready','missing_edition');
-        plan_data:=jsonb_build_object('edition',edition_data,'requirements',snap->'requirements',
-            'terms',CASE WHEN with_terms THEN portal.terms(c.organization_id,c.edition_id) END);
+        SELECT CASE WHEN with_terms THEN p.route||jsonb_build_object('terms',p.terms) ELSE p.route END
+            INTO STRICT plan_data FROM portal.plan_projection p
+            WHERE (p.organization_id,p.curriculum_release,p.edition_id)=
+                  (c.organization_id,c.curriculum_release,c.edition_id);
     END IF;
     PERFORM portal.authorize(t,'read',c.organization_id,card_id,rel.id::text,scope_status);
+    PERFORM portal.partners(t,'read',c.organization_id,c.delivery_id,card_id,card_id,rel.id::text,scope_status);
     RETURN portal.summary(c,d,rel.id)||jsonb_build_object('plan',plan_data);
 END $$;
 
-CREATE FUNCTION portal.catalog(t text, query_string text, slug_filter text, year_filter integer, max_rows integer)
+-- Set equivalent of gov._access_reason for the one list endpoint. An explicit
+-- object grant can retrieve one item but must not reveal a list or its facets.
+-- The caller holds the global gate and checks the session and grants twice.
+CREATE FUNCTION portal.visible_organizations(t text, rel uuid) RETURNS uuid[]
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
+DECLARE s record; today date:=(clock_timestamp() AT TIME ZONE 'UTC')::date; allowed uuid[];
+BEGIN
+    SELECT * INTO s FROM gov._resolve_session(t);
+    IF s.authorization_version IS DISTINCT FROM gov.ensure_global_epoch() THEN
+        RAISE EXCEPTION 'stale_epoch' USING ERRCODE='42501';
+    END IF;
+    WITH grants AS MATERIALIZED (
+        SELECT g.organization_scope_kind kind, g.organization_scope_value org
+        FROM gov.permission_grant g WHERE (g.actor_id=s.actor_id OR g.role_code=ANY(s.roles))
+            AND g.permission_code='read' AND g.object_scope_kind='unrestricted'
+            AND gov._scope_matches(g.module_scope_kind,g.module_scope_value,'portal')
+            AND gov._scope_matches(g.release_scope_kind,g.release_scope_value,rel::text)
+            AND gov._scope_matches(g.operation_scope_kind,g.operation_scope_value,'read')
+            AND gov._scope_matches(g.data_status_scope_kind,g.data_status_scope_value,'public')
+            AND g.status='active' AND g.revoked_at IS NULL
+            AND (g.valid_from<=today OR (g.valid_from_open AND g.valid_from IS NULL))
+            AND (g.valid_to>today OR (g.valid_to_open AND g.valid_to IS NULL))
+    ) SELECT array_agg(organization_id ORDER BY organization_id) INTO allowed FROM core.organization AS registered(organization_id)
+       WHERE EXISTS(SELECT FROM grants WHERE kind='unrestricted')
+          OR organization_id::text IN (SELECT org FROM grants WHERE kind='explicit');
+    IF allowed IS NULL THEN RAISE EXCEPTION 'access_denied' USING ERRCODE='42501'; END IF;
+    RETURN allowed;
+END $$;
+
+CREATE FUNCTION portal.catalog(t text, query_string text, slug_filter text, year_filter integer,
+                               max_rows integer, after_key text DEFAULT NULL, expected uuid DEFAULT NULL)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp SET timezone='UTC' AS $$
 DECLARE
-    base bigint; rel portal.release; visible uuid[]:='{}'; organization uuid; item record; result jsonb;
+    base bigint; rel portal.release; visible uuid[]; result jsonb;
 BEGIN
-    PERFORM cur.check((max_rows IS NULL OR max_rows BETWEEN 1 AND 500)
+    max_rows:=coalesce(max_rows,100);
+    PERFORM cur.check(max_rows BETWEEN 1 AND 500
+        AND (after_key IS NULL OR (expected IS NOT NULL AND after_key ~ '^[a-zA-Z0-9_-]{1,160}$'))
         AND (year_filter IS NULL OR year_filter BETWEEN 1900 AND 2300)
         AND coalesce(length(query_string),0)<=320,'invalid_search');
     SELECT revision INTO base FROM portal.head WHERE singleton FOR SHARE;
     SELECT * INTO rel FROM portal.release WHERE revision=base;
     IF NOT FOUND THEN RAISE EXCEPTION 'catalog_unavailable' USING ERRCODE='P0001'; END IF;
-    -- A list requires an unrestricted object grant. An explicit grant can
-    -- retrieve its one card but can never infer other cards from a facet.
-    -- Only current, applicable grants participate in the discovery query.
-    FOR organization IN SELECT organization_id FROM portal.institution ORDER BY organization_id LOOP
-        IF NOT EXISTS (
-            SELECT FROM gov._resolve_session(t) s JOIN gov.permission_grant g
-            ON (g.actor_id=s.actor_id OR g.role_code=ANY(s.roles))
-            WHERE g.permission_code='read' AND g.object_scope_kind='unrestricted'
-            AND gov._scope_matches(g.organization_scope_kind,g.organization_scope_value,organization::text)
-            AND gov._scope_matches(g.module_scope_kind,g.module_scope_value,'portal')
-            AND gov._scope_matches(g.release_scope_kind,g.release_scope_value,rel.id::text)
-            AND gov._scope_matches(g.operation_scope_kind,g.operation_scope_value,'read')
-            AND gov._scope_matches(g.data_status_scope_kind,g.data_status_scope_value,'public')
-            AND g.status='active' AND g.revoked_at IS NULL
-            AND (g.valid_from<=current_date OR (g.valid_from_open AND g.valid_from IS NULL))
-            AND (g.valid_to>current_date OR (g.valid_to_open AND g.valid_to IS NULL))
-        ) THEN CONTINUE; END IF;
-        BEGIN
-            PERFORM portal.authorize(t,'read',organization,'catalog',rel.id::text,'public');
-            visible:=array_append(visible,organization);
-        EXCEPTION WHEN insufficient_privilege THEN
-            CONTINUE;
-        END;
-    END LOOP;
-    IF cardinality(visible)=0 THEN RAISE EXCEPTION 'access_denied' USING ERRCODE='42501'; END IF;
-    FOR item IN SELECT DISTINCT c.organization_id,c.curriculum_release
-        FROM portal.current_card a JOIN portal.delta d USING(card_key,revision)
-        JOIN portal.card c USING(card_key,delivery_id)
-        WHERE NOT d.withdrawn AND c.curriculum_release IS NOT NULL AND c.organization_id=ANY(visible)
-        ORDER BY 1,2 LOOP
-        PERFORM portal.lock_curriculum(item.organization_id,item.curriculum_release);
-    END LOOP;
+    IF expected IS NOT NULL AND rel.id IS DISTINCT FROM expected THEN
+        RAISE EXCEPTION 'stale_release' USING ERRCODE='P0001';
+    END IF;
+    PERFORM pg_advisory_xact_lock_shared(hashtextextended('gov:access:global',0));
+    visible:=portal.visible_organizations(t,rel.id);
+    PERFORM pg_advisory_xact_lock_shared(hashtextextended('gov:access:org:'||org::text,0))
+        FROM unnest(visible) AS owners(org) ORDER BY org;
+    -- The common validator also checks transaction isolation and attached runs.
+    PERFORM portal.authorize(t,'read',visible[1],'catalog',rel.id::text,'public');
+    PERFORM FROM cur.head h WHERE h.organization_id=ANY(visible) ORDER BY h.organization_id FOR SHARE;
     WITH allowed AS MATERIALIZED (
         SELECT c,d,i.slug FROM portal.current_card a JOIN portal.delta d USING(card_key,revision)
         JOIN portal.card c USING(card_key,delivery_id) JOIN portal.institution i USING(organization_id)
+        JOIN prg.program_version pv ON pv.version_id=c.program_version_id
+        LEFT JOIN prg.implementation_version iv ON iv.version_id=c.implementation_version_id
         WHERE NOT d.withdrawn AND c.organization_id=ANY(visible)
-
-    ), matches AS (
+          AND NOT EXISTS (SELECT FROM prg.program_owner po WHERE po.program_id=pv.entity_id
+                          AND NOT po.organization_id=ANY(visible))
+          AND NOT EXISTS (SELECT FROM prg.program_version v WHERE v.entity_id=pv.entity_id
+                          AND NOT v.organization_id=ANY(visible))
+          AND NOT EXISTS (SELECT FROM prg.implementation_participant ip WHERE ip.implementation_id=iv.entity_id
+                          AND NOT ip.organization_id=ANY(visible))
+          AND (iv.entity_id IS NULL OR (
+               NOT EXISTS (SELECT FROM prg.implementation_version v WHERE v.entity_id=iv.entity_id AND
+                 (v.standard_id IS NOT NULL OR v.joint_agreement_id IS NOT NULL OR v.profile_id IS NOT NULL
+                  OR NOT v.organization_id=ANY(visible)))
+               AND NOT EXISTS (SELECT FROM prg.implementation_unit u WHERE u.implementation_id=iv.entity_id)
+               AND NOT EXISTS (SELECT FROM prg.implementation_campus x WHERE x.implementation_id=iv.entity_id))
+               OR portal.owners(c)<@visible)
+          AND (c.curriculum_release IS NULL OR EXISTS(
+             SELECT FROM cur.head h JOIN cur.release r ON (r.organization_id,r.id)=(h.organization_id,h.active_release)
+             WHERE h.organization_id=c.organization_id AND r.id=c.curriculum_release AND h.revision=r.revision))
+    ), candidates AS MATERIALIZED (
         SELECT * FROM allowed WHERE (slug_filter IS NULL OR slug=slug_filter)
+         AND (after_key IS NULL OR (c).card_key>after_key)
          AND (year_filter IS NULL OR (c).cohort=year_filter)
          AND (nullif(btrim(query_string),'') IS NULL OR strpos(
              lower(concat_ws(' ',(c).title,(c).code,(c).university,(c).direction,(c).campus,slug) COLLATE "und-x-icu"),
              lower(btrim(query_string) COLLATE "und-x-icu"))>0)
-        ORDER BY (c).card_key LIMIT max_rows
+        ORDER BY (c).card_key LIMIT max_rows+1
+    ), matches AS MATERIALIZED (
+        SELECT * FROM candidates ORDER BY (c).card_key LIMIT max_rows
     )
     SELECT jsonb_build_object('release_id',rel.id,'manifest_sha256',rel.manifest_sha256,
+        'next_after',CASE WHEN (SELECT count(*) FROM candidates)>max_rows
+            THEN (SELECT max((c).card_key) FROM matches) END,
         'items',coalesce((SELECT jsonb_agg(portal.summary(m.c,m.d,rel.id) ORDER BY (m.c).card_key)
             FROM matches m),'[]'::jsonb),
         'facets',jsonb_build_object(
@@ -541,9 +799,9 @@ BEGIN
                 ORDER BY slug) FROM (SELECT slug,min((c).university) AS title FROM allowed GROUP BY slug) u),'[]'::jsonb),
             'years',coalesce((SELECT jsonb_agg(DISTINCT (c).cohort ORDER BY (c).cohort)
                 FROM allowed WHERE (c).cohort IS NOT NULL),'[]'::jsonb))) INTO result;
-    FOREACH organization IN ARRAY visible LOOP
-        PERFORM portal.authorize(t,'read',organization,'catalog',rel.id::text,'public');
-    END LOOP;
+    IF visible IS DISTINCT FROM portal.visible_organizations(t,rel.id) THEN
+        RAISE EXCEPTION 'stale_permissions' USING ERRCODE='42501';
+    END IF;
     RETURN result;
 END $$;
 
@@ -565,4 +823,5 @@ GRANT EXECUTE ON FUNCTION portal.stage(text,uuid,uuid,jsonb) TO andromeda_db2_im
 GRANT EXECUTE ON FUNCTION portal.review_delivery(text,uuid,uuid,text,text) TO andromeda_db2_reviewer;
 GRANT EXECUTE ON FUNCTION portal.activate(text,uuid,uuid,uuid,text,uuid,text,jsonb,uuid) TO andromeda_db2_editor;
 GRANT EXECUTE ON FUNCTION portal.card_at(text,text,uuid,uuid,boolean) TO andromeda_db2_reader,andromeda_db2_editor;
-GRANT EXECUTE ON FUNCTION portal.catalog(text,text,text,integer,integer) TO andromeda_db2_reader,andromeda_db2_editor;
+GRANT EXECUTE ON FUNCTION portal.catalog(text,text,text,integer,integer,text,uuid) TO andromeda_db2_reader,andromeda_db2_editor;
+GRANT EXECUTE ON FUNCTION portal.academic_binding(text,uuid,text,text) TO andromeda_db2_editor;

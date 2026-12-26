@@ -1,4 +1,5 @@
 """One immutable v1 publication per request, including cursor and link validation."""
+
 from __future__ import annotations
 
 import base64
@@ -24,28 +25,38 @@ class CompatQueries:
     def _get(self, kind, key):
         found = self.reader.get(kind, key)
         if found is None:
-            raise ApiReadError(404, "record_not_found", "The requested record was not found.")
+            raise ApiReadError(
+                404, "record_not_found", "The requested record was not found."
+            )
         return found
 
     def _page(self, kind, limit, cursor, **filters):
         criteria = {key: value for key, value in filters.items() if value is not None}
         for field, collection in (
-            ("direction_key", "directions"), ("program_key", "programs"),
-            ("study_plan_key", "plans"), ("campaign_key", "campaigns"),
+            ("direction_key", "directions"),
+            ("program_key", "programs"),
+            ("study_plan_key", "plans"),
+            ("campaign_key", "campaigns"),
         ):
             if field in criteria:
                 self._get(collection, criteria[field])
         release_key = self.reader.metadata["release_key"]
-        scope = hashlib.sha256(repr((release_key, kind, sorted(criteria.items()))).encode()).hexdigest()
+        scope = hashlib.sha256(
+            repr((release_key, kind, sorted(criteria.items()))).encode()
+        ).hexdigest()
         after = None
         if cursor:
             try:
-                raw = base64.b64decode(cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True)
+                raw = base64.b64decode(
+                    cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True
+                )
                 given, after = raw.decode().split(":", 1)
                 if given != scope or not after or "\0" in after or len(after) > 512:
                     raise ValueError
             except (ValueError, UnicodeError, binascii.Error) as error:
-                raise InvalidCursorError("cursor does not match the query and release") from error
+                raise InvalidCursorError(
+                    "cursor does not match the query and release"
+                ) from error
         data = self.reader.read(kind, criteria, None, after, limit)
         items = data["items"][:limit]
         following = None
@@ -54,8 +65,12 @@ class CompatQueries:
             following = base64.urlsafe_b64encode(last).decode().rstrip("=")
         return {
             "items": items,
-            "page": {"limit": limit, "next_cursor": following,
-                     "total_count": data["total"], "release_key": release_key},
+            "page": {
+                "limit": limit,
+                "next_cursor": following,
+                "total_count": data["total"],
+                "release_key": release_key,
+            },
         }
 
     def direction(self, key):
@@ -83,13 +98,17 @@ class CompatQueries:
         return self._page("plans", limit, cursor, program_key=program_key)
 
     def curriculum_items(self, plan_key, limit, cursor, semester=None):
-        return self._page("items", limit, cursor, study_plan_key=plan_key, semester=semester)
+        return self._page(
+            "items", limit, cursor, study_plan_key=plan_key, semester=semester
+        )
 
     def campaign(self, key):
         return self._get("campaigns", key)
 
     def campaigns(self, limit, cursor, year=None, education_level=None):
-        return self._page("campaigns", limit, cursor, year=year, education_level=education_level)
+        return self._page(
+            "campaigns", limit, cursor, year=year, education_level=education_level
+        )
 
     def campaign_offerings(self, key, limit, cursor):
         return self._page("offerings", limit, cursor, campaign_key=key)
@@ -101,8 +120,13 @@ class CompatQueries:
         return self._get("requirements", key)
 
     def requirements(self, limit, cursor, campaign_key=None, direction_key=None):
-        return self._page("requirements", limit, cursor, campaign_key=campaign_key,
-                          direction_key=direction_key)
+        return self._page(
+            "requirements",
+            limit,
+            cursor,
+            campaign_key=campaign_key,
+            direction_key=direction_key,
+        )
 
     def tuition(self, limit, cursor, direction_code=None):
         return self._page("tuition", limit, cursor, direction_code=direction_code)
@@ -121,13 +145,23 @@ class CompatQueries:
 
     def subject_taxonomy(self, taxonomy_key, taxonomy_version):
         taxonomy = self._get("taxonomy", "current")
-        if (taxonomy_key, taxonomy_version) != (taxonomy["taxonomy_key"], taxonomy["taxonomy_version"]):
-            raise ApiReadError(404, "taxonomy_not_found", "The subject taxonomy was not found.")
+        if (taxonomy_key, taxonomy_version) != (
+            taxonomy["taxonomy_key"],
+            taxonomy["taxonomy_version"],
+        ):
+            raise ApiReadError(
+                404, "taxonomy_not_found", "The subject taxonomy was not found."
+            )
         return taxonomy
 
     def competition_pools(self, limit, cursor, campaign_key=None, direction_code=None):
-        return self._page("pools", limit, cursor, campaign_key=campaign_key,
-                          direction_code=direction_code)
+        return self._page(
+            "pools",
+            limit,
+            cursor,
+            campaign_key=campaign_key,
+            direction_code=direction_code,
+        )
 
     def place_quotas(self, limit, cursor, campaign_key=None):
         return self._page("quotas", limit, cursor, campaign_key=campaign_key)

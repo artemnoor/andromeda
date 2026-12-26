@@ -13,4 +13,6 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    raise RuntimeError("Restore a verified backup to remove the projection and saved results.")
+    raise RuntimeError(
+        "Restore a verified backup to remove the projection and saved results."
+    )

@@ -1,4 +1,5 @@
 """Start only child processes on loopback. Keep browser credentials out of the web server."""
+
 from __future__ import annotations
 
 import contextlib
@@ -17,16 +18,42 @@ from . import Sandbox, need
 
 def local_env():
     allow = {
-        "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP", "TMPDIR", "PATH", "PATHEXT",
-        "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH", "HOME", "LANG",
-        "LC_ALL", "PLAYWRIGHT_BROWSERS_PATH", "PROGRAMFILES", "PROGRAMFILES(X86)", "SYSTEMDRIVE",
+        "SYSTEMROOT",
+        "WINDIR",
+        "COMSPEC",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "PATH",
+        "PATHEXT",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "HOME",
+        "LANG",
+        "LC_ALL",
+        "PLAYWRIGHT_BROWSERS_PATH",
+        "PROGRAMFILES",
+        "PROGRAMFILES(X86)",
+        "SYSTEMDRIVE",
     }
-    return {**{k:v for k,v in os.environ.items() if k.upper() in allow},
-            "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1", "NO_PROXY": "127.0.0.1,localhost"}
+    return {
+        **{k: v for k, v in os.environ.items() if k.upper() in allow},
+        "PYTHONUTF8": "1",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "NO_PROXY": "127.0.0.1,localhost",
+    }
 
 
 def web_env(api):
-    return {**local_env(), "VITE_ANDROMEDA_DB2":"1", "API_PROXY_TARGET":api, "SEO_API_ORIGIN":api}
+    return {
+        **local_env(),
+        "VITE_ANDROMEDA_DB2": "1",
+        "API_PROXY_TARGET": api,
+        "SEO_API_ORIGIN": api,
+    }
 
 
 def node():
@@ -49,8 +76,15 @@ def origin(port):
 def child(cmd, cwd, env, log):
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     with log.open("ab") as dest:
-        proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                                stdout=dest, stderr=subprocess.STDOUT, creationflags=flags)
+        proc = subprocess.Popen(
+            cmd,
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=dest,
+            stderr=subprocess.STDOUT,
+            creationflags=flags,
+        )
         try:
             yield proc
         finally:
@@ -67,19 +101,27 @@ def ready(proc, base, expected):
     until = time.monotonic() + 60
     client = request.build_opener(request.ProxyHandler({}))
     while time.monotonic() < until:
-        need(proc.poll() is None, "A service failed to start. Inspect the private sandbox logs")
+        need(
+            proc.poll() is None,
+            "A service failed to start. Inspect the private sandbox logs",
+        )
         try:
             with client.open(base + "/api/v2/programs", timeout=4) as response:
-                need(response.headers.get("x-db-mode") == "db2" and
-                     json.load(response)["release_id"] == expected, "Unexpected service release")
+                need(
+                    response.headers.get("x-db-mode") == "db2"
+                    and json.load(response)["release_id"] == expected,
+                    "Unexpected service release",
+                )
                 return
         except (error.URLError, TimeoutError, ConnectionError):
-            time.sleep(.2)
+            time.sleep(0.2)
     raise RuntimeError("The service is not ready. Inspect the private sandbox logs")
 
 
 @contextlib.contextmanager
-def application(s: Sandbox, product: Path, api_port=8181, web_port=4181, *, build=False):
+def application(
+    s: Sandbox, product: Path, api_port=8181, web_port=4181, *, build=False
+):
     """Run the same installed API and production React build used by acceptance."""
     s.start()
     s.verify()
@@ -92,36 +134,84 @@ def application(s: Sandbox, product: Path, api_port=8181, web_port=4181, *, buil
         check_port(port)
     expected = s.portal().catalog()["release_id"]
     api, site = origin(api_port), origin(web_port)
-    cmd = [sys.executable, "-m", "uvicorn", "andromeda_api.main:app", "--host", "127.0.0.1",
-           "--port", str(api_port), "--no-proxy-headers", "--no-access-log"]
-    with child(cmd, s.home, {**local_env(), **s.api_environment()}, s.home/"api.log") as backend:
+    cmd = [
+        sys.executable,
+        "-m",
+        "uvicorn",
+        "andromeda_api.main:app",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        str(api_port),
+        "--no-proxy-headers",
+        "--no-access-log",
+    ]
+    with child(
+        cmd, s.home, {**local_env(), **s.api_environment()}, s.home / "api.log"
+    ) as backend:
         ready(backend, api, expected)
         if build:
             npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
             need(npm, "Install npm")
-            with (s.home/"build.log").open("ab") as out:
-                rc = subprocess.run([npm, "run", "build"], cwd=web, env=web_env(api),
-                                    stdout=out, stderr=subprocess.STDOUT, timeout=600).returncode
+            with (s.home / "build.log").open("ab") as out:
+                rc = subprocess.run(
+                    [npm, "run", "build"],
+                    cwd=web,
+                    env=web_env(api),
+                    check=False,
+                    stdout=out,
+                    stderr=subprocess.STDOUT,
+                    timeout=600,
+                ).returncode
                 need(rc == 0, "Web build failed. Inspect the private build log")
-        need((web/"build/client/index.html").is_file(), "Build the frontend in DB2 mode first")
-        cmd = [node(), str(vite), "preview", "--host", "127.0.0.1", "--port", str(web_port), "--strictPort"]
-        with child(cmd, web, web_env(api), s.home/"web.log") as frontend:
+        need(
+            (web / "build/client/index.html").is_file(),
+            "Build the frontend in DB2 mode first",
+        )
+        cmd = [
+            node(),
+            str(vite),
+            "preview",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(web_port),
+            "--strictPort",
+        ]
+        with child(cmd, web, web_env(api), s.home / "web.log") as frontend:
             ready(frontend, site, expected)
             yield api, site, (backend, frontend)
 
 
 def browser(s: Sandbox, product: Path, port: int, report: Path, *, modes=()):
-    flags = {"readonly":"DB2_READ_ONLY", "after":"DB2_AFTER_REVOKE", "spb":"DB2_SPB_ONLY",
-             "full":"DB2_FULL", "profile":"DB2_PROFILE_ONLY"}
+    flags = {
+        "readonly": "DB2_READ_ONLY",
+        "after": "DB2_AFTER_REVOKE",
+        "spb": "DB2_SPB_ONLY",
+        "full": "DB2_FULL",
+        "profile": "DB2_PROFILE_ONLY",
+    }
     s.verify()
     need(1024 <= port <= 65535, "Invalid web port")
     report = report.resolve()
-    need(not report.exists() and report.parent.is_dir(), "Use a fresh browser report path")
-    env = {**local_env(), "WEB_ORIGIN":origin(port), "DB2_WEB_REPORT":str(report),
-           **{flags[m]:"1" for m in modes}}
-    if not set(modes).intersection(("readonly","spb","profile")):
+    need(
+        not report.exists() and report.parent.is_dir(),
+        "Use a fresh browser report path",
+    )
+    env = {
+        **local_env(),
+        "WEB_ORIGIN": origin(port),
+        "DB2_WEB_REPORT": str(report),
+        **{flags[m]: "1" for m in modes},
+    }
+    if not set(modes).intersection(("readonly", "spb", "profile")):
         env.update(s.browser_environment())
-    subprocess.run([node(), "scripts/accept-db2.mjs"], env=env,
-                   cwd=product.resolve()/"frontend", check=True, timeout=360)
+    subprocess.run(
+        [node(), "scripts/accept-db2.mjs"],
+        env=env,
+        cwd=product.resolve() / "frontend",
+        check=True,
+        timeout=360,
+    )
     need(report.is_file(), "No browser report")
     return json.loads(report.read_bytes())

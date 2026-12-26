@@ -15,6 +15,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
+
 from .base import Base
 
 compat_publication = Table(
@@ -133,6 +134,13 @@ portal_card = Table(
     Column("implementation_version_id", UUID, nullable=True),
     Column("edition_id", UUID, nullable=True),
     Column("curriculum_release", UUID, nullable=True),
+    Column("observation_id", UUID, nullable=False),
+    Column("academic_decision_id", UUID, nullable=False),
+    ForeignKeyConstraint(
+        ["academic_decision_id"],
+        ["gov.editorial_decision.id"],
+        name="card_academic_decision_id_fkey",
+    ),
     ForeignKeyConstraint(
         ["direction_version_id"],
         ["prg.direction_version.version_id"],
@@ -142,6 +150,9 @@ portal_card = Table(
         ["implementation_version_id"],
         ["prg.implementation_version.version_id"],
         name="card_implementation_version_id_fkey",
+    ),
+    ForeignKeyConstraint(
+        ["observation_id"], ["prv.observation.id"], name="card_observation_id_fkey"
     ),
     ForeignKeyConstraint(
         ["organization_id", "curriculum_release"],
@@ -236,6 +247,46 @@ portal_delta = Table(
     PrimaryKeyConstraint(*["card_key", "revision"], name="delta_pkey"),
     schema="portal",
 )
+portal_exam = Table(
+    "exam",
+    Base.metadata,
+    Column("delivery_id", UUID, nullable=False),
+    Column("card_key", Text, nullable=False),
+    Column("admission_ordinal", Integer, nullable=False),
+    Column("ordinal", Integer, nullable=False),
+    Column("basis", Text, nullable=False),
+    Column("funding", Text, nullable=True),
+    Column("subject", Text, nullable=False),
+    Column("slot", Integer, nullable=True),
+    Column("minimum_state", Text, nullable=False),
+    Column("minimum", Integer, nullable=True),
+    Column("applicability", Text, nullable=False),
+    ForeignKeyConstraint(
+        ["delivery_id", "card_key", "admission_ordinal"],
+        [
+            "portal.admission.delivery_id",
+            "portal.admission.card_key",
+            "portal.admission.ordinal",
+        ],
+        name="exam_delivery_id_card_key_admission_ordinal_fkey",
+    ),
+    PrimaryKeyConstraint(
+        *["delivery_id", "card_key", "admission_ordinal", "ordinal"], name="exam_pkey"
+    ),
+    UniqueConstraint(
+        *[
+            "delivery_id",
+            "card_key",
+            "admission_ordinal",
+            "basis",
+            "funding",
+            "subject",
+        ],
+        name="exam_delivery_id_card_key_admission_ordinal_basis_funding_s_key",
+        postgresql_nulls_not_distinct=True,
+    ),
+    schema="portal",
+)
 portal_head = Table(
     "head",
     Base.metadata,
@@ -271,6 +322,30 @@ portal_outbox = Table(
         ["release_id"], ["portal.release.id"], name="outbox_release_id_fkey"
     ),
     PrimaryKeyConstraint(*["release_id"], name="outbox_pkey"),
+    schema="portal",
+)
+portal_plan_projection = Table(
+    "plan_projection",
+    Base.metadata,
+    Column("organization_id", UUID, nullable=False),
+    Column("curriculum_release", UUID, nullable=False),
+    Column("edition_id", UUID, nullable=False),
+    Column("route", JSONB, nullable=False),
+    Column("terms", JSONB, nullable=False),
+    ForeignKeyConstraint(
+        ["organization_id", "curriculum_release"],
+        ["cur.release.organization_id", "cur.release.id"],
+        name="plan_projection_organization_id_curriculum_release_fkey",
+    ),
+    ForeignKeyConstraint(
+        ["organization_id", "edition_id"],
+        ["cur.edition.organization_id", "cur.edition.id"],
+        name="plan_projection_organization_id_edition_id_fkey",
+    ),
+    PrimaryKeyConstraint(
+        *["organization_id", "curriculum_release", "edition_id"],
+        name="plan_projection_pkey",
+    ),
     schema="portal",
 )
 portal_release = Table(
@@ -314,6 +389,7 @@ portal_review = Table(
     "review",
     Base.metadata,
     Column("delivery_id", UUID, nullable=False),
+    Column("reviewed_revision", BigInteger, nullable=False),
     Column("decision_id", UUID, nullable=False),
     ForeignKeyConstraint(
         ["decision_id"], ["gov.editorial_decision.id"], name="review_decision_id_fkey"

@@ -4,6 +4,7 @@ This projection is read-only. Only a separate importer may install the approved
 source and the editor may permanently withdraw that release. Each read holds
 the publication gate for the caller's transaction.
 """
+
 from __future__ import annotations
 
 import json
@@ -15,12 +16,12 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from .config import (
-    REQUIRED_SERVER_VERSION_NUM,
     ROLE_EDITOR,
     ROLE_IMPORTER,
     ROLE_READER,
 )
-from .portal import PortalError, check_local_dsn
+from .portal import PortalError
+from .transport import LocalPool, transaction
 
 
 class CompatibilityUnavailable(Exception):
@@ -32,32 +33,27 @@ class StaleResult(Exception):
 
 
 @contextmanager
-def _connect(dsn: str, role: str) -> Iterator[psycopg.Connection]:
+def _connect(dsn: str | LocalPool, role: str) -> Iterator[psycopg.Connection]:
     try:
-        check_local_dsn(dsn)
-        info = psycopg.conninfo.conninfo_to_dict(dsn)
-        with psycopg.connect(dsn, connect_timeout=3, hostaddr=info["host"]) as conn:
-            conn.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-            conn.execute("SET LOCAL lock_timeout='3s'")
-            conn.execute("SET LOCAL statement_timeout='120s'" if role == ROLE_IMPORTER
-                         else "SET LOCAL statement_timeout='8s'")
-            if conn.info.server_version != int(REQUIRED_SERVER_VERSION_NUM) or not conn.execute(
-                """SELECT current_database()=%s AND pg_has_role(current_user,%s,'USAGE')
-                   AND NOT pg_has_role(current_user,'andromeda_db2_owner','MEMBER')
-                   AND to_regclass('compat.publication') IS NOT NULL""",
-                (info["dbname"], role),
-            ).fetchone()[0]:
-                raise CompatibilityUnavailable
+        with transaction(
+            dsn, role, timeout=120 if role == ROLE_IMPORTER else 8
+        ) as conn:
             yield conn
     except (psycopg.Error, PortalError) as error:
         raise CompatibilityUnavailable(type(error).__name__) from None
 
 
 def canonical(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return json.dumps(
+        value,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
 
 
-def install(dsn: str, source_digest: str, records: list[dict]) -> dict:
+def install(dsn: str | LocalPool, source_digest: str, records: list[dict]) -> dict:
     projection = canonical(records)
     with _connect(dsn, ROLE_IMPORTER) as conn:
         return conn.execute(
@@ -65,7 +61,7 @@ def install(dsn: str, source_digest: str, records: list[dict]) -> dict:
         ).fetchone()[0]
 
 
-def withdraw(dsn: str, release_key: str) -> None:
+def withdraw(dsn: str | LocalPool, release_key: str) -> None:
     with _connect(dsn, ROLE_EDITOR) as conn:
         conn.execute("SELECT compat.withdraw(%s)", (release_key,))
 
@@ -75,7 +71,9 @@ class Snapshot:
         self._conn = conn
         self.metadata = conn.execute("SELECT compat.current_release()").fetchone()[0]
 
-    def read(self, kind: str, criteria: dict, key: str | None, after: str | None, limit: int):
+    def read(
+        self, kind: str, criteria: dict, key: str | None, after: str | None, limit: int
+    ):
         return self._conn.execute(
             "SELECT compat.read_records(%s,%s,%s,%s,%s)",
             (kind, Jsonb(criteria), key, after, limit),
@@ -87,7 +85,7 @@ class Snapshot:
 
 
 @contextmanager
-def snapshot(dsn: str) -> Iterator[Snapshot]:
+def snapshot(dsn: str | LocalPool) -> Iterator[Snapshot]:
     with _connect(dsn, ROLE_READER) as conn:
         yield Snapshot(conn)
 
@@ -95,7 +93,9 @@ def snapshot(dsn: str) -> Iterator[Snapshot]:
 class ResultStore:
     """Save opaque-token snapshots without granting the reader direct table access."""
 
-    def __init__(self, dsn: str, notify: Callable[[dict], None] | None = None):
+    def __init__(
+        self, dsn: str | LocalPool, notify: Callable[[dict], None] | None = None
+    ):
         self._dsn = dsn
         self._notify = notify
 

@@ -38,9 +38,13 @@ logger = logging.getLogger("andromeda.api")
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
-    yield
-    if app.state.owns_engine and app.state.engine is not None:
-        app.state.engine.dispose()
+    try:
+        yield
+    finally:
+        for pool in getattr(app.state, "db2_dsns", {}).values():
+            pool.close()
+        if app.state.owns_engine and app.state.engine is not None:
+            app.state.engine.dispose()
 
 
 def create_app(*, settings: Any | None = None, engine: Any | None = None) -> FastAPI:

@@ -1,4 +1,5 @@
 """Create the v1 publication from the approved offline bundle without a legacy DB."""
+
 from __future__ import annotations
 
 import argparse
@@ -21,17 +22,33 @@ class _MappedBundle:
     def __init__(self, mapped: MappingResult):
         self.active_release_id = mapped.release_id
         # Match the NUMERIC(...,2) v1 wire representation. Never round input.
-        self.tables = {name: [_scaled(row) for row in rows] if name in {
-            "curriculum_items", "admission_requirement_nodes", "tuition_assertions",
-            "historical_admission_statistics", "admission_statistics", "individual_achievement_policies",
-        } else rows for name, rows in mapped.table_rows.items()}
-        self.by_id = {table: {row["id"]: row for row in rows}
-                      for table, rows in self.tables.items()}
+        self.tables = {
+            name: [_scaled(row) for row in rows]
+            if name
+            in {
+                "curriculum_items",
+                "admission_requirement_nodes",
+                "tuition_assertions",
+                "historical_admission_statistics",
+                "admission_statistics",
+                "individual_achievement_policies",
+            }
+            else rows
+            for name, rows in mapped.table_rows.items()
+        }
+        self.by_id = {
+            table: {row["id"]: row for row in rows}
+            for table, rows in self.tables.items()
+        }
         self.by_key = mapped.ids_by_table
         self.indexes = {}
         self.reviews = defaultdict(list)
-        for row in sorted(self.tables["manual_review_items"], key=lambda r: r["external_key"]):
-            for key in {row["subject_key"], row["source_key"], row["target_key"]} - {None}:
+        for row in sorted(
+            self.tables["manual_review_items"], key=lambda r: r["external_key"]
+        ):
+            for key in {row["subject_key"], row["source_key"], row["target_key"]} - {
+                None
+            }:
                 self.reviews[key].append(row)
 
     def get_by_id(self, table, row_id):
@@ -43,7 +60,9 @@ class _MappedBundle:
     def related(self, table, column, value, *, filters=None):
         if (table, column) not in self.indexes:
             index = defaultdict(list)
-            for row in sorted(self.tables.get(table, []), key=lambda r: r["external_key"]):
+            for row in sorted(
+                self.tables.get(table, []), key=lambda r: r["external_key"]
+            ):
                 index[row[column]].append(row)
             self.indexes[table, column] = index
         rows = self.indexes[table, column].get(value, ())
@@ -59,12 +78,20 @@ class _MappedBundle:
         results = []
         for link in self.related(bridge, column, row_id):
             evidence = self.get_by_id("source_evidence", link["evidence_id"])
-            artifact = self.get_by_id("source_artifacts", evidence["source_artifact_id"])
-            results.append({
-                **evidence, "evidence_key": evidence["external_key"],
-                "source_artifact_key": artifact["external_key"],
-                **{k: artifact[k] for k in ("final_url", "requested_url", "fetched_at", "sha256")},
-            })
+            artifact = self.get_by_id(
+                "source_artifacts", evidence["source_artifact_id"]
+            )
+            results.append(
+                {
+                    **evidence,
+                    "evidence_key": evidence["external_key"],
+                    "source_artifact_key": artifact["external_key"],
+                    **{
+                        k: artifact[k]
+                        for k in ("final_url", "requested_url", "fetched_at", "sha256")
+                    },
+                }
+            )
         return sorted(results, key=lambda x: x["evidence_key"])
 
     def manual_reviews_for(self, key):
@@ -73,8 +100,15 @@ class _MappedBundle:
 
 def _scaled(row):
     row = row.copy()
-    for field in ("credits", "minimum_score", "maximum_score", "average_score",
-                  "score", "amount", "additional_points"):
+    for field in (
+        "credits",
+        "minimum_score",
+        "maximum_score",
+        "average_score",
+        "score",
+        "amount",
+        "additional_points",
+    ):
         if isinstance(value := row.get(field), Decimal):
             row[field] = value.quantize(Decimal("0.01"))
             if row[field] != value:
@@ -97,7 +131,11 @@ def project(mapped: MappingResult) -> list[dict]:
         ("requirements", "admission_requirement_sets", queries._requirement_tree),
         ("tuition", "tuition_assertions", queries._tuition),
         ("admission", "admission_statistics", queries._admission_statistic),
-        ("historical", "historical_admission_statistics", queries._historical_statistic),
+        (
+            "historical",
+            "historical_admission_statistics",
+            queries._historical_statistic,
+        ),
         ("exams", "admission_exams", queries._exam),
         ("achievements", "individual_achievement_policies", queries._achievement),
         ("pools", "competition_pools", queries._competition_pool),
@@ -108,7 +146,9 @@ def project(mapped: MappingResult) -> list[dict]:
     started = datetime.now(timezone.utc)
     for kind, table, convert in specs:
         data[kind] = []
-        for row in sorted(records.tables.get(table, []), key=lambda r: r["external_key"]):
+        for row in sorted(
+            records.tables.get(table, []), key=lambda r: r["external_key"]
+        ):
             if kind == "reviews" and row["status"] != "open":
                 continue
             body = convert(dict(row, ingested_at=started)).model_dump(mode="json")
@@ -118,10 +158,19 @@ def project(mapped: MappingResult) -> list[dict]:
                 body["ingested_at"] = None
             data[kind].append(body)
     data["taxonomy"] = [taxonomy()]
-    data["profiles"] = [profiles(data["plans"], data["items"], len(data["programs"]),
-                                 mapped.raw_file_hashes["data/curriculum_items.jsonl"])]
-    return [{"kind": kind, "external_key": row.get("external_key", "current"), "body": row}
-            for kind, rows in data.items() for row in rows]
+    data["profiles"] = [
+        profiles(
+            data["plans"],
+            data["items"],
+            len(data["programs"]),
+            mapped.raw_file_hashes["data/curriculum_items.jsonl"],
+        )
+    ]
+    return [
+        {"kind": kind, "external_key": row.get("external_key", "current"), "body": row}
+        for kind, rows in data.items()
+        for row in rows
+    ]
 
 
 def publish_bundle(importer_dsn: str, input_path: Path | str) -> dict:

@@ -1,4 +1,5 @@
 """Operator-only reconciliation. Digests contain no table contents or credentials."""
+
 from __future__ import annotations
 
 import hashlib
@@ -27,14 +28,20 @@ def snapshot(s: Sandbox):
               AND n.nspname NOT LIKE 'pg_%'
             ORDER BY 1,2
         """).fetchall():
-            count, digest = db.execute(sql.SQL("""
+            count, digest = db.execute(
+                sql.SQL("""
                 SELECT count(*), encode(sha256(coalesce(string_agg(h,''::bytea ORDER BY h),''::bytea)),'hex')
                 FROM (SELECT sha256(convert_to(to_jsonb(t)::text,'UTF8')) h FROM {}.{} t) rows
-                """).format(sql.Identifier(namespace), sql.Identifier(relation))).fetchone()
-            tables[namespace+"."+relation] = [count,digest]
-    body = json.dumps(tables, separators=(",",":"),sort_keys=True).encode()
-    return dict(tables=tables, count=len(tables), sha256=hashlib.sha256(body).hexdigest(),
-                seconds=perf_counter()-start)
+                """).format(sql.Identifier(namespace), sql.Identifier(relation))
+            ).fetchone()
+            tables[namespace + "." + relation] = [count, digest]
+    body = json.dumps(tables, separators=(",", ":"), sort_keys=True).encode()
+    return {
+        "tables": tables,
+        "count": len(tables),
+        "sha256": hashlib.sha256(body).hexdigest(),
+        "seconds": perf_counter() - start,
+    }
 
 
 def diagnostics(s: Sandbox):
@@ -71,9 +78,36 @@ def diagnostics(s: Sandbox):
                 (SELECT row_count FROM compat.publication), (SELECT count(*) FROM compat.withdrawal),
                 (SELECT count(*) FROM compat.result), pg_database_size(current_database())
         """).fetchone()
-        bad, stale, total, head, quarantine, cards, owners, loaded, expected, withdrawn, results, size = counters
-        need(not bad and not stale and head==total and loaded==expected, "Publication reconciliation failed")
-        release = db.execute("SELECT id FROM portal.release WHERE revision=%s",(head,)).fetchone()[0]
-        return dict(schema=s.schema(), releases=total, release_id=str(release), programs=cards,
-                    organizations=owners, quarantine=quarantine, v1_records=loaded, v1_withdrawn=bool(withdrawn),
-                    profile_results=results, database_bytes=size)
+        (
+            bad,
+            stale,
+            total,
+            head,
+            quarantine,
+            cards,
+            owners,
+            loaded,
+            expected,
+            withdrawn,
+            results,
+            size,
+        ) = counters
+        need(
+            not bad and not stale and head == total and loaded == expected,
+            "Publication reconciliation failed",
+        )
+        release = db.execute(
+            "SELECT id FROM portal.release WHERE revision=%s", (head,)
+        ).fetchone()[0]
+        return {
+            "schema": s.schema(),
+            "releases": total,
+            "release_id": str(release),
+            "programs": cards,
+            "organizations": owners,
+            "quarantine": quarantine,
+            "v1_records": loaded,
+            "v1_withdrawn": bool(withdrawn),
+            "profile_results": results,
+            "database_bytes": size,
+        }

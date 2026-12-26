@@ -35,11 +35,11 @@ def write_private(path: Path, text: str):
 
 def reserve_port():
     with socket.socket() as sock:
-        sock.bind(("127.0.0.1",0))
+        sock.bind(("127.0.0.1", 0))
         return sock.getsockname()[1]
 
 
-GROUPS = {role.removeprefix("andromeda_db2_"):role for role in config.APP_GROUPS}
+GROUPS = {role.removeprefix("andromeda_db2_"): role for role in config.APP_GROUPS}
 
 
 class Sandbox:
@@ -47,31 +47,46 @@ class Sandbox:
 
     def __init__(self, path: Path, *, creating=False):
         self.home = Path(path).resolve()
-        self.pg = self.home/"pg"
-        self.state = self.home/"private.json"
+        self.pg = self.home / "pg"
+        self.state = self.home / "private.json"
         self.bin = Path(os.environ["ANDROMEDA_DB2_PG_BIN"]).resolve(strict=True)
         for key in ("PGSERVICE", "PGHOSTADDR", "PGOPTIONS"):
             need(not os.getenv(key), "Remove inherited libpq routing settings")
         if creating:
             need(not self.home.exists(), "Use a new private sandbox directory")
-            need(not any((root/".git").exists() for root in self.home.parents), "Keep state outside Git")
-            self.home.mkdir(mode=0o700,parents=True)
-            self.local = dict(port=reserve_port(), name="andromeda_db2_test_rc_"+uuid4().hex[:12],
-                           password=secrets.token_urlsafe(32), migrator=secrets.token_urlsafe(32),
-                           users={k: secrets.token_urlsafe(32) for k in GROUPS}, actors={}, tokens={})
+            need(
+                not any((root / ".git").exists() for root in self.home.parents),
+                "Keep state outside Git",
+            )
+            self.home.mkdir(mode=0o700, parents=True)
+            self.local = {
+                "port": reserve_port(),
+                "name": "andromeda_db2_test_rc_" + uuid4().hex[:12],
+                "password": secrets.token_urlsafe(32),
+                "migrator": secrets.token_urlsafe(32),
+                "users": {k: secrets.token_urlsafe(32) for k in GROUPS},
+                "actors": {},
+                "tokens": {},
+            }
             self.persist()
         else:
-            need(self.state.is_file() and not self.state.is_symlink(),"Missing sandbox state")
+            need(
+                self.state.is_file() and not self.state.is_symlink(),
+                "Missing sandbox state",
+            )
             self.local = json.loads(self.state.read_bytes())
-        need(config.DB_NAME_PATTERN.fullmatch(self.local["name"]) and
-             self.local["name"].startswith("andromeda_db2_test_rc_") and
-             type(self.local["port"]) is int and 1024<=self.local["port"]<=65535,
-             "Unexpected sandbox identity")
-        need(self.pg.resolve()==self.pg,"Refuse redirected data directory")
+        need(
+            config.DB_NAME_PATTERN.fullmatch(self.local["name"])
+            and self.local["name"].startswith("andromeda_db2_test_rc_")
+            and type(self.local["port"]) is int
+            and 1024 <= self.local["port"] <= 65535,
+            "Unexpected sandbox identity",
+        )
+        need(self.pg.resolve() == self.pg, "Refuse redirected data directory")
 
     def persist(self):
-        tmp = self.home/("."+uuid4().hex)
-        write_private(tmp,json.dumps(self.local,sort_keys=True))
+        tmp = self.home / ("." + uuid4().hex)
+        write_private(tmp, json.dumps(self.local, sort_keys=True))
         tmp.replace(self.state)
 
     @property
@@ -79,222 +94,402 @@ class Sandbox:
         return self.local["name"]
 
     def dsn(self, role="admin", *, control=False):
-        if role=="admin":
-            user,pwd="postgres",self.local["password"]
-        elif role=="migrator":
-            user,pwd=config.ROLE_MIGRATOR,self.local["migrator"]
+        if role == "admin":
+            user, pwd = "postgres", self.local["password"]
+        elif role == "migrator":
+            user, pwd = config.ROLE_MIGRATOR, self.local["migrator"]
         else:
-            user,pwd="rc_"+role,self.local["users"][role]
-        return config.connection_url(dict(host="127.0.0.1",port=str(self.local["port"]),
-            dbname="postgres" if control else self.name,user=user,password=pwd),sqlalchemy=role=="migrator")
+            user, pwd = "rc_" + role, self.local["users"][role]
+        return config.connection_url(
+            {
+                "host": "127.0.0.1",
+                "port": str(self.local["port"]),
+                "dbname": "postgres" if control else self.name,
+                "user": user,
+                "password": pwd,
+            },
+            sqlalchemy=role == "migrator",
+        )
 
     def connect(self, role="admin", *, control=False, autocommit=False):
-        return psycopg.connect(self.dsn(role,control=control),connect_timeout=4,autocommit=autocommit,
-                                application_name="andromeda-rc-"+role)
+        return psycopg.connect(
+            self.dsn(role, control=control),
+            connect_timeout=4,
+            autocommit=autocommit,
+            application_name="andromeda-rc-" + role,
+        )
 
     def verify(self, *, control=False):
         with self.connect(control=control) as conn:
-            ver,host,port,db,folder=conn.execute("""SELECT current_setting('server_version_num'),
+            ver, host, port, db, folder = (
+                conn.execute("""SELECT current_setting('server_version_num'),
                 host(inet_server_addr()),inet_server_port(),current_database(),textsend(current_setting('data_directory'))""").fetchone()
+            )
             try:
                 folder = folder.decode("utf-8")
             except UnicodeDecodeError:
-                if os.name!="nt":
+                if os.name != "nt":
                     raise
                 folder = folder.decode("mbcs")
-            need((ver,host,port,db)==("160012","127.0.0.1",self.local["port"],"postgres" if control else self.name)
-                 and Path(folder).resolve()==self.pg,"Local PostgreSQL identity mismatch")
+            need(
+                (ver, host, port, db)
+                == (
+                    "160012",
+                    "127.0.0.1",
+                    self.local["port"],
+                    "postgres" if control else self.name,
+                )
+                and Path(folder).resolve() == self.pg,
+                "Local PostgreSQL identity mismatch",
+            )
             if not control:
-                need(conn.execute("SELECT environment,database_name FROM db2_meta.environment").fetchall()
-                     ==[("test",self.name)], "Missing dedicated test marker")
+                need(
+                    conn.execute(
+                        "SELECT environment,database_name FROM db2_meta.environment"
+                    ).fetchall()
+                    == [("test", self.name)],
+                    "Missing dedicated test marker",
+                )
 
     def tool(self, program, *args, password=False, timeout=180):
-        path=self.bin/(program+(".exe" if os.name=="nt" else ""))
-        need(path.resolve().parent==self.bin,"Unexpected PostgreSQL tool")
-        env={k:v for k,v in os.environ.items() if not k.startswith(("PG","ANDROMEDA_"))}
+        path = self.bin / (program + (".exe" if os.name == "nt" else ""))
+        need(path.resolve().parent == self.bin, "Unexpected PostgreSQL tool")
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith(("PG", "ANDROMEDA_"))
+        }
         if password:
-            env["PGPASSWORD"]=self.local["password"]
-        command_line=[str(path),*map(str,args)]
-        if program=="pg_ctl":
+            env["PGPASSWORD"] = self.local["password"]
+        command_line = [str(path), *map(str, args)]
+        if program == "pg_ctl":
             # A Windows postmaster inherits pipe handles. A file avoids waiting for
             # the lifetime of the daemon while the caller waits for EOF.
-            with (self.home/"control.log").open("ab") as log:
-                proc=subprocess.run(command_line,env=env,stdin=subprocess.DEVNULL,
-                                    stdout=log,stderr=subprocess.STDOUT,timeout=timeout)
-            need(proc.returncode==0,"pg_ctl failed. See the private control log")
+            with (self.home / "control.log").open("ab") as log:
+                proc = subprocess.run(
+                    command_line,
+                    env=env,
+                    check=False,
+                    stdin=subprocess.DEVNULL,
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                    timeout=timeout,
+                )
+            need(proc.returncode == 0, "pg_ctl failed. See the private control log")
             return b""
-        proc=subprocess.run(command_line,env=env,capture_output=True,timeout=timeout)
+        proc = subprocess.run(
+            command_line, env=env, check=False, capture_output=True, timeout=timeout
+        )
         if proc.returncode:
-            log=self.home/(program+"-"+uuid4().hex[:8]+".log")
-            write_private(log,(proc.stdout+proc.stderr).decode("utf-8","replace"))
-            raise RuntimeError(f"{program} exited {proc.returncode}. See sandbox log {log.name}.")
+            log = self.home / (program + "-" + uuid4().hex[:8] + ".log")
+            write_private(log, (proc.stdout + proc.stderr).decode("utf-8", "replace"))
+            raise RuntimeError(
+                f"{program} exited {proc.returncode}. See sandbox log {log.name}."
+            )
         return proc.stdout
 
     def init_cluster(self):
-        need(b"16.12" in self.tool("postgres","--version").split(), "Require PostgreSQL 16.12")
-        secret=self.home/"setup.pw"
-        write_private(secret,self.local["password"])
+        need(
+            b"16.12" in self.tool("postgres", "--version").split(),
+            "Require PostgreSQL 16.12",
+        )
+        secret = self.home / "setup.pw"
+        write_private(secret, self.local["password"])
         try:
-            self.tool("initdb","-D",self.pg,"-U","postgres","--no-locale","-E","UTF8",
-                      "--auth=scram-sha-256","--pwfile="+str(secret))
+            self.tool(
+                "initdb",
+                "-D",
+                self.pg,
+                "-U",
+                "postgres",
+                "--no-locale",
+                "-E",
+                "UTF8",
+                "--auth=scram-sha-256",
+                "--pwfile=" + str(secret),
+            )
         finally:
             secret.unlink()
-        with (self.pg/"postgresql.conf").open("a",encoding="ascii") as conf:
-            conf.write("\nlisten_addresses = '127.0.0.1'\nport = "+str(self.local["port"])+
-                       "\nshared_buffers='64MB'\nmax_connections=90\nmax_wal_size='256MB'\n"
-                       "log_parameter_max_length_on_error=0\nlog_min_error_statement=panic\n"
-                       "log_line_prefix='%m [%p] %a %u %d '\n")
+        with (self.pg / "postgresql.conf").open("a", encoding="ascii") as conf:
+            conf.write(
+                "\nlisten_addresses = '127.0.0.1'\nport = "
+                + str(self.local["port"])
+                + "\nshared_buffers='64MB'\nmax_connections=90\nmax_wal_size='256MB'\n"
+                "log_parameter_max_length_on_error=0\nlog_min_error_statement=panic\n"
+                "log_line_prefix='%m [%p] %a %u %d '\n"
+            )
         self.start()
 
     def start(self):
-        need((self.pg/"PG_VERSION").read_text().strip()=="16","Invalid PostgreSQL data directory")
-        if not (self.pg/"postmaster.pid").exists():
-            self.tool("pg_ctl","-D",self.pg,"-l",self.home/"postgres.log","-w","start")
+        need(
+            (self.pg / "PG_VERSION").read_text().strip() == "16",
+            "Invalid PostgreSQL data directory",
+        )
+        if not (self.pg / "postmaster.pid").exists():
+            self.tool(
+                "pg_ctl", "-D", self.pg, "-l", self.home / "postgres.log", "-w", "start"
+            )
         self.verify(control=True)
 
     def stop(self):
-        if (self.pg/"postmaster.pid").exists():
+        if (self.pg / "postmaster.pid").exists():
             self.verify(control=True)
-            self.tool("pg_ctl","-D",self.pg,"-m","fast","-w","stop")
+            self.tool("pg_ctl", "-D", self.pg, "-m", "fast", "-w", "stop")
 
     def prepare_roles(self):
         self.verify(control=True)
-        bootstrap.bootstrap_database(self.dsn(control=True),self.name,"test",self.local["migrator"])
-        for role,group in GROUPS.items():
-            bootstrap.create_test_login(self.dsn(control=True),self.name,"rc_"+role,group,self.local["users"][role])
+        bootstrap.bootstrap_database(
+            self.dsn(control=True), self.name, "test", self.local["migrator"]
+        )
+        for role, group in GROUPS.items():
+            bootstrap.create_test_login(
+                self.dsn(control=True),
+                self.name,
+                "rc_" + role,
+                group,
+                self.local["users"][role],
+            )
         self.verify()
 
     def migrate(self, revision="head"):
         self.verify()
-        lab_config=Config()
-        lab_config.set_main_option("script_location",str(config.PACKAGE_ROOT/"migrations").replace("%","%%"))
-        options={"ANDROMEDA_DB2_ENVIRONMENT":"test","ANDROMEDA_DB2_EXPECTED_DATABASE":self.name,
-                 "ANDROMEDA_DB2_URL":self.dsn("migrator")}
-        old={key:os.environ.get(key) for key in options}
+        lab_config = Config()
+        lab_config.set_main_option(
+            "script_location",
+            str(config.PACKAGE_ROOT / "migrations").replace("%", "%%"),
+        )
+        options = {
+            "ANDROMEDA_DB2_ENVIRONMENT": "test",
+            "ANDROMEDA_DB2_EXPECTED_DATABASE": self.name,
+            "ANDROMEDA_DB2_URL": self.dsn("migrator"),
+        }
+        old = {key: os.environ.get(key) for key in options}
         try:
             os.environ.update(options)
-            command.upgrade(lab_config,revision)
+            command.upgrade(lab_config, revision)
         finally:
-            for key,prior in old.items():
+            for key, prior in old.items():
                 if prior is not None:
-                    os.environ[key]=prior
+                    os.environ[key] = prior
                 else:
-                    os.environ.pop(key,None)
+                    os.environ.pop(key, None)
         self.verify()
 
         return self.schema()
 
     def schema(self):
         with self.connect() as conn:
-            return conn.execute("SELECT version_num FROM db2_meta.alembic_version_db2").fetchone()[0]
+            return conn.execute(
+                "SELECT version_num FROM db2_meta.alembic_version_db2"
+            ).fetchone()[0]
 
     def _client_args(self):
-        return ["-h","127.0.0.1","-p",self.local["port"],"-U","postgres","-w","-d",self.name]
+        return [
+            "-h",
+            "127.0.0.1",
+            "-p",
+            self.local["port"],
+            "-U",
+            "postgres",
+            "-w",
+            "-d",
+            self.name,
+        ]
 
     def backup(self, archive: Path):
         self.verify()
-        archive=archive.resolve()
-        need(not archive.exists() and not archive.with_name(archive.name+".sha256").exists()
-             and not any((d/".git").exists() for d in archive.parents),
-             "Choose a new private archive path outside Git")
-        need(archive.parent.is_dir() and self.pg not in archive.parents,"Invalid backup folder")
-        started=time.perf_counter()
-        self.tool("pg_dump",*self._client_args(),"-Fc","--file",archive,password=True,timeout=900)
+        archive = archive.resolve()
+        need(
+            not archive.exists()
+            and not archive.with_name(archive.name + ".sha256").exists()
+            and not any((d / ".git").exists() for d in archive.parents),
+            "Choose a new private archive path outside Git",
+        )
+        need(
+            archive.parent.is_dir() and self.pg not in archive.parents,
+            "Invalid backup folder",
+        )
+        started = time.perf_counter()
+        self.tool(
+            "pg_dump",
+            *self._client_args(),
+            "-Fc",
+            "--file",
+            archive,
+            password=True,
+            timeout=900,
+        )
         with archive.open("rb") as source:
-            digest=hashlib.file_digest(source,"sha256").hexdigest()
-        write_private(archive.with_name(archive.name+".sha256"),digest+"\n")
-        return dict(sha256=digest,bytes=archive.stat().st_size,seconds=time.perf_counter()-started)
+            digest = hashlib.file_digest(source, "sha256").hexdigest()
+        write_private(archive.with_name(archive.name + ".sha256"), digest + "\n")
+        return {
+            "sha256": digest,
+            "bytes": archive.stat().st_size,
+            "seconds": time.perf_counter() - started,
+        }
 
-    def restore(self,archive: Path):
+    def restore(self, archive: Path):
         """Only for this operator's trusted dumps. The destination must be new."""
-        archive=archive.resolve(strict=True)
-        digest=archive.with_name(archive.name+".sha256").read_text().strip()
+        archive = archive.resolve(strict=True)
+        digest = archive.with_name(archive.name + ".sha256").read_text().strip()
         with archive.open("rb") as source:
-            need(hashlib.file_digest(source,"sha256").hexdigest()==digest,"Backup checksum mismatch")
-        start=time.perf_counter()
+            need(
+                hashlib.file_digest(source, "sha256").hexdigest() == digest,
+                "Backup checksum mismatch",
+            )
+        start = time.perf_counter()
         self.init_cluster()
         # Bootstrap roles in a separate empty control DB. Restore into a new
         # database on this new cluster only. Existing databases are never dropped.
         self.verify(control=True)
-        helper=self.name+"_control"
-        bootstrap.bootstrap_database(self.dsn(control=True),helper,"test",self.local["migrator"])
-        for role,group in GROUPS.items():
-            bootstrap.create_test_login(self.dsn(control=True),helper,"rc_"+role,group,self.local["users"][role])
-        with self.connect(control=True,autocommit=True) as db:
-            db.execute(sql.SQL("CREATE DATABASE {} OWNER andromeda_db2_owner TEMPLATE template0").format(sql.Identifier(self.name)))
-            db.execute(sql.SQL("REVOKE ALL ON DATABASE {} FROM PUBLIC").format(sql.Identifier(self.name)))
+        helper = self.name + "_control"
+        bootstrap.bootstrap_database(
+            self.dsn(control=True), helper, "test", self.local["migrator"]
+        )
+        for role, group in GROUPS.items():
+            bootstrap.create_test_login(
+                self.dsn(control=True),
+                helper,
+                "rc_" + role,
+                group,
+                self.local["users"][role],
+            )
+        with self.connect(control=True, autocommit=True) as db:
+            db.execute(
+                sql.SQL(
+                    "CREATE DATABASE {} OWNER andromeda_db2_owner TEMPLATE template0"
+                ).format(sql.Identifier(self.name))
+            )
+            db.execute(
+                sql.SQL("REVOKE ALL ON DATABASE {} FROM PUBLIC").format(
+                    sql.Identifier(self.name)
+                )
+            )
             for role in (*config.APP_GROUPS, config.ROLE_MIGRATOR):
-                db.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(sql.Identifier(self.name),sql.Identifier(role)))
-        self.tool("pg_restore",*self._client_args(),"--exit-on-error","--single-transaction",
-                  archive,password=True,timeout=900)
+                db.execute(
+                    sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(
+                        sql.Identifier(self.name), sql.Identifier(role)
+                    )
+                )
+        self.tool(
+            "pg_restore",
+            *self._client_args(),
+            "--exit-on-error",
+            "--single-transaction",
+            archive,
+            password=True,
+            timeout=900,
+        )
         with self.connect() as conn:
-            need(conn.execute("SELECT environment FROM db2_meta.environment").fetchall()==[("test",)],
-                 "Backup is not a test sandbox")
-            conn.execute("UPDATE db2_meta.environment SET database_name=current_database()")
+            need(
+                conn.execute("SELECT environment FROM db2_meta.environment").fetchall()
+                == [("test",)],
+                "Backup is not a test sandbox",
+            )
+            conn.execute(
+                "UPDATE db2_meta.environment SET database_name=current_database()"
+            )
         self.verify()
-        return dict(sha256=digest,schema=self.schema(),seconds=time.perf_counter()-start)
+        return {
+            "sha256": digest,
+            "schema": self.schema(),
+            "seconds": time.perf_counter() - start,
+        }
 
     def provision(self, owners):
         """Create artificial laboratory identities, then issue sessions at the final epoch."""
         self.verify()
-        specs={
-            "importer":("importer",["ingest"],"unrestricted"),
-            "reviewer":("reviewer",["decide"],"unrestricted"),
-            "editor":("editor",["edit","publish"],"unrestricted"),
-            "reader":("reader",["read"],"unrestricted"),
-            "public":("reader",["read"],"public"),
-            "curator":("editor",["edit","publish","read"],"unrestricted"),
-            "auditor":("editor",["read"],"history"),
+        specs = {
+            "importer": ("importer", ["ingest"], "unrestricted"),
+            "reviewer": ("reviewer", ["decide"], "unrestricted"),
+            "editor": ("editor", ["edit", "publish"], "unrestricted"),
+            "reader": ("reader", ["read"], "unrestricted"),
+            "public": ("reader", ["read"], "public"),
+            "curator": ("editor", ["edit", "publish", "read"], "unrestricted"),
+            "auditor": ("editor", ["read"], "history"),
         }
         with self.connect() as conn:
-            for label,(role,permissions,status) in specs.items():
-                subject="sandbox:"+label
-                actor=conn.execute("SELECT id FROM gov.actor WHERE external_subject_ref=%s",(subject,)).fetchone()
+            for label, (role, permissions, status) in specs.items():
+                subject = "sandbox:" + label
+                actor = conn.execute(
+                    "SELECT id FROM gov.actor WHERE external_subject_ref=%s", (subject,)
+                ).fetchone()
                 if actor is None:
-                    actor=conn.execute("""INSERT INTO gov.actor(actor_kind,display_name,external_subject_ref)
-                        VALUES('editor',%s,%s) RETURNING id""",(subject,subject)).fetchone()
-                self.local["actors"][label]=str(actor[0])
+                    actor = conn.execute(
+                        """INSERT INTO gov.actor(actor_kind,display_name,external_subject_ref)
+                        VALUES('editor',%s,%s) RETURNING id""",
+                        (subject, subject),
+                    ).fetchone()
+                self.local["actors"][label] = str(actor[0])
                 for owner in sorted(set(owners)):
                     for permission in permissions:
-                        if conn.execute("""SELECT 1 FROM gov.permission_grant
+                        if conn.execute(
+                            """SELECT 1 FROM gov.permission_grant
                             WHERE actor_id=%s AND permission_code=%s AND organization_scope_value=%s""",
-                            (actor[0],permission,owner)).fetchone():
+                            (actor[0], permission, owner),
+                        ).fetchone():
                             continue
-                        decision=conn.execute("""INSERT INTO gov.editorial_decision(organization_id,decision_kind,
+                        decision = conn.execute(
+                            """INSERT INTO gov.editorial_decision(organization_id,decision_kind,
                             actor_id,rationale) VALUES(%s,'accept',%s,'Isolated lab role grant') RETURNING id""",
-                            (owner,actor[0])).fetchone()[0]
-                        portal_only=label in ("public","curator","auditor")
-                        conn.execute("""INSERT INTO gov.permission_grant(actor_id,permission_code,
+                            (owner, actor[0]),
+                        ).fetchone()[0]
+                        portal_only = label in ("public", "curator", "auditor")
+                        conn.execute(
+                            """INSERT INTO gov.permission_grant(actor_id,permission_code,
                             organization_scope_kind,organization_scope_value,module_scope_kind,module_scope_value,
                             object_scope_kind,operation_scope_kind,operation_scope_value,release_scope_kind,
                             data_status_scope_kind,data_status_scope_value,valid_from,valid_to_open,status,granted_by,decision_id)
                             VALUES(%s,%s,'explicit',%s,%s,%s,'unrestricted','explicit',%s,'unrestricted',%s,%s,
                             current_date - 1,true,'active',%s,%s)""",
-                            (actor[0],permission,owner,'explicit' if portal_only else 'unrestricted',
-                             'portal' if portal_only else None,permission,
-                             'explicit' if status!='unrestricted' else 'unrestricted',
-                             status if status!='unrestricted' else None,actor[0],decision))
-            for label,(role,_,_) in specs.items():
-                token=secrets.token_urlsafe(32)
-                actor=self.local["actors"][label]
-                conn.execute("""UPDATE gov.server_session SET revoked_at=clock_timestamp()
-                    WHERE actor_id=%s AND revoked_at IS NULL""",(actor,))
-                conn.execute("""INSERT INTO gov.server_session(token_hash,principal_role,actor_id,roles,
+                            (
+                                actor[0],
+                                permission,
+                                owner,
+                                "explicit" if portal_only else "unrestricted",
+                                "portal" if portal_only else None,
+                                permission,
+                                "explicit"
+                                if status != "unrestricted"
+                                else "unrestricted",
+                                status if status != "unrestricted" else None,
+                                actor[0],
+                                decision,
+                            ),
+                        )
+            for label, (role, _, _) in specs.items():
+                token = secrets.token_urlsafe(32)
+                actor = self.local["actors"][label]
+                conn.execute(
+                    """UPDATE gov.server_session SET revoked_at=clock_timestamp()
+                    WHERE actor_id=%s AND revoked_at IS NULL""",
+                    (actor,),
+                )
+                conn.execute(
+                    """INSERT INTO gov.server_session(token_hash,principal_role,actor_id,roles,
                     authorization_version,expires_at) VALUES(sha256(convert_to(%s,'UTF8')),%s,%s,%s,
                     gov.ensure_global_epoch(),clock_timestamp()+interval '24 hours')""",
-                    (token,"rc_"+role,actor,[role]))
-                self.local["tokens"][label]=token
+                    (token, "rc_" + role, actor, [role]),
+                )
+                self.local["tokens"][label] = token
         self.persist()
 
-    def portal(self,label="public"):
-        user={"curator":"editor","auditor":"editor","public":"reader"}.get(label,label)
-        return Portal(self.dsn(user),self.local["tokens"][label])
+    def portal(self, label="public"):
+        user = {"curator": "editor", "auditor": "editor", "public": "reader"}.get(
+            label, label
+        )
+        return Portal(self.dsn(user), self.local["tokens"][label])
 
     def api_environment(self):
-        return dict(ANDROMEDA_DATA_MODE="db2",ANDROMEDA_DB2_DSN=self.dsn("reader"),
-                    ANDROMEDA_DB2_EDITOR_DSN=self.dsn("editor"),
-                    ANDROMEDA_DB2_PUBLIC_TOKEN=self.local["tokens"]["public"])
+        return {
+            "ANDROMEDA_DATA_MODE": "db2",
+            "ANDROMEDA_DB2_DSN": self.dsn("reader"),
+            "ANDROMEDA_DB2_EDITOR_DSN": self.dsn("editor"),
+            "ANDROMEDA_DB2_PUBLIC_TOKEN": self.local["tokens"]["public"],
+        }
 
     def browser_environment(self):
-        return dict(DB2_EDITOR_TOKEN=self.local["tokens"]["curator"],
-                    DB2_REVIEWER_TOKEN=self.local["tokens"]["auditor"])
+        return {
+            "DB2_EDITOR_TOKEN": self.local["tokens"]["curator"],
+            "DB2_REVIEWER_TOKEN": self.local["tokens"]["auditor"],
+        }

@@ -1,4 +1,5 @@
 """DB 2.0 dependencies. No DB 1.0 settings or engine are resolved here."""
+
 from __future__ import annotations
 
 import os
@@ -41,11 +42,13 @@ class ResultQuota:
             return True
 
 
-def _dsn(request: Request, editor: bool = False) -> str:
+def _dsn(request: Request, editor: bool = False):
     name = "ANDROMEDA_DB2_EDITOR_DSN" if editor else "ANDROMEDA_DB2_DSN"
     value = request.app.state.db2_dsns.get(name)
     if not value:
-        raise ApiReadError(503, "database_unavailable", "DB 2.0 configuration is incomplete.")
+        raise ApiReadError(
+            503, "database_unavailable", "DB 2.0 configuration is incomplete."
+        )
     return value
 
 
@@ -60,17 +63,27 @@ def configure(app) -> None:
     from andromeda_api.routers.v2 import router
 
     def safe_error(request: Request, status: int, code: str):
-        return JSONResponse(status_code=status, content={
-            "error": {"code": code, "request_id": request.state.request_id,
-                      "message": "The DB 2.0 operation was not completed."}
-        })
+        return JSONResponse(
+            status_code=status,
+            content={
+                "error": {
+                    "code": code,
+                    "request_id": request.state.request_id,
+                    "message": "The DB 2.0 operation was not completed.",
+                }
+            },
+        )
 
     @app.exception_handler(psycopg.Error)
     async def unavailable(request: Request, error):
         return safe_error(request, 503, "database_unavailable")
 
+    from andromeda_db2.transport import LocalPool
+
     app.state.db2_dsns = {
-        name: os.environ.get(name) for name in ("ANDROMEDA_DB2_DSN", "ANDROMEDA_DB2_EDITOR_DSN")
+        name: LocalPool(value, size)
+        for name, size in (("ANDROMEDA_DB2_DSN", 24), ("ANDROMEDA_DB2_EDITOR_DSN", 4))
+        if (value := os.environ.get(name))
     }
     app.state.result_quota = ResultQuota()
     app.dependency_overrides[get_queries] = queries
@@ -89,17 +102,22 @@ def portal_errors() -> Iterator[None]:
     try:
         from andromeda_db2.portal import PortalError
     except ImportError as error:
-        raise ApiReadError(503, "portal_unavailable", "DB 2.0 SDK unavailable.") from error
+        raise ApiReadError(
+            503, "portal_unavailable", "DB 2.0 SDK unavailable."
+        ) from error
     try:
         yield
     except PortalError as error:
-        raise ApiReadError(error.status_code, error.code,
-                           "The DB 2.0 operation was not completed.") from error
+        raise ApiReadError(
+            error.status_code, error.code, "The DB 2.0 operation was not completed."
+        ) from error
 
 
 def trace(request: Request, data: dict) -> Any:
     request.state.release = str(data["release_id"])
-    request.state.source = data.get("source", {}).get("sha256") or data["manifest_sha256"]
+    request.state.source = (
+        data.get("source", {}).get("sha256") or data["manifest_sha256"]
+    )
     return data
 
 
@@ -113,7 +131,9 @@ def compat_reader(request: Request) -> Iterator[Any]:
             request.state.source = reader.metadata["source_bundle_sha256"]
             yield reader
     except CompatibilityUnavailable as error:
-        raise ApiReadError(503, "active_release_unavailable", "No current DB 2.0 publication.") from error
+        raise ApiReadError(
+            503, "active_release_unavailable", "No current DB 2.0 publication."
+        ) from error
 
 
 def queries(request: Request) -> Iterator[Any]:
@@ -139,7 +159,9 @@ def result_store(request: Request):
                 raise ProfTestResultStoreUnavailable from error
             except StaleResult as error:
                 raise ProfTestResultError(
-                    409, "stale_release", "The profile publication is no longer current."
+                    409,
+                    "stale_release",
+                    "The profile publication is no longer current.",
                 ) from error
 
         def resolve(self, **query):
