@@ -232,8 +232,8 @@ async function polytechnic() {
   await expect(page.locator("[data-cohort]:not([data-cohort^='spb-'])")).toHaveCount(0);
   await expect(page.locator("[data-cohort]:not([data-cohort$='-2026'])")).toHaveCount(0);
   const variants = await page.locator("[data-cohort]").count();
-  assert.ok([1, 4].includes(variants));
-  if (env.DB2_FULL === "1") assert.equal(variants, 4);
+  assert.ok([1, 5].includes(variants));
+  if (env.DB2_FULL === "1") assert.equal(variants, 5);
   finish();
   step = "polytechnic-admission";
   await cohort("spb-se-2026").getByRole("link", { name: "Подробнее" }).click();
@@ -244,7 +244,7 @@ async function polytechnic() {
   assert.ok(evidence.requests.some(r => r.path.endsWith("/spb-se-2026") && r.source === sha));
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
   finish();
-  if (variants === 4) {
+  if (variants === 5) {
     step = "polytechnic-distinct-variants";
     await go("/programs?organization=spb&year=2026&q=09.03.04");
     await visible(cohort("spb-spo-2026"));
@@ -261,6 +261,20 @@ async function polytechnic() {
     await go(detail("spb-se-2025"));
     await visible(page.getByText(/Набор 2025/));
     assert.equal(await page.getByText(/47 баллов/).count(), 0);
+    await visible(page.getByText(/математика 45, физика 40, информатика 45, русский язык 50/));
+    finish();
+    step = "polytechnic-paid-and-foreign";
+    for (const id of ["spb-evening-spo-2025", "spb-evening-vo-2025"]) {
+      await go(detail(id));
+      await visible(page.getByText(/Отдельный конкурс на платные места. Третьего испытания нет/));
+      await visible(page.getByText(/основы непрерывного образования 50, информационные технологии 45/));
+      assert.equal(await page.getByText(/09.03.04_03/).count(), 0);
+    }
+    for (const year of [2025, 2026]) {
+      await go(detail("spb-foreign-" + year));
+      await visible(page.getByText(/Можно выбрать этот перечень или общий/));
+      if (year === 2026) await visible(page.getByText(/Mathematics, Русский язык для иностранных граждан, Computer science/));
+    }
     finish();
   }
 }
@@ -352,7 +366,7 @@ async function mobileCatalog() {
   await page.getByPlaceholder("Название или код").pressSequentially("09.03.04");
   await expect.poll(() => new URL(page.url()).searchParams.get("q")).toBe("09.03.04");
   for (const key of ["after", "expected_release_id"]) assert.ok(!new URL(page.url()).searchParams.has(key));
-  assert.ok(items.length >= (after ? 35 : 36));
+  assert.equal(items.length, after ? 39 : 40);
   assert.equal(items.some(item => item.id === revoked), !after);
   assert.deepEqual(new Set(items.map(item => item.organization)), new Set(facets.organizations.map(item => item.organization)));
   assert.ok(facets.organizations.length >= 7);
@@ -375,7 +389,7 @@ async function mobileCatalog() {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
     finish();
   }
-  assert.ok(evidence.examRows > 0);
+  assert.equal(evidence.examRows, 97);
 }
 
 async function university() {
