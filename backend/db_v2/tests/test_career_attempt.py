@@ -325,3 +325,69 @@ def test_legacy_0026_result_replayed_without_attribution_backfill(template_clust
     assert counts(db) == (0, 0, 0)
     assert current.save(**command("from 27"), require_replay=True) == "created"
     assert counts(db) == (1, 1, 1)
+
+
+@pytest.mark.parametrize("level", ["repeatable read", "serializable"])
+def test_concurrent_withdrawal_clears_committed_attempts(profile_db, level):
+    db = profile_db
+    store = ResultStore(db.role_dsns["reader"], verify=replay)
+    assert store.save(**command("first")) == "created"
+    with db.connect("editor") as editor:
+        editor.execute("SET TRANSACTION ISOLATION LEVEL " + level)
+        editor.execute("SELECT 1")
+        assert store.save(**command("second")) == "created"
+        with pytest.raises(
+            psycopg.errors.InvalidParameterValue, match="requires read committed"
+        ):
+            editor.execute("SELECT compat.withdraw('release')")
+        editor.rollback()
+    withdraw(db.role_dsns["editor"], "release")
+    assert counts(db) == (0, 0, 0)
+    with db.admin() as root:
+        assert root.execute("""
+            SELECT count(*) FROM compat.result
+            WHERE status='revoked' AND payload IS NULL AND payload_sha256 IS NULL
+        """).fetchone() == (2,)
+
+
+@pytest.mark.parametrize("level", ["repeatable read", "serializable"])
+@pytest.mark.parametrize("action", ["revoked", "deleted", "expired"])
+def test_cleanup_rejects_stale_snapshot(profile_db, level, action):
+    db = profile_db
+    store = ResultStore(db.role_dsns["reader"], verify=replay)
+    cmd = command("new")
+    key = cmd["token_sha256"]
+    with db.connect("editor") as editor:
+        editor.execute("SET TRANSACTION ISOLATION LEVEL " + level)
+        editor.execute("SELECT 1")
+        assert store.save(**cmd) == "created"
+        if action == "expired":
+            # Same synthetic ageing as test_erasure_and_publication_withdrawal.
+            with db.admin() as root:
+                root.execute(
+                    "ALTER TABLE compat.result DISABLE TRIGGER result_transition"
+                )
+                root.execute(
+                    """UPDATE compat.result SET saved_at=saved_at-interval '2 hours',
+                    expires_at=expires_at-interval '2 hours' WHERE token_sha256=%s""",
+                    (key,),
+                )
+                root.execute(
+                    "ALTER TABLE compat.result ENABLE TRIGGER result_transition"
+                )
+        with pytest.raises(
+            psycopg.errors.InvalidParameterValue, match="requires read committed"
+        ):
+            if action == "expired":
+                editor.execute("SELECT compat.expire_results(100)")
+            else:
+                editor.execute("SELECT compat.erase_result(%s,%s)", (key, action))
+        editor.rollback()
+    assert counts(db) == (1, 1, 1)
+    if action == "expired":
+        assert expire_results(db.role_dsns["editor"]) == 1
+    else:
+        erase = revoke_result if action == "revoked" else delete_result
+        assert erase(db.role_dsns["editor"], token_sha256=key)
+    assert counts(db) == (0, 0, 0)
+    assert store.resolve(token_sha256=key) is None

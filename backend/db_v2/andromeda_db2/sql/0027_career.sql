@@ -39,7 +39,7 @@ INSERT INTO compat.career_test VALUES
     ('discover','Проф-тест','Подбор программ по интересам и предпочтениям в учебной работе');
 INSERT INTO compat.career_version VALUES
     ('discover-1','discover','lab-opt-in-v1',
-    '74295a970003cfc477c8f524e0ce367b8b90f2fab0fc5ed4e4f43d63edd03401',
+    'b207639e1cdac9b97edc4416046c57e4dab26dfe38de8344d34efbf056d76525',
     'rankPrograms',
     'Сопоставление интересов, форм занятий и нежелательных тем с учебными планами','active');
 INSERT INTO compat.test_question VALUES
@@ -273,3 +273,45 @@ REVOKE ALL ON FUNCTION compat.questionnaire(),compat.save_attempt(text,text,text
     compat._erase_attempt(),compat._withdraw_attempts() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION compat.questionnaire(),compat.save_attempt(text,text,text,text,text,timestamptz,timestamptz,timestamptz)
     TO andromeda_db2_reader;
+
+-- A cleanup command must see a result committed before the withdrawal
+-- gate even when the editor opened its transaction earlier. As for current_release,
+-- reject transactions whose snapshots cannot advance. Keep the 0026 grants.
+
+CREATE OR REPLACE FUNCTION compat.withdraw(expected text) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+    PERFORM cur.check(current_setting('transaction_isolation')='read committed','requires read committed');
+    PERFORM pg_advisory_xact_lock(260026,1);
+    INSERT INTO compat.withdrawal(release_key) VALUES(expected) ON CONFLICT DO NOTHING;
+END $$;
+
+CREATE OR REPLACE FUNCTION compat.erase_result(token_hash text, target text) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+    PERFORM cur.check(current_setting('transaction_isolation')='read committed','requires read committed');
+    PERFORM cur.check(target IN ('revoked','deleted') AND token_hash ~ '^[0-9a-f]{64}$',
+                      'invalid result command');
+    UPDATE compat.result SET status=target,payload=NULL,payload_sha256=NULL,
+        revoked_at=CASE WHEN target='revoked' THEN clock_timestamp() ELSE revoked_at END
+    WHERE token_sha256=token_hash AND (status='active' OR target='deleted' AND status<>'deleted');
+    RETURN FOUND;
+END $$;
+
+CREATE OR REPLACE FUNCTION compat.expire_results(batch_size integer) RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE
+    deadline timestamptz := clock_timestamp();
+    n integer;
+BEGIN
+    PERFORM cur.check(current_setting('transaction_isolation')='read committed','requires read committed');
+    PERFORM cur.check(batch_size BETWEEN 1 AND 100,'invalid expiry batch size');
+    WITH due AS (
+        SELECT result_id FROM compat.result WHERE status='active' AND expires_at<=deadline
+        ORDER BY expires_at,result_id LIMIT batch_size FOR UPDATE SKIP LOCKED
+    )
+    UPDATE compat.result r SET status='expired',payload=NULL,payload_sha256=NULL
+    FROM due WHERE r.result_id=due.result_id;
+    GET DIAGNOSTICS n = ROW_COUNT;
+    RETURN n;
+END $$;

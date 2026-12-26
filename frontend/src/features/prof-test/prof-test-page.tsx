@@ -218,7 +218,7 @@ export function ProfTestPage() {
       : { status: "loading" };
   }
   const saved = savedState();
-  const [shareState, setShareState] = useState<ResultShareStatus | { readonly status: "idle" }>({ status: "idle" });
+  const [shareState, setShareState] = useState<ResultShareStatus>({ status: "idle" });
   const pendingShare = useRef<{ readonly token: string; readonly snapshot: ResultSnapshot } | null>(null);
   const attemptedShare = useRef<string | null>(null);
   const [sharedInput, setSharedInput] = useState("");
@@ -410,7 +410,12 @@ export function ProfTestPage() {
     try {
       await saveProfTestResult(token, snapshot, attempt.current?.startedAt);
       if (!isCurrent()) return;
-      setShareState({ status: "ready", link: resultLink(token, window.location.origin) });
+      setShareState({
+        status: "ready", link: resultLink(token, window.location.origin),
+        // A successful response bounds the remaining lifetime, including on an
+        // idempotent retry. The server may reject the link sooner.
+        owner: db2 ? { token, expiresAt: Date.now() + 3_600_000 } : null,
+      });
       trackEvent("prof_test_result_saved");
     } catch (error) {
       if (!isCurrent()) return;
@@ -430,7 +435,31 @@ export function ProfTestPage() {
   }, []);
 
   const shareSignature = resultSnapshot && data ? `${data.releaseKey}:${JSON.stringify(flow.answers)}` : "";
-  const visibleShare = db2 && sharedInput !== shareSignature ? { status: "idle" } as const : shareState;
+  const resetShareTracking = useCallback(() => {
+    resetResultToken();
+    pendingShare.current = null;
+    attemptedShare.current = null;
+    setSharedInput("");
+    setShareState({ status: "idle" });
+  }, []);
+
+  // The local ranking belongs to the answers. Only the optional link depends
+  // on the saved copy. Losing that copy must never restart or re-save the test.
+  const owner = shareState.status === "ready" ? shareState.owner : null;
+  const [linkRetry, setLinkRetry] = useState(0);
+  const localResult = fragment?.kind === "none" && flow.phase === "results";
+  const linkFragment = useMemo(() => owner && localResult
+    ? { kind: "token" as const, token: owner.token } : null, [owner, localResult]);
+  const linkCheck = useProfileCheck(linkFragment, null, false, linkRetry, resetShareTracking);
+  useEffect(() => {
+    if (!owner) return;
+    const timer = window.setTimeout(resetShareTracking, Math.max(0, owner.expiresAt - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [owner, resetShareTracking]);
+  const visibleShare: ResultShareStatus = db2 && sharedInput !== shareSignature ? { status: "idle" }
+    : owner && linkCheck.status === "loading" ? { status: "checking" }
+    : owner && (linkCheck.status !== "ready" || linkCheck.snapshot?.releaseKey !== readyReleaseKey)
+      ? { status: "unconfirmed" } : shareState;
   const startShare = useCallback(() => {
     if (!data || flow.phase !== "results" || !resultSnapshot || fragment?.kind !== "none") return;
     if (attemptedShare.current === shareSignature) return;
@@ -458,14 +487,6 @@ export function ProfTestPage() {
     const pending = pendingShare.current;
     if (pending) void persistShare(pending.token, pending.snapshot);
   }, [persistShare]);
-
-  function resetShareTracking() {
-    resetResultToken();
-    pendingShare.current = null;
-    attemptedShare.current = null;
-    setSharedInput("");
-    setShareState({ status: "idle" });
-  }
 
   function updateAnswers(update: (answers: CareerTestAnswers) => CareerTestAnswers) {
     profTestLog.debug("answers.update.requested", { phase: flow.phase });
@@ -953,7 +974,7 @@ export function ProfTestPage() {
             {(db2 ? hasRankingSignal : visibleShare.status !== "idle") && <ResultSharePanel
               state={visibleShare}
               onCreate={() => { setSharedInput(shareSignature); startShare(); }}
-              onRetry={retryShare}
+              onRetry={owner ? () => setLinkRetry(value => value + 1) : retryShare}
               getReport={async () => {
                 const { profTestReport } = await import("./prof-test-report");
                 return profTestReport(data, flow.answers, ranked, visibleShare.status === "ready" ? visibleShare.link : "");

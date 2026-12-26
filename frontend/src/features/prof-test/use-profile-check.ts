@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { AcademicReleaseMismatchError, getActiveRelease } from "@/shared/api/client";
 import { db2 } from "@/shared/api/mode";
 import type { ProfTestData } from "./api";
-import { resolveProfTestResult, type ResultFragment, type ResultSnapshot } from "./result-share";
+import { resolveProfTestResult, ResultShareError, type ResultFragment, type ResultSnapshot } from "./result-share";
 
 type Check = { status: "loading" } | { status: "error"; error: unknown }
   | { status: "ready"; snapshot: ResultSnapshot | null };
@@ -13,7 +13,7 @@ const PERIOD = 30_000;
 const TIMEOUT = 15_000;
 
 export function useProfileCheck(fragment: ResultFragment | null, data: ProfTestData | null,
-  results: boolean, retry: number): Check {
+  results: boolean, retry: number, onMissing?: () => void): Check {
   // A transition into results must not reuse a successful questionnaire check.
   const source = useMemo(() => {
     if (fragment?.kind === "token") return { token: fragment.token, data: null, retry };
@@ -64,6 +64,7 @@ export function useProfileCheck(fragment: ResultFragment | null, data: ProfTestD
         if (signal.aborted) return;
         stop();
         publish({ status: "error", error });
+        if (onMissing && error instanceof ResultShareError && error.code === "result_not_found") onMissing();
       } finally {
         if (active === controller) {
           window.clearTimeout(deadline);
@@ -111,7 +112,7 @@ export function useProfileCheck(fragment: ResultFragment | null, data: ProfTestD
       window.removeEventListener("pagehide", hold);
       window.removeEventListener("pageshow", restored);
     };
-  }, [source]);
+  }, [source, onMissing]);
 
   if (!source) return { status: "ready", snapshot: null };
   return last?.source === source ? last.check : { status: "loading" };

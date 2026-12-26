@@ -1,12 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 import { db2 } from "@/shared/api/mode";
 import type { PdfReport } from "@/shared/sharing/report-model";
 import styles from "./result-share.module.css";
 
 export type ResultShareStatus =
+  | { readonly status: "idle" | "checking" | "unconfirmed" }
   | { readonly status: "saving" }
-  | { readonly status: "ready"; readonly link: string }
+  | { readonly status: "ready"; readonly link: string; readonly owner: { token: string; expiresAt: number } | null }
   | { readonly status: "error"; readonly message: string; readonly retryable: boolean };
 
 export function ResultSharePanel({
@@ -15,17 +16,23 @@ export function ResultSharePanel({
   onRetry,
   getReport,
 }: {
-  readonly state: ResultShareStatus | { readonly status: "idle" };
+  readonly state: ResultShareStatus;
   readonly onCreate: () => void;
   readonly onRetry: () => void;
   readonly getReport: () => Promise<PdfReport>;
 }) {
   const [qrSource, setQrSource] = useState("");
   const [qrFailed, setQrFailed] = useState(false);
-  const [message, setMessage] = useState("");
+  const [notice, setNotice] = useState<string | { link: string; text: string }>("");
   const [pdfBusy, setPdfBusy] = useState(false);
   const fieldRef = useRef<HTMLInputElement>(null);
   const link = state.status === "ready" ? state.link : "";
+  const message = typeof notice === "string" ? notice : notice.link === link ? notice.text : "";
+  const activeLink = useRef("");
+  useLayoutEffect(() => {
+    activeLink.current = link;
+    return () => { activeLink.current = ""; };
+  }, [link]);
 
   useEffect(() => {
     let cancelled = false;
@@ -37,7 +44,8 @@ export function ResultSharePanel({
         }
         return;
       }
-      try {        const svg = await QRCode.toString(link, {
+      try {
+        const svg = await QRCode.toString(link, {
           type: "svg",
           errorCorrectionLevel: "M",
           margin: 1,
@@ -56,12 +64,13 @@ export function ResultSharePanel({
   }, [link]);
 
   async function copyLink() {
-    if (!link) return;
+    if (!link || (state.status === "ready" && state.owner && Date.now() >= state.owner.expiresAt)) return;
     let copied = false;
     try {
       await navigator.clipboard.writeText(link);
       copied = true;
     } catch { /* HTTP pages and browsers without Clipboard API fall back to selection. */ }
+    if (activeLink.current !== link) return;
     if (!copied) {
       const field = fieldRef.current;
       if (field) {
@@ -72,21 +81,31 @@ export function ResultSharePanel({
         focused?.focus({ preventScroll: true });
       }
     }
-    setMessage(copied
+    setNotice({ link, text: copied
       ? "Ссылка скопирована. Открой её на другом устройстве."
-      : "Ссылка выделена — скопируй её вручную.");
+      : "Ссылка выделена — скопируй её вручную." });
   }
 
   async function downloadPdf() {
     if (pdfBusy) return;
     setPdfBusy(true);
-    setMessage("Готовим PDF…");
+    setNotice("Готовим PDF…");
     try {
       const { downloadReport } = await import("@/shared/sharing/download-report");
-      await downloadReport(await getReport());
-      setMessage("PDF готов. Файл передан браузеру для скачивания.");
+      const report = await getReport();
+      // The report and its fonts load asynchronously. Check again when the
+      // PDF renderer actually reads the URL, even if the panel was unmounted.
+      if (db2 && state.status === "ready" && state.owner) {
+        const { expiresAt } = state.owner;
+        await downloadReport({ ...report, get link() {
+          return activeLink.current === link && Date.now() < expiresAt ? link : "";
+        } });
+      } else {
+        await downloadReport(report);
+      }
+      setNotice("PDF готов. Файл передан браузеру для скачивания.");
     } catch {
-      setMessage("Не получилось создать PDF. Попробуй ещё раз.");
+      setNotice("Не получилось создать PDF. Попробуй ещё раз.");
     } finally {
       setPdfBusy(false);
     }
@@ -105,6 +124,11 @@ export function ResultSharePanel({
         </p>
       </header>
 
+      {state.status === "checking" && <p role="status">Проверяем ссылку…</p>}
+      {state.status === "unconfirmed" && <div role="status">
+        <p>Не удалось проверить ссылку. PDF можно скачать без неё.</p>
+        <button className={styles.button} type="button" onClick={onRetry}>Проверить ссылку</button>
+      </div>}
       {state.status === "saving" ? (
         <p className={styles.status} role="status" aria-live="polite">Сохраняем результат и готовим ссылку…</p>
       ) : null}
