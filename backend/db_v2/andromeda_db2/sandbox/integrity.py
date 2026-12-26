@@ -147,5 +147,9 @@ def diagnostics(s: Sandbox):
             "v1_records": loaded,
             "v1_withdrawn": bool(withdrawn),
             "profile_results": results,
+            "profile_links_sealed": not db.execute("""SELECT has_function_privilege(
+                'andromeda_db2_reader','compat.resolve_result(text)','EXECUTE')""").fetchone()[
+                0
+            ],
             "database_bytes": size,
         }

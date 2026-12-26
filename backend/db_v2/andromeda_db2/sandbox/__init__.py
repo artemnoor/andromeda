@@ -386,15 +386,106 @@ class Sandbox:
                 == [("test",)],
                 "Backup is not a test sandbox",
             )
+            self.local["recovery_source"] = conn.execute(
+                "SELECT database_name FROM db2_meta.environment"
+            ).fetchone()[0]
             conn.execute(
                 "UPDATE db2_meta.environment SET database_name=current_database()"
             )
+            # A backup can predate the erasure of a shared result. Fail closed
+            # at DB level for all app credentials, even without the HTTP layer.
+            self.local["results_sealed"] = False
+            if (
+                conn.execute(
+                    "SELECT to_regclass('compat.result') IS NOT NULL"
+                ).fetchone()[0]
+                and conn.execute(
+                    "SELECT EXISTS(SELECT FROM compat.result WHERE status='active')"
+                ).fetchone()[0]
+            ):
+                conn.execute("""REVOKE EXECUTE ON FUNCTION compat.resolve_result(text),
+                             compat.save_result(text,text,text) FROM andromeda_db2_reader""")
+                self.local["results_sealed"] = True
+        self.persist()
         self.verify()
         return {
+            "results_sealed": self.local["results_sealed"],
             "sha256": digest,
             "schema": self.schema(),
             "seconds": time.perf_counter() - start,
         }
+
+    def reconcile_results(self, source: Sandbox):
+        """Reconcile a sealed restore against its own quiescent origin.
+
+        Only the workbench operator holds the privileges used here. Never copy
+        token hashes, the links themselves, or payloads out of either cluster.
+        """
+        self.verify()
+        source.verify()
+        need(
+            self.home != source.home
+            and self.local.get("recovery_source") == source.name,
+            "Use the sandbox that produced this backup",
+        )
+        need(self.local.get("results_sealed"), "No pending result reconciliation")
+        columns = """SELECT result_id, status, revoked_at, release_key, policy_version,
+                     algorithm_version, expires_at, payload_sha256 FROM compat.result"""
+        changed = 0
+        with source.connect() as origin, self.connect() as recovered:
+            for conn in (origin, recovered):
+                conn.execute("SET LOCAL lock_timeout='3s'")
+            origin.execute("LOCK TABLE compat.result,compat.withdrawal IN SHARE MODE")
+            recovered.execute(
+                "LOCK TABLE compat.result,compat.withdrawal IN SHARE ROW EXCLUSIVE MODE"
+            )
+            need(
+                origin.execute(
+                    "SELECT * FROM compat.withdrawal ORDER BY release_key"
+                ).fetchall()
+                == recovered.execute(
+                    "SELECT * FROM compat.withdrawal ORDER BY release_key"
+                ).fetchall(),
+                "Publication withdrawal changed. Do not reopen links.",
+            )
+            latest = {row[0]: row[1:] for row in origin.execute(columns)}
+            copies = recovered.execute(columns).fetchall()
+            for rid, status, revoked, release, policy, algo, expiry, digest in copies:
+                observed = latest.get(rid)
+                need(
+                    observed is not None
+                    and observed[2:6] == (release, policy, algo, expiry),
+                    "Missing result or changed release/policy metadata",
+                )
+                desired, when = observed[:2]
+                if status == desired:
+                    need(
+                        (digest, revoked) == (observed[-1], when),
+                        "Saved result differed",
+                    )
+                    continue
+                need(
+                    desired in ("revoked", "deleted", "expired"),
+                    "Refusing to resurrect a result",
+                )
+                if status == "active" and desired == "deleted" and when is not None:
+                    # Keep the intervening revocation and its original date.
+                    recovered.execute(
+                        """UPDATE compat.result SET status='revoked', revoked_at=%s,
+                        payload=NULL, payload_sha256=NULL WHERE result_id=%s""",
+                        (when, rid),
+                    )
+                recovered.execute(
+                    """UPDATE compat.result SET status=%s, revoked_at=%s,
+                        payload=NULL, payload_sha256=NULL WHERE result_id=%s""",
+                    (desired, when, rid),
+                )
+                changed += 1
+            recovered.execute("""GRANT EXECUTE ON FUNCTION compat.resolve_result(text),
+                               compat.save_result(text,text,text) TO andromeda_db2_reader""")
+        self.local["results_sealed"] = False
+        self.persist()
+        return {"matched": len(copies), "changed": changed, "reopened": True}
 
     def provision(self, owners):
         """Create artificial laboratory identities, then issue sessions at the final epoch."""

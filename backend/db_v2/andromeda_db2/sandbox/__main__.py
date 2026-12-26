@@ -59,6 +59,9 @@ def arguments(argv):
         sub.add_parser(name)
     for name in ("backup", "restore"):
         sub.add_parser(name).add_argument("--archive", required=True, type=Path)
+    sub.add_parser("reconcile-results").add_argument(
+        "--source-home", required=True, type=Path
+    )
     rollback = sub.add_parser(
         "rollback", help="Publish an earlier correction as a new release"
     )
@@ -115,6 +118,8 @@ def operate(args):
         return intake(s, args)
     if command == "backup":
         return s.backup(args.archive)
+    if command == "reconcile-results":
+        return s.reconcile_results(Sandbox(args.source_home))
     if command == "rotate":
         s.provision([])
         return {"rotated": True}
