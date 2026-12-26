@@ -480,6 +480,7 @@ portal_source = Table(
     Column("origin", Text, nullable=False),
     Column("sha256", Text, nullable=False),
     Column("observed_at", DateTime(timezone=True), nullable=False),
+    Column("origin_fingerprint", Text, nullable=False),
     ForeignKeyConstraint(
         ["organization_id"],
         ["core.organization.id"],
@@ -488,8 +489,14 @@ portal_source = Table(
     PrimaryKeyConstraint(*["id"], name="source_pkey"),
     UniqueConstraint(*["organization_id", "id"], name="source_organization_id_id_key"),
     UniqueConstraint(
-        *["organization_id", "source_key", "sha256", "observed_at"],
-        name="source_organization_id_source_key_sha256_observed_at_key",
+        *[
+            "organization_id",
+            "source_key",
+            "sha256",
+            "observed_at",
+            "origin_fingerprint",
+        ],
+        name="source_organization_id_source_key_sha256_observed_at_origin_key",
     ),
     schema="portal",
 )

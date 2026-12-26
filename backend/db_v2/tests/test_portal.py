@@ -842,3 +842,111 @@ def test_typed_routes_share_only_an_explicit_parent_programme(db):
         lab.importer.stage(lab.org, uuid4(), rebind(lab, changed))["issue"]
         == "academic_scope"
     )
+
+
+def test_same_instant_means_one_source_version_throughout_owner(db):
+    lab = Lab(db)
+    original, other = deepcopy(lab.rows)
+    changed = deepcopy(other)
+    changed["source"] = dict(
+        changed["source"], sha256="7" * 64, observed_at="2026-03-28T23:30:00Z"
+    )
+    with pytest.raises(QuarantinedExtract) as mixed:
+        rebind(lab, [changed])
+    assert mixed.value.receipt["issue"] == "ambiguous_source"
+    changed["admission"][0]["source"] = changed["source"]
+    with pytest.raises(QuarantinedExtract) as ambiguous:
+        rebind(lab, [original, changed])
+    assert ambiguous.value.receipt["issue"] == "ambiguous_source"
+
+    # Review a competing observation before either is live. A rejected
+    # observation must not reserve the owner's source key.
+    lab.bound = rebind(lab, [changed])
+    other_batch = lab.approve()
+    lab.bound = rebind(lab, [original])
+    base = lab.install()
+    error(422, lab.editor.install, lab.org, other_batch, base, uuid4())
+    with pytest.raises(QuarantinedExtract) as conflict:
+        rebind(lab, [changed])
+    assert conflict.value.receipt["issue"] == "ambiguous_source"
+    assert lab.reader.program(original["id"])["source"]["sha256"] == "0" * 64
+    changed["source"]["observed_at"] = "2026-04-04T00:00:00Z"
+    lab.bound = rebind(lab, [changed])
+    latest = lab.install(base)
+    assert lab.reader.program(other["id"])["release_id"] == latest
+    assert lab.editor.history(original["id"], base)["source"]["sha256"] == "0" * 64
+
+
+def test_exam_conflicts_ignore_casing_spacing_and_composition(db):
+    lab = Lab(db)
+    first = deepcopy(lab.rows[0])
+    fact = first["admission"][0]
+    fact["exams"][0].update(subject="Русский язык", funding="Бюджет")
+    duplicate = dict(
+        fact["exams"][0],
+        subject=" РУССКИИ\u0306\u00a0  язык ",
+        basis="соо",
+        funding="Бюджет ",
+        minimum=75,
+    )
+    for position in ("same", "other"):
+        card = deepcopy(first)
+        if position == "same":
+            card["admission"][0]["exams"].append(duplicate)
+        else:
+            card["admission"].append(
+                dict(fact, source=dict(fact["source"], id="rules-2"), exams=[duplicate])
+            )
+        with pytest.raises(QuarantinedExtract) as exc:
+            rebind(lab, [card])
+        assert exc.value.receipt["issue"] == (
+            "invalid_exam" if position == "same" else "conflicting_exams"
+        )
+
+
+def test_route_cannot_change_direction_identity(db):
+    lab = Lab(db)
+    row = sample("first", "new-direction")
+    row["route"] = {
+        "scope": "direction",
+        "program": "different",
+        "name": "Химия",
+        "code": "04.03.01",
+        "study_form": "очная",
+        "duration_months": None,
+        "delivery_mode": None,
+    }
+    with pytest.raises(QuarantinedExtract) as exc:
+        rebind(lab, [row])
+    assert exc.value.receipt["issue"] == "invalid_route"
+    row["route"].update(scope="program", code="04.03.01_03")
+    with pytest.raises(QuarantinedExtract) as unrelated:
+        rebind(lab, [row])
+    assert unrelated.value.receipt["issue"] == "invalid_route"
+    row["route"].update(scope="direction", name=row["direction"], code=row["code"])
+    lab.bound = rebind(lab, [row])
+    lab.install()
+    assert lab.reader.program(row["id"])["route"] == row["route"]
+
+    # A legitimate direction cannot be grafted onto an existing card key,
+    # even if it is in the same discipline and year.
+    existing = dict(lab.rows[0], route=row["route"])
+    assert (
+        lab.importer.stage(lab.org, uuid4(), rebind(lab, [existing]))["issue"]
+        == "academic_scope"
+    )
+
+
+def test_rejected_draft_does_not_reserve_an_observation(db):
+    lab = Lab(db)
+    draft = deepcopy(lab.rows[0])
+    draft["source"]["url"] = "https://example.test/typo"
+    lab.bound = rebind(lab, [draft])
+    pending = lab.approve()
+    lab.bound = rebind(lab, lab.rows)
+    base = lab.install()
+    assert lab.reader.program(lab.id)["source"]["url"] == lab.rows[0]["source"]["url"]
+    error(409, lab.editor.install, lab.org, pending, base, uuid4())
+    with pytest.raises(QuarantinedExtract) as exc:
+        rebind(lab, [draft])
+    assert exc.value.receipt["issue"] == "ambiguous_source"

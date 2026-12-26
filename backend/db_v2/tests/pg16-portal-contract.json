@@ -84,11 +84,12 @@
   "portal.review c review_reviewed_revision_check": "CHECK ((reviewed_revision >= 0))",
   "portal.review i review_decision_id_key": "CREATE UNIQUE INDEX review_decision_id_key ON portal.review USING btree (decision_id)",
   "portal.review i review_pkey": "CREATE UNIQUE INDEX review_pkey ON portal.review USING btree (delivery_id)",
+  "portal.source c source_check": "CHECK ((origin_fingerprint = (prv.text_digest(origin))::text))",
   "portal.source c source_observed_at_check": "CHECK (isfinite(observed_at))",
   "portal.source c source_origin_check": "CHECK ((origin ~ '^https?://[^/@[:space:]]+(/[^[:space:]]*)?$'::text))",
   "portal.source c source_sha256_check": "CHECK ((sha256 ~ '^[0-9a-f]{64}$'::text))",
   "portal.source c source_source_key_check": "CHECK (((length(btrim(source_key)) >= 1) AND (length(btrim(source_key)) <= 200)))",
   "portal.source i source_organization_id_id_key": "CREATE UNIQUE INDEX source_organization_id_id_key ON portal.source USING btree (organization_id, id)",
-  "portal.source i source_organization_id_source_key_sha256_observed_at_key": "CREATE UNIQUE INDEX source_organization_id_source_key_sha256_observed_at_key ON portal.source USING btree (organization_id, source_key, sha256, observed_at)",
+  "portal.source i source_organization_id_source_key_sha256_observed_at_origin_key": "CREATE UNIQUE INDEX source_organization_id_source_key_sha256_observed_at_origin_key ON portal.source USING btree (organization_id, source_key, sha256, observed_at, origin_fingerprint)",
   "portal.source i source_pkey": "CREATE UNIQUE INDEX source_pkey ON portal.source USING btree (id)"
 }
