@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 
@@ -184,13 +185,40 @@ def validate_tree(rule_set: dict, nodes: list[dict]) -> str:
     return root
 
 
+def _valid_condition(condition: Any) -> bool:
+    """Check the whole expression before OR/AND may hide malformed siblings."""
+    if isinstance(condition, bool):
+        return True
+    if isinstance(condition, str):
+        return bool(condition.strip())
+    if not isinstance(condition, dict):
+        return False
+    if "fact" in condition:
+        name = condition["fact"]
+        return (
+            isinstance(name, str)
+            and bool(name.strip())
+            and condition.keys() <= {"fact", "equals"}
+        )
+    if len(condition) != 1:
+        return False
+    if "not" in condition:
+        return _valid_condition(condition["not"])
+    values = condition.get("all", condition.get("any"))
+    return (
+        isinstance(values, list)
+        and bool(values)
+        and all(_valid_condition(c) for c in values)
+    )
+
+
 def _condition_met(condition: Any, ctx: dict) -> bool | None:
     if condition is None:
         return True
     if isinstance(condition, bool):
         return condition
     if isinstance(condition, str):
-        if condition in ctx.get("conditions", {}):
+        if isinstance(ctx.get("conditions"), dict) and condition in ctx["conditions"]:
             val = ctx["conditions"][condition]
             # Strict tri-state: only real booleans are truth values.  Strings
             # such as "false"/"unknown" are not coerced with bool(value).
@@ -200,13 +228,16 @@ def _condition_met(condition: Any, ctx: dict) -> bool | None:
         if "fact" in condition:
             facts = ctx.get("conditions", {})
             fname = condition["fact"]
-            if fname not in facts:
+            if not isinstance(facts, dict) or fname not in facts:
                 return None
             val = facts.get(fname)
             if val is None:
                 return None
             if "equals" in condition:
-                return val == condition["equals"]
+                expected = condition["equals"]
+                if isinstance(val, bool) != isinstance(expected, bool):
+                    return None
+                return val == expected
             return val if isinstance(val, bool) else None
         if "all" in condition:
             vals = [_condition_met(c, ctx) for c in condition["all"]]
@@ -355,7 +386,7 @@ def _entitlement_check(
         # separately; condition_expression is only legacy added-condition syntax.
         if kind == "add_condition":
             added = ex.get("added_condition_expression", ex.get("condition_expression"))
-            if added is None:
+            if not _valid_condition(added):
                 unresolved.append((ex, "add_condition_missing_expression"))
                 continue
             cond_spec = ex.get("applicability_condition")
@@ -363,6 +394,9 @@ def _entitlement_check(
             cond_spec = ex.get(
                 "applicability_condition", ex.get("condition_expression")
             )
+        if cond_spec is not None and not _valid_condition(cond_spec):
+            unresolved.append((ex, "invalid_condition"))
+            continue
         cond = _condition_met(cond_spec, ctx)
         if cond is None:
             unresolved.append((ex, "exception_condition_unknown"))
@@ -581,7 +615,7 @@ def evaluate_rule_set(
     applied_effects = ex_res["effects"]
 
     waived: set[str] = set()
-    min_override: dict[str, float] = {}
+    min_override: dict[str, Decimal] = {}
     replacements: dict[str, Any] = {}
     added_conditions: list[tuple[str, Any]] = []
     notes: list[str] = []
@@ -602,7 +636,8 @@ def evaluate_rule_set(
                     "trace": [],
                     "reasons": ["lower_without_valid_target"],
                 }
-            if eff["new_min"] is None:
+            replacement_minimum = _score_number(eff["new_min"])
+            if replacement_minimum is None:
                 return {
                     "status": "indeterminate",
                     "eligible": None,
@@ -611,7 +646,7 @@ def evaluate_rule_set(
                     "trace": [],
                     "reasons": ["lower_minimum_missing_value"],
                 }
-            min_override[target] = float(eff["new_min"])
+            min_override[target] = replacement_minimum
         elif kind == "replace":
             target_node = target if eff["scope"] != "rule_set" else root
             if not target_node or target_node not in by_id:
@@ -622,6 +657,15 @@ def evaluate_rule_set(
                     "applied_exceptions": [ex_id],
                     "trace": [],
                     "reasons": ["replace_without_valid_target"],
+                }
+            if not _valid_replacement(eff["replacement"]):
+                return {
+                    "status": "indeterminate",
+                    "eligible": None,
+                    "base_status": None,
+                    "applied_exceptions": [ex_id],
+                    "trace": [],
+                    "reasons": ["invalid_replacement"],
                 }
             replacements[target_node] = eff["replacement"]
         elif kind == "add_condition":
@@ -774,15 +818,77 @@ def evaluate_rule_set(
     }
 
 
+def _score_number(value) -> Decimal | None:
+    # Preserve published decimal precision. A missing threshold permits a
+    # documented result without a numeric minimum, never a nonnumeric mark.
+    if type(value) not in (int, float, str, Decimal):
+        return None
+    if isinstance(value, str) and ("_" in value or not value.isascii()):
+        return None
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return None
+    return number if number.is_finite() and number >= 0 else None
+
+
 def _compare_score(score, minimum) -> str:
-    if score is None:
+    actual = _score_number(score)
+    if actual is None:
         return "unknown"
     if minimum is None:
         return "met"
-    try:
-        return "met" if float(score) >= float(minimum) else "not_met"
-    except (TypeError, ValueError):
+    threshold = _score_number(minimum)
+    if threshold is None:
         return "unknown"
+    return "met" if actual >= threshold else "not_met"
+
+
+def _valid_replacement(rep: Any) -> bool:
+    """A missing exam result is unknown. A malformed rule invalidates the effect."""
+    if not isinstance(rep, dict):
+        return False
+    shape = rep.keys() & {
+        "constant",
+        "condition",
+        "node_kind",
+        "operator",
+        "children",
+        "min_count",
+        "exam_ref",
+        "minimum_score",
+    }
+    if "constant" in rep:
+        return shape == {"constant"} and isinstance(rep["constant"], bool)
+    if "condition" in rep:
+        return shape == {"condition"} and _valid_condition(rep["condition"])
+    if rep.get("node_kind") == "exam":
+        ref = rep.get("exam_ref")
+        minimum = rep.get("minimum_score")
+        return (
+            shape <= {"node_kind", "exam_ref", "minimum_score"}
+            and isinstance(ref, str)
+            and bool(ref.strip())
+            and (minimum is None or _score_number(minimum) is not None)
+        )
+    if rep.get("node_kind") != "operator" or shape - {
+        "node_kind",
+        "operator",
+        "children",
+        "min_count",
+    }:
+        return False
+    children = rep.get("children")
+    if not isinstance(children, list) or not children:
+        return False
+    op = rep.get("operator")
+    if op == "AT_LEAST":
+        minimum = rep.get("min_count")
+        if type(minimum) is not int or not 1 <= minimum <= len(children):
+            return False
+    elif op not in ("AND", "OR") or "min_count" in rep:
+        return False
+    return all(_valid_replacement(child) for child in children)
 
 
 def _eval_replacement(rep: Any, ctx: dict, trace: list[dict], parent: str) -> str:
@@ -817,7 +923,7 @@ def _eval_replacement(rep: Any, ctx: dict, trace: list[dict], parent: str) -> st
                 return "met"
             return "not_met" if all(v == "not_met" for v in vals) else "unknown"
         if op == "AT_LEAST":
-            mc = int(rep.get("min_count", 1))
+            mc = rep["min_count"]
             met = vals.count("met")
             unk = vals.count("unknown")
             if met >= mc:

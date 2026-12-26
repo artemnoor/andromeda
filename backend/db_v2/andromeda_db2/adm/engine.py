@@ -7,7 +7,11 @@ from itertools import combinations
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .assessment import effect_inputs, replay
-from .reference.place_aggregation import aggregate_places
+from .reference.place_aggregation import (
+    ALLOWED_SEAT_SEMANTICS,
+    AllocationInputError,
+    aggregate_places,
+)
 from .reference.proof import (
     GuardError,
     completeness_proof_digest,
@@ -15,6 +19,54 @@ from .reference.proof import (
     validate_seat_query,
 )
 from .selection import deferred, linear
+
+# Stage 03 ADM-008. The reference arithmetic accepts historical input
+# formats. The public SDK never infers an allocation type from another field.
+_ALLOCATION_TAGS = {
+    "seat_semantics": frozenset(ALLOWED_SEAT_SEMANTICS),
+    "quantity_semantics": frozenset(
+        {
+            "official_asserted",
+            "computed",
+            "aggregated",
+            "quota_component",
+            "total",
+        }
+    ),
+    "distribution_kind": frozenset(
+        {
+            "independent",
+            "shared_pool",
+            "child_allocation",
+            "joint_competition",
+            "intersecting",
+            "unknown",
+            "aggregate",
+        }
+    ),
+    "target_scope_type": frozenset(
+        {
+            "pool",
+            "offering",
+            "direction",
+            "program",
+            "program_implementation",
+            "campaign",
+            "organization",
+        }
+    ),
+}
+
+
+def _typed_allocations(allocations):
+    for allocation in allocations:
+        if not isinstance(allocation, dict):
+            raise AllocationInputError("allocation must be an object")
+        for field, permitted in _ALLOCATION_TAGS.items():
+            value = allocation.get(field)
+            if not isinstance(value, str) or value not in permitted:
+                raise AllocationInputError(f"invalid {field}")
+        yield allocation
 
 
 def seats(allocations, query, relations, *, proof, corpus_checksum, now):
@@ -46,7 +98,7 @@ def seats(allocations, query, relations, *, proof, corpus_checksum, now):
             "reasons": [exc.code],
         }
     result = aggregate_places(
-        allocations,
+        _typed_allocations(allocations),
         {**query, "target_ids": request["targets"], "context": request["context"]},
         relations,
     )
