@@ -615,7 +615,8 @@ def test_new_joint_owner_changes_access_even_for_unmodified_published_data(db):
             permission="edit",
             module_scope="explicit:academic",
         )
-    with db.connect("editor") as conn:
+
+    def attach(conn):
         conn.execute(
             """SELECT prg.add_program_owner(%s,%s,%s,%s,'partner',%s,%s,%s)""",
             (
@@ -628,6 +629,27 @@ def test_new_joint_owner_changes_access_even_for_unmodified_published_data(db):
                 "attach-partner",
             ),
         )
+
+    # Each entry point must hold its authorization window through emission.
+    for action in ("program", "history", "catalog"):
+        role = "editor" if action == "history" else "reader"
+        with ExitStack() as stack:
+            portal = Portal(
+                db.role_dsns[role], first.keys[role]["token"], read_lifetime=stack
+            )
+            if action == "catalog":
+                assert len(portal.catalog()["items"]) == 2
+            elif action == "history":
+                assert portal.history(first.id, base)["id"] == first.id
+            else:
+                assert portal.program(first.id)["id"] == first.id
+            with db.connect("editor") as conn:
+                conn.execute("SET LOCAL lock_timeout='250ms'")
+                with pytest.raises(psycopg.errors.LockNotAvailable):
+                    attach(conn)
+                conn.rollback()
+    with db.connect("editor") as conn:
+        attach(conn)
     error(403, first.reader.program, first.id)
     error(403, first.editor.history, first.id, base)
     error(403, first.importer.stage, first.org, uuid4(), first.bound)
@@ -1334,3 +1356,132 @@ def test_undated_outline_accepts_only_unambiguous_replacement(db, fully_replaced
         with pytest.raises(QuarantinedExtract):
             rebind(lab, changes)
     assert lab.editor.history(lab.id, initial) == old
+
+
+@pytest.mark.parametrize("field", ["subject", "funding", "basis"])
+@pytest.mark.parametrize("mark", ["\u200b", "\ufeff", "\u2060"])
+def test_conflicting_minima_with_invisible_formatting(db, field, mark):
+    lab = Lab(db)
+    row = deepcopy(lab.rows[0])
+    entry = row["admission"][0]
+    exam = entry["exams"][0]
+    exam.update(subject="Русский язык", funding="Бюджет", minimum=60)
+    other = dict(exam, minimum=75)
+    other[field] = other[field][:7] + mark + other[field][7:]
+    row["admission"].append(
+        dict(entry, source=dict(entry["source"], id="rules-2"), exams=[other])
+    )
+    with pytest.raises(QuarantinedExtract) as exc:
+        rebind(lab, [row])
+    assert exc.value.receipt["issue"] == "conflicting_exams"
+
+
+def test_future_short_designation_preserves_previous_cohort(db):
+    lab = Lab(db)
+
+    def alias(year, previous):
+        with db.connect("editor") as conn:
+            return conn.execute(
+                """SELECT core.add_designation(%s,%s,'organization',%s,%s,'short','ru',
+                make_date(%s,1,1),make_date(%s,1,1),false,false,'active',%s,%s,%s,%s)""",
+                (
+                    lab.keys["editor"]["token"],
+                    lab.org,
+                    lab.org,
+                    f"Short {year}",
+                    year,
+                    year + 1,
+                    previous,
+                    lab.bound[0]["observation_id"],
+                    lab.bound[0]["academic_decision_id"],
+                    str(uuid4()),
+                ),
+            ).fetchone()[0]
+
+    prior = alias(2026, None)
+    updated = [dict(lab.rows[0], university="Short 2026")]
+    lab.bound = rebind(lab, updated)
+    base = lab.install()
+    original = lab.reader.program(lab.id)
+    alias(2027, prior)
+    assert lab.editor.history(lab.id, base) == original == lab.reader.program(lab.id)
+    assert (
+        rebind(lab, updated)[0]["program_version_id"]
+        == lab.bound[0]["program_version_id"]
+    )
+    lab.editor.publish(lab.id, base, uuid4(), lab.correction)
+    assert lab.reader.program(lab.id)["university"] == "Short 2026"
+    assert lab.editor.history(lab.id, base) == original
+
+
+def test_known_direction_versions_allow_one_multi_cohort_delivery(db):
+    lab = Lab(db)
+    base = lab.install()
+    revised, new = change_direction(lab, supersedes=True, period=(2027, 2028))
+    old_card = lab.rows[0]
+    new_card = dict(revised[0], id="first-2027", cohort=2027, admission=[])
+    lab.bound = rebind(lab, [new_card])
+    current = lab.install(base)
+    before = lab.reader.catalog()["items"]
+    expected = {
+        row["id"]: rebind(lab, [row])[0]["direction_version_id"]
+        for row in (old_card, new_card)
+    }
+    assert expected[new_card["id"]] == new
+    assert expected[old_card["id"]] != new
+    for rows in ([old_card, new_card], [new_card, old_card]):
+        lab.bound = rebind(lab, rows)
+        assert {v["id"]: v["direction_version_id"] for v in lab.bound} == expected
+        current = lab.install(current)
+        assert [(v["id"], v["direction"]) for v in lab.reader.catalog()["items"]] == [
+            (v["id"], v["direction"]) for v in before
+        ]
+
+
+def test_new_joint_owner_requires_a_review_covering_the_partner(db):
+    first = Lab(db)
+    other = Lab(db, "second")
+    base = other.install()
+    pending = first.approve()
+    with db.admin() as root:
+        pid = root.execute(
+            "SELECT entity_id FROM prg.program_version WHERE version_id=%s",
+            (first.bound[0]["program_version_id"],),
+        ).fetchone()[0]
+        for permission, module in [("edit", "academic"), ("publish", "portal")]:
+            insert_grant(
+                root,
+                organization_id=other.org,
+                actor_id=first.keys["editor"]["actor_id"],
+                permission=permission,
+                module_scope="explicit:" + module,
+                release_scope="unrestricted",
+            )
+        fingerprint = root.execute(
+            "SELECT fingerprint FROM portal.delivery WHERE id=%s", (pending,)
+        ).fetchone()[0]
+    with db.connect("editor") as conn:
+        conn.execute(
+            "SELECT prg.add_program_owner(%s,%s,%s,%s,'partner',%s,%s,%s)",
+            (
+                first.keys["editor"]["token"],
+                first.org,
+                pid,
+                other.org,
+                first.bound[0]["observation_id"],
+                first.bound[0]["academic_decision_id"],
+                "attach-partner",
+            ),
+        )
+    error(
+        403,
+        first.reviewer.review,
+        first.org,
+        pending,
+        fingerprint,
+        "Checked both versions",
+    )
+    with pytest.raises(PortalError) as caught:
+        first.editor.install(first.org, pending, base, uuid4())
+    assert caught.value.status_code in (403, 409, 422)
+    assert other.reader.catalog()["release_id"] == base

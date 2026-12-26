@@ -302,7 +302,9 @@ END $$;
 -- Compare semantic labels without changing the original spelling or the signed evidence.
 CREATE FUNCTION portal.label_key(v text) RETURNS text
 LANGUAGE sql IMMUTABLE STRICT SET search_path=pg_catalog,pg_temp AS $$
-    SELECT btrim(regexp_replace(lower(normalize(v,NFKC) COLLATE "und-x-icu"),'[[:space:]]+',' ','g'))
+    SELECT btrim(regexp_replace(lower(normalize(translate(v,
+        U&'\00AD\034F\061C\180E\200B\200C\200D\200E\200F\202A\202B\202C\202D\202E\2060\2061\2062\2063\2064\2066\2067\2068\2069\FEFF',
+        ''),NFKC) COLLATE "und-x-icu"),'[[:space:]]+',' ','g'))
 $$;
 
 -- An observation belongs to an owner, a publisher key and a point in time.
@@ -440,11 +442,24 @@ BEGIN
         'unknown_education_level');
     PERFORM portal.require_sources(o,items);
     PERFORM cur.check(NOT EXISTS(SELECT FROM jsonb_array_elements(items) j GROUP BY j->>'id' HAVING count(*)>1)
-        AND (SELECT count(DISTINCT (j->>'organization',j->>'university'))=1 FROM jsonb_array_elements(items) j)
+        AND (SELECT count(DISTINCT j->>'organization')=1 FROM jsonb_array_elements(items) j)
+        AND (EXISTS(SELECT FROM core.organization WHERE id=o) OR
+             (SELECT count(DISTINCT j->>'university')=1 FROM jsonb_array_elements(items) j))
         AND NOT EXISTS (
-            SELECT FROM jsonb_array_elements(items) j GROUP BY coalesce(j#>>'{route,program}',j->>'program')
-            HAVING count(DISTINCT (j->>'code',j->>'level',j->>'direction',coalesce(j#>>'{route,name}',j->>'name'),
-                (j#>>'{route,scope}') IS NOT DISTINCT FROM 'direction'))>1
+            -- Only registered programs can justify multiple descriptions. The
+            -- canonical versions for *each* intake are checked by require_known.
+            -- A new identity still needs one unambiguous creation command.
+            SELECT FROM (
+                SELECT coalesce(j#>>'{route,program}',j->>'program') AS name_key
+                  FROM jsonb_array_elements(items) j GROUP BY 1
+                 HAVING count(DISTINCT (j->>'code',j->>'level',j->>'direction',
+                       coalesce(j#>>'{route,name}',j->>'name'),
+                       (j#>>'{route,scope}') IS NOT DISTINCT FROM 'direction'))>1
+            ) mixed
+            WHERE NOT EXISTS(SELECT FROM ing.idempotency_record b
+                 WHERE b.scope='prg.create_program:'||o::text
+                   AND b.idempotency_key='rc:program:'||mixed.name_key
+                   AND b.state='completed')
         ),'inconsistent_batch');
     PERFORM portal.require_known(o,items);
 END $$;
@@ -491,7 +506,18 @@ BEGIN
                 AND alias.status='active' AND alias.designation_value=item.university
                 AND alias.designation_kind IN ('short','alternative')
                 AND portal.applies(alias.valid_from,alias.valid_to,item.cohort)
-                AND NOT EXISTS(SELECT FROM core.entity_designation n WHERE n.supersedes_id=alias.id)))
+                AND NOT EXISTS(
+                    -- An intermediate successor may not apply in the selected year.
+                    -- Follow its edges too, in case a later correction does apply.
+                    WITH RECURSIVE replacements(id,lo,hi) AS (
+                        SELECT n.id,n.valid_from,n.valid_to FROM core.entity_designation n
+                          WHERE n.supersedes_id=alias.id
+                        UNION
+                        SELECT n.id,n.valid_from,n.valid_to FROM core.entity_designation n
+                          JOIN replacements p ON n.supersedes_id=p.id
+                    )
+                    SELECT FROM replacements r WHERE portal.applies(r.lo,r.hi,item.cohort)
+                )))
     ),'owner_conflict');
 END $$;
 
@@ -664,6 +690,43 @@ LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
         ORDER BY 1)
 $$;
 
+-- Ownership is part of the authority used for an emission and for a review.
+-- Take the writer lock before entering an association or a new linked version.
+-- Writers may overlap each other (ROW EXCLUSIVE), but not a SHARE reader or
+-- the SHARE ROW EXCLUSIVE activation. These academic ledgers are append-only.
+CREATE FUNCTION portal.guard_owner_change() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+    LOCK TABLE portal.head IN ROW EXCLUSIVE MODE;
+    RETURN NULL;
+END $$;
+REVOKE ALL ON FUNCTION portal.guard_owner_change() FROM PUBLIC;
+
+DO $$
+DECLARE ledger regclass;
+BEGIN
+    FOREACH ledger IN ARRAY ARRAY[
+        'prg.program_owner'::regclass,'prg.program_version'::regclass,
+        'prg.implementation_participant'::regclass,'prg.implementation_version'::regclass,
+        'prg.implementation_unit'::regclass,'prg.implementation_campus'::regclass,
+        'prg.profile_version'::regclass,'prg.education_standard_version'::regclass,
+        'core.campus_version'::regclass,'core.campus_organization'::regclass,
+        'core.joint_agreement_version'::regclass,'core.joint_agreement_participant'::regclass
+    ] LOOP
+        EXECUTE format('CREATE TRIGGER portal_guard_owners BEFORE INSERT OR UPDATE OR DELETE ON %s
+                        FOR EACH STATEMENT EXECUTE FUNCTION portal.guard_owner_change()',ledger);
+    END LOOP;
+END $$;
+
+-- Preserve the exact per-card scope as review evidence. Comparing only the
+-- union of owners would miss changes between two programs of the same batch.
+CREATE FUNCTION portal.review_evidence(batch uuid, fingerprint_input text) RETURNS text[]
+LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
+    SELECT ARRAY[fingerprint_input] || ARRAY(
+        SELECT jsonb_build_array(c.card_key,portal.owners(c))::text
+          FROM portal.card c WHERE c.delivery_id=batch ORDER BY c.card_key COLLATE "C")
+$$;
+
 CREATE FUNCTION portal.partners(t text, op text, o uuid, delivery uuid, target text, obj text,
                                 rel text, state text) RETURNS void
 LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
@@ -688,6 +751,7 @@ DECLARE
 BEGIN
     actor := portal.authorize(t,'ingest',o,'batch','staging','draft');
     PERFORM cur.check(items IS NOT NULL AND batch IS NOT NULL,'invalid_delivery');
+    LOCK TABLE portal.head IN SHARE MODE;
     PERFORM pg_advisory_xact_lock(hashtextextended('portal:delivery:'||batch::text,0));
     SELECT * INTO prior FROM portal.delivery WHERE id=batch;
     IF FOUND THEN
@@ -775,6 +839,7 @@ DECLARE actor uuid; decision uuid; prior gov.editorial_decision; reviewed_head b
 BEGIN
     actor := portal.authorize(t,'decide',o,'batch','staging','draft');
     PERFORM cur.check(portal.with_text(rationale,2000),'invalid_delivery_review');
+    LOCK TABLE portal.head IN SHARE MODE;
     PERFORM pg_advisory_xact_lock(hashtextextended('portal:delivery:'||batch::text,0));
     PERFORM cur.check(EXISTS(SELECT FROM portal.delivery WHERE organization_id=o AND id=batch AND issue IS NULL
         AND fingerprint=fingerprint_input AND actor_id<>actor), 'invalid_delivery_review');
@@ -782,13 +847,15 @@ BEGIN
     SELECT d.* INTO prior FROM portal.review r JOIN gov.editorial_decision d ON d.id=r.decision_id
         WHERE r.delivery_id=batch;
     IF FOUND THEN
+        IF prior.evidence_refs IS DISTINCT FROM portal.review_evidence(batch,fingerprint_input)
+        THEN RAISE EXCEPTION 'stale_review' USING ERRCODE='P0001'; END IF;
         IF (prior.actor_id,prior.rationale) IS DISTINCT FROM (actor,rationale)
         THEN RAISE EXCEPTION 'review_conflict' USING ERRCODE='23505'; END IF;
 
         RETURN prior.id;
     END IF;
     INSERT INTO gov.editorial_decision(organization_id,decision_kind,actor_id,rationale,target_refs,evidence_refs)
-        VALUES(o,'accept',actor,rationale,ARRAY[batch::text],ARRAY[fingerprint_input]) RETURNING id INTO decision;
+        VALUES(o,'accept',actor,rationale,ARRAY[batch::text],portal.review_evidence(batch,fingerprint_input)) RETURNING id INTO decision;
     SELECT coalesce(revision,0) INTO reviewed_head FROM portal.head WHERE singleton FOR SHARE;
     INSERT INTO portal.review VALUES(batch,reviewed_head,decision);
     RETURN decision;
@@ -863,6 +930,10 @@ BEGIN
             AND g.actor_id<>actor AND g.organization_id=o AND d.actor_id<>actor;
         PERFORM cur.check(decision IS NOT NULL AND EXISTS(SELECT FROM portal.card WHERE delivery_id=batch),
                           'review_required');
+        IF (SELECT g.evidence_refs FROM gov.editorial_decision g WHERE g.id=decision)
+           IS DISTINCT FROM portal.review_evidence(batch,proof) THEN
+            RAISE EXCEPTION 'stale_review' USING ERRCODE='P0001';
+        END IF;
         -- A caller who knows today's head UUID cannot carry an older review
         -- past a subsequent edit of one of the reviewed cards.
         IF EXISTS(SELECT FROM portal.card incoming JOIN portal.current_card a USING(card_key)
@@ -1139,6 +1210,8 @@ BEGIN
         IF NOT pg_has_role(session_user,'andromeda_db2_editor','member') THEN
             RAISE EXCEPTION 'history_requires_editor_role' USING ERRCODE='42501';
         END IF;
+        -- Even the historical payload is gated by the current set of owners.
+        LOCK TABLE portal.head IN SHARE MODE;
         SELECT * INTO rel FROM portal.release WHERE id=historical;
         scope_status:='history';
     END IF;
