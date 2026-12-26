@@ -173,6 +173,11 @@ def run_database_upgrade() -> dict[str, str | int | float | None]:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     arguments = parser.parse_args(argv)
+    if os.getenv("ANDROMEDA_DATA_MODE", "db1") != "db1" and not (
+        arguments.command_group == "bundle" and arguments.bundle_action == "validate"
+    ):
+        print("Legacy operator disabled. Use andromeda-bmstu db2-publish for DB 2.0.", file=sys.stderr)
+        return 2
     try:
         if arguments.command_group == "bundle" and arguments.bundle_action == "validate":
             configure_logging(os.getenv("LOG_LEVEL"))

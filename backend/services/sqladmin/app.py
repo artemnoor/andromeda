@@ -128,6 +128,8 @@ class AdminLogin(AuthenticationBackend):
 
 
 def create_app() -> Starlette:
+    if os.getenv("ANDROMEDA_DATA_MODE", "db1") != "db1":
+        raise RuntimeError("academic_read is a DB 1.0 view. Use the DB 2.0 catalog and history API.")
     credentials = Path(os.environ["CREDENTIALS_DIRECTORY"])
     app = Starlette(
         middleware=[

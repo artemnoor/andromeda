@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import uuid
 from contextlib import asynccontextmanager
@@ -44,6 +45,11 @@ async def _lifespan(app: FastAPI):
 
 def create_app(*, settings: Any | None = None, engine: Any | None = None) -> FastAPI:
     """Create the read-only HTTP application; DB settings are loaded on first request."""
+    mode = os.getenv("ANDROMEDA_DATA_MODE", "db1")
+    if mode not in {"db1", "db2"}:
+        raise ValueError("Invalid ANDROMEDA_DATA_MODE")
+    if mode == "db2" and (settings is not None or engine is not None):
+        raise ValueError("DB 2.0 cannot share a legacy database configuration")
     app = FastAPI(
         title="Andromeda Academic Data API",
         summary="Read-only view of one active, immutable academic data release.",
@@ -63,6 +69,15 @@ def create_app(*, settings: Any | None = None, engine: Any | None = None) -> Fas
     app.state.owns_engine = False
     app.include_router(v1_router)
     app.include_router(prof_test_results_router)
+    if mode == "db2":
+        from andromeda_api.dependencies.db2 import configure
+
+        app.summary = "Versioned DB 2.0 catalog, publication workflow and BMSTU compatibility API."
+        app.description = (
+            "DB 2.0. The v1 BMSTU compatibility publication and v2 university catalog "
+            "have separate immutable releases. Archive reads and writes require authorization."
+        )
+        configure(app)
 
     @app.middleware("http")
     async def request_id_header(request: Request, call_next):
@@ -73,8 +88,24 @@ def create_app(*, settings: Any | None = None, engine: Any | None = None) -> Fas
         if profile is not None:
             request.state.api_profile = profile
         started_at = perf_counter_ns()
-        response = await call_next(request)
+        if (mode == "db2" and request.method == "POST"
+                and not app.state.result_quota.allows(request.url.path)):
+            response = _error_response(request, 429, "result_quota", "Please retry later.")
+            response.headers["Retry-After"] = "60"
+        else:
+            response = await call_next(request)
         response.headers["X-Request-ID"] = request_id
+        if mode == "db2":
+            response.headers["X-DB-Mode"] = "db2"
+            response.headers["Cache-Control"] = "private, no-store"
+            if hasattr(request.state, "release"):
+                response.headers["X-Release-Id"] = request.state.release
+                response.headers["X-Source-Id"] = request.state.source
+            logger.info(
+                "db2_response request_id=%s release=%s status=%s elapsed_ms=%.3f",
+                request_id, getattr(request.state, "release", "-"),
+                response.status_code, (perf_counter_ns() - started_at) / 1e6,
+            )
         if profile is not None:
             response.headers["Server-Timing"] = server_timing_header(
                 profile, perf_counter_ns() - started_at

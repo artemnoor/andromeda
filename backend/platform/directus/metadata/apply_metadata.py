@@ -817,6 +817,9 @@ def apply_metadata(
 
 
 def main() -> int:
+    if os.getenv("ANDROMEDA_DATA_MODE", "db1") != "db1":
+        print("Legacy Directus metadata is not applicable to DB 2.0.", file=sys.stderr)
+        return 2
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--base-url",

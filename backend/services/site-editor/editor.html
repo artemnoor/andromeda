@@ -7,7 +7,7 @@
   {% if error %}<p role="alert" class="alert alert-danger">{{ error }}</p>{% endif %}
   {% set notices = {"draft":"Черновик сохранён.", "publish":"Изменения опубликованы.", "undo":"Предыдущая версия восстановлена."} %}
   {% if message in notices %}<p role="status" class="alert alert-success">{{ notices[message] }}</p>{% endif %}
-  <p>{{ "Есть неопубликованные изменения." if dirty else "Черновик совпадает с опубликованной версией." }} <a href="https://andromedabmstu.ru/" target="_blank" rel="noopener">Открыть сайт ↗</a></p>
+  <p>{{ "Есть неопубликованные изменения." if dirty else "Черновик совпадает с опубликованной версией." }} <a href="{{ site_url }}" target="_blank" rel="noopener">Открыть сайт ↗</a></p>
   <form method="post" action="/content">
     <input type="hidden" name="revision" value="{{ revision }}">
     <div class="row g-3">

@@ -1,0 +1,304 @@
+"""Versioned DB 2.0 API. The composition root registers it only in DB 2.0 mode."""
+from __future__ import annotations
+
+from typing import Annotated, Literal
+from uuid import UUID
+
+from andromeda_contracts.api.v1.models import ApiErrorEnvelope
+from fastapi import APIRouter, Depends, Query, Request, Security
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel, ConfigDict, Field
+
+from andromeda_api.application.queries import ApiReadError
+from andromeda_api.dependencies.db2 import compat_reader, portal, portal_errors, trace
+
+trace_headers = {
+    name: {"description": description, "schema": {"type": "string"}}
+    for name, description in {
+        "X-DB-Mode": "db2",
+        "X-Request-Id": "Request correlation identifier",
+        "X-Release-Id": "Catalog UUID or BMSTU compatibility release key for profiles",
+        "X-Source-Id": "SHA-256 of the catalog manifest, card source, or profile bundle",
+    }.items()
+}
+router = APIRouter(prefix="/api/v2", tags=["DB 2.0"], responses={
+    200: {"headers": trace_headers},
+    503: {"model": ApiErrorEnvelope, "description": "Publication or database unavailable"},
+})
+programs = APIRouter(prefix="/programs", dependencies=[Depends(portal_errors)], responses={
+    status: {"model": ApiErrorEnvelope, "description": description}
+    for status, description in {
+        401: "Missing or invalid identity",
+        403: "Identity does not have the requested scope",
+        404: "Program unavailable in this publication",
+        409: "Stale release, unavailable plan, or conflicting command",
+        422: "Invalid request",
+    }.items()
+})
+bearer = HTTPBearer(auto_error=False)
+Credentials = Annotated[HTTPAuthorizationCredentials | None, Security(bearer)]
+Digest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+
+
+class Source(BaseModel):
+    id: str
+    url: str
+    locator: str
+    sha256: Digest
+    observed_at: str
+
+
+class Admission(BaseModel):
+    year: int
+    statement: str
+    source: Source
+
+
+class Editorial(BaseModel):
+    note: str
+    locator: str
+    decision_id: str
+
+
+class Summary(BaseModel):
+    id: str
+    program: str
+    organization: str
+    university: str
+    code: str
+    name: str
+    campus: str | None
+    level: str
+    direction: str
+    cohort: int | None
+    source: Source
+    admission: list[Admission]
+    coverage: Literal["catalog", "outline", "parsed", "excerpt"]
+    release_id: UUID
+    editorial: Editorial | None
+
+
+class Organization(BaseModel):
+    organization: str
+    university: str
+
+
+class Facets(BaseModel):
+    organizations: list[Organization]
+    years: list[int]
+
+
+class PortalCatalog(BaseModel):
+    release_id: UUID
+    manifest_sha256: Digest
+    items: list[Summary]
+    facets: Facets
+
+
+class ChoiceGroup(BaseModel):
+    key: str
+    options: list[str]
+    minimum: int | None
+    maximum: int | None
+
+
+class Quantity(BaseModel):
+    measure: str
+    unit: str
+    state: str
+    value: float | None
+
+
+class Term(BaseModel):
+    semester: int
+    control_state: str
+    controls: list[str]
+    quantities: list[Quantity]
+
+
+class Element(BaseModel):
+    locator: str
+    title: str
+    kind: str
+    scope: str
+    group_key: str | None
+    parent_locator: str | None
+    selectable: bool
+    terms: list[Term]
+
+
+class ReviewedEvidence(BaseModel):
+    organization_id: UUID
+    sequence: int
+    subject_key: str
+    review: str
+    document_edition: str
+    source_key: str
+    sha256: Digest
+    origin: str
+
+
+class Requirement(ReviewedEvidence):
+    document_id: UUID
+    role_key: str
+    function_code: str
+    statement: str
+    locator: str
+
+
+class Ground(ReviewedEvidence):
+    requirement_sequence: int
+    edition_id: UUID
+    evidence_document_id: UUID
+    plan_locator: str
+    evidence_locator: str
+    extent: str
+    outcome: str
+    corroboration_document_id: UUID | None
+    corroboration_locator: str | None
+    corroboration_sha256: Digest | None
+    corroboration_origin: str | None
+    applicability: str
+    state: str
+
+
+class Career(BaseModel):
+    requirement: Requirement
+    grounds: list[Ground]
+    state: str
+
+
+class Plan(BaseModel):
+    id: str
+    choice_groups: list[ChoiceGroup]
+    elements: list[Element]
+    career: list[Career]
+
+
+class Card(Summary):
+    plan: Plan | None
+
+
+class HistoricalChoices(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    choices: dict[str, list[str]] = Field(max_length=100)
+
+
+class Choices(HistoricalChoices):
+    release_id: UUID
+
+
+class Evaluation(BaseModel):
+    release_id: UUID
+    id: str
+    source: Source
+    status: str
+    global_compatibility: str
+    career: list[Career]
+    compatibility: list[dict]
+
+
+class Correction(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    note: str = Field(min_length=1, max_length=500)
+    locator: str = Field(min_length=1, max_length=240)
+    source_sha256: Digest
+
+
+class Command(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_release_id: UUID
+    command_id: UUID
+
+
+class PublishCommand(Command):
+    correction: Correction
+
+
+class Mutation(BaseModel):
+    release_id: UUID
+    id: str
+    action: Literal["publish", "revoke"]
+    replayed: bool
+
+
+class ProfileSnapshot(BaseModel):
+    schema_version: Literal[2]
+    method: str
+    release: dict[str, str]
+    taxonomy: dict[str, str]
+    source_curriculum_sha256: Digest
+    program_count: int
+    selected_plan_count: int
+    unavailable_program_count: int
+    total_curriculum_rows: int
+    classified_rows: int
+    assigned_rows: int
+    review_rows: int
+    unmapped_rows: int
+    profiles: list[dict]
+
+
+def authorized(request: Request, credentials: Credentials):
+    if not credentials or len(request.headers.getlist("authorization")) != 1:
+        raise ApiReadError(401, "credentials_required", "A single bearer credential is required.")
+    return portal(request, credentials.credentials)
+
+
+Admin = Annotated[object, Depends(authorized)]
+
+
+@programs.get("")
+def catalog(
+    request: Request,
+    q: str | None = Query(None, max_length=256),
+    organization: str | None = Query(None, max_length=120),
+    year: int | None = Query(None, ge=1900, le=2300),
+    limit: int | None = Query(None, ge=1, le=500),
+) -> PortalCatalog:
+    """Search the current catalog. Facets are independent of the search results."""
+    options = {} if limit is None else {"limit": limit}
+    return trace(request, portal(request).catalog(q=q, organization=organization, year=year, **options))
+
+
+@programs.get("/{id}")
+def program(request: Request, id: str) -> Card:
+    return trace(request, portal(request).program(id))
+
+
+@programs.post("/{id}/evaluate")
+def evaluate(request: Request, id: str, data: Choices) -> Evaluation:
+    return trace(request, portal(request).evaluate(id, data.choices, str(data.release_id)))
+
+
+@programs.get("/{id}/history/{release_id}")
+def history(request: Request, id: str, release_id: UUID, admin: Admin) -> Card:
+    """Read an immutable historical release with scoped authorization."""
+    return trace(request, admin.history(id, str(release_id)))
+
+
+@programs.post("/{id}/history/{release_id}/evaluate")
+def evaluate_history(
+    request: Request, id: str, release_id: UUID, data: HistoricalChoices, admin: Admin,
+) -> Evaluation:
+    return trace(request, admin.evaluate_history(id, data.choices, str(release_id)))
+
+
+@programs.post("/{id}/publish")
+def publish(request: Request, id: str, data: PublishCommand, admin: Admin) -> Mutation:
+    """Publish a sourced note against an expected release. Reuse command_id for retries."""
+    return trace(request, admin.publish(id, **data.model_dump(mode="json")))
+
+
+@programs.post("/{id}/revoke")
+def revoke(request: Request, id: str, data: Command, admin: Admin) -> Mutation:
+    return trace(request, admin.revoke(id, **data.model_dump(mode="json")))
+
+
+router.include_router(programs)
+
+
+@router.get("/prof-test/profiles")
+def profiles(reader: Annotated[object, Depends(compat_reader)]) -> ProfileSnapshot:
+    """Read provisional title-based profiles for the active v1 BMSTU release."""
+    return {**reader.get("profiles", "current"), "release": reader.metadata}

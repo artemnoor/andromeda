@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -97,4 +98,8 @@ class ApiIngestionOperations:
 def main(argv: list[str] | None = None) -> int:
     """Run the compatible command grammar through its outer application adapter."""
 
+    if os.getenv("ANDROMEDA_DATA_MODE", "db1") != "db1":
+        from andromeda_api.application.compat_import import main as db2_main
+
+        return db2_main(argv)
     return ingestion_main(argv, application=ApiIngestionOperations())
