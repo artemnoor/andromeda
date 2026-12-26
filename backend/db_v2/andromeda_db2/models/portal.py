@@ -136,6 +136,13 @@ portal_card = Table(
     Column("curriculum_release", UUID, nullable=True),
     Column("observation_id", UUID, nullable=False),
     Column("academic_decision_id", UUID, nullable=False),
+    Column("route_scope", Text, nullable=True),
+    Column("academic_key", Text, nullable=True),
+    Column("academic_name", Text, nullable=True),
+    Column("publisher_code", Text, nullable=True),
+    Column("study_form", Text, nullable=True),
+    Column("duration_months", Integer, nullable=True),
+    Column("delivery_mode", Text, nullable=True),
     ForeignKeyConstraint(
         ["academic_decision_id"],
         ["gov.editorial_decision.id"],
@@ -183,6 +190,9 @@ portal_card = Table(
         ["program_version_id"],
         ["prg.program_version.version_id"],
         name="card_program_version_id_fkey",
+    ),
+    ForeignKeyConstraint(
+        ["study_form"], ["prg.study_form.code"], name="card_study_form_fkey"
     ),
     PrimaryKeyConstraint(*["delivery_id", "card_key"], name="card_pkey"),
     Index("portal_by_org", "organization_id", "cohort"),

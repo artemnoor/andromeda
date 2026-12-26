@@ -83,6 +83,18 @@ class Editorial(BaseModel):
     decision_id: str
 
 
+class AdmissionRoute(BaseModel):
+    scope: Literal["direction", "program"]
+    program: str
+    name: str
+    code: str
+    study_form: Literal["очная", "очно-заочная", "заочная", "дистанционная", "other"]
+    duration_months: int | None
+    delivery_mode: (
+        Literal["campus", "online", "distance_technologies", "hybrid", "other"] | None
+    )
+
+
 class Summary(BaseModel):
     id: str
     program: str
@@ -96,6 +108,7 @@ class Summary(BaseModel):
     cohort: int | None
     source: Source
     admission: list[Admission]
+    route: AdmissionRoute | None = None
     coverage: Literal["catalog", "outline", "parsed", "excerpt"]
     release_id: UUID
     editorial: Editorial | None

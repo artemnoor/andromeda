@@ -5,6 +5,19 @@ from __future__ import annotations
 import hashlib
 import json
 from urllib.parse import urlsplit
+from uuid import NAMESPACE_URL, uuid5
+
+from psycopg.types.json import Jsonb
+
+from .portal import Portal, PortalError
+
+
+class QuarantinedExtract(PortalError):
+    """An invalid batch has a durable receipt but has not created academic rows."""
+
+    def __init__(self, receipt):
+        self.receipt = receipt
+        super().__init__(422, "quarantined_extract")
 
 
 def canonical(value):
@@ -105,6 +118,21 @@ class AcademicBinder:
             0
         ]
 
+        if resolvable:
+            checked = self.importer.execute(
+                "SELECT portal.check_input(%s,%s,%s)",
+                (self.tokens["importer"], o, Jsonb(cards)),
+            ).fetchone()[0]
+            if not checked:
+                batch = uuid5(
+                    NAMESPACE_URL,
+                    "andromeda:preflight:" + str(o) + ":" + _digest(cards),
+                )
+                receipt = Portal(self.importer, self.tokens["importer"]).stage(
+                    o, batch, cards
+                )
+                raise QuarantinedExtract(receipt)
+
         def prior(kind, key):
             if not resolvable:
                 return None
@@ -144,19 +172,21 @@ class AcademicBinder:
                     ).fetchone()[0]
                 )
             dr = directions[key]
-            program = card["program"]
+            route = card.get("route", {})
+            program = route.get("program", card["program"])
             if program not in programs:
                 programs[program] = (
                     prior("program", "rc:program:" + program)
                     or self.editor.execute(
                         """SELECT prg.create_program(p_token=>%s,
-                    p_organization_id=>%s,p_direction_id=>%s,p_name=>%s,
+                    p_organization_id=>%s,p_direction_id=>%s,p_name=>%s,p_program_kind=>%s,
                     p_observation_id=>%s,p_decision_id=>%s,p_idempotency_key=>%s)""",
                         (
                             token,
                             o,
                             dr["entity_id"],
-                            card["name"],
+                            route.get("name", card["name"]),
+                            "other" if route.get("scope") == "direction" else "main",
                             *anchor,
                             "rc:program:" + program,
                         ),
@@ -170,12 +200,17 @@ class AcademicBinder:
                     or self.editor.execute(
                         """SELECT prg.create_implementation(p_token=>%s,
                     p_organization_id=>%s,p_program_id=>%s,p_admission_year=>%s::integer,
+                    p_study_form=>%s,p_study_form_status=>%s,p_duration_months=>%s,p_delivery_mode=>%s,
                     p_observation_id=>%s,p_decision_id=>%s,p_idempotency_key=>%s)""",
                         (
                             token,
                             o,
                             pr["entity_id"],
                             card["cohort"],
+                            route.get("study_form"),
+                            "known" if route.get("study_form") else "not_stated",
+                            route.get("duration_months"),
+                            route.get("delivery_mode"),
                             *anchor,
                             "rc:cohort:" + card["id"],
                         ),

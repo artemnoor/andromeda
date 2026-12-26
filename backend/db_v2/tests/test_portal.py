@@ -12,7 +12,7 @@ import pytest
 from auth_helpers import setup_org_roles
 from test_m1_foundation import insert_grant
 
-from andromeda_db2.catalog_intake import AcademicBinder
+from andromeda_db2.catalog_intake import AcademicBinder, QuarantinedExtract
 from andromeda_db2.portal import Portal, PortalError
 from andromeda_db2.transport import LocalPool
 
@@ -215,8 +215,15 @@ def test_typed_exams_validate_even_reviewed_observations(db, change):
             "negative": -1,
             "out_of_range": 101,
         }[change]
-    lab = Lab(db, rows=[row])
-    ticket = lab.importer.stage(lab.org, uuid4(), lab.bound)
+    lab = Lab(db)
+    with pytest.raises(QuarantinedExtract) as exc:
+        rebind(lab, [row])
+    assert exc.value.receipt["issue"] and not exc.value.receipt["replayed"]
+    with pytest.raises(QuarantinedExtract) as repeated:
+        rebind(lab, [row])
+    assert repeated.value.receipt == dict(exc.value.receipt, replayed=True)
+    tested = dict(lab.bound[0], admission=row["admission"])
+    ticket = lab.importer.stage(lab.org, uuid4(), [tested])
     assert ticket["issue"]
     with db.admin() as check:
         assert check.execute("select count(*) from portal.exam").fetchone() == (0,)
@@ -683,3 +690,155 @@ def test_incremental_listing_matches_recomputation_and_historical_versions(db):
             verify_projections(root)
         root.rollback()
     compare()
+
+
+def test_like_named_programs_bind_to_the_exact_entities(db):
+    rows = [dict(sample("first", key), name="Same", campus=key) for key in ["a", "z"]]
+    lab = Lab(db, rows=rows)
+    base = lab.install()
+    a, z = lab.bound
+    for changes in (
+        {"program_version_id": z["program_version_id"]},
+        {"implementation_version_id": z["implementation_version_id"]},
+        {k: z[k] for k in ("program_version_id", "implementation_version_id")},
+    ):
+        wrong = dict(a, **changes)
+        assert (
+            lab.importer.stage(lab.org, uuid4(), [wrong])["issue"] == "academic_scope"
+        )
+    renamed = rebind(lab, [dict(rows[0], university="Other university")])
+    assert lab.importer.stage(lab.org, uuid4(), renamed)["issue"] == "owner_conflict"
+    assert lab.reader.program(a["id"])["release_id"] == base
+    assert lab.reader.program(a["id"])["program_version_id"] == a["program_version_id"]
+    changed = lab.editor.revoke(lab.id, base, uuid4())["release_id"]
+    lab.bound = rebind(lab, [dict(rows[0], id="second-key")])
+    error(422, lab.install, changed)
+    assert [r["id"] for r in lab.reader.catalog()["items"]] == [z["id"]]
+
+
+def test_empty_campaign_cannot_reset_document_history(db):
+    lab = Lab(db)
+    base = lab.install()
+    old = lab.bound
+    fresh = deepcopy(lab.rows)
+    fact = fresh[0]["admission"][0]
+    fact["source"] = dict(
+        fact["source"], observed_at="2026-04-04T00:00:00Z", sha256="2" * 64
+    )
+    fact["exams"][0]["minimum"] = 75
+    lab.bound = rebind(lab, fresh)
+    published = lab.install(base)
+    combined = deepcopy(fresh)
+    combined[0]["admission"].extend(lab.rows[0]["admission"])
+    with pytest.raises(QuarantinedExtract) as mixed:
+        rebind(lab, combined)
+    assert mixed.value.receipt["issue"] == "mixed_editions"
+    conflicting = deepcopy(combined)
+    conflicting[0]["admission"][1]["source"] = dict(
+        conflicting[0]["admission"][1]["source"], id="other"
+    )
+    with pytest.raises(QuarantinedExtract) as collision:
+        rebind(lab, conflicting)
+    assert collision.value.receipt["issue"] == "conflicting_exams"
+    lab.bound = rebind(lab, [dict(lab.rows[0], admission=[])])
+    interim = lab.install(published)
+    lab.bound = old
+    error(422, lab.install, interim)
+    assert lab.reader.program(lab.id)["admission"] == []
+    assert (
+        lab.editor.history(lab.id, published)["admission"][0]["exams"][0]["minimum"]
+        == 75
+    )
+
+
+def test_rejected_batch_cannot_reserve_a_canonical_programme(db):
+    lab = Lab(db)
+    row = sample("first", "quarantined")
+    valid = sample("first", "initially-valid")
+    broken = deepcopy(row)
+    broken["admission"][0]["exams"][0]["minimum"] = 123
+    with pytest.raises(QuarantinedExtract) as exc:
+        rebind(lab, [valid, broken])
+    assert exc.value.receipt["issue"] == "invalid_exam"
+    with db.admin() as root:
+        assert root.execute(
+            """SELECT count(*) FROM ing.idempotency_record
+            WHERE scope=%s AND idempotency_key=ANY(%s)""",
+            (
+                "prg.create_program:" + lab.org,
+                ["rc:program:" + x["program"] for x in [row, valid]],
+            ),
+        ).fetchone() == (0,)
+    lab.bound = rebind(lab, [dict(row, name="Corrected programme")])
+    lab.install()
+    assert lab.reader.program(row["id"])["name"] == "Corrected programme"
+
+
+def test_admission_period_must_intersect_intake_year(db):
+    lab = Lab(db)
+    row = dict(lab.rows[0], id="expired")
+    with ExitStack() as stack:
+        conns = [
+            stack.enter_context(db.connect(r, autocommit=True))
+            for r in ("importer", "reviewer", "editor")
+        ]
+        tokens = {r: lab.keys[r]["token"] for r in ("importer", "reviewer", "editor")}
+        anchor = AcademicBinder(lab.org, *conns, tokens).evidence(row)
+        with db.admin() as root:
+            pid = root.execute(
+                "select entity_id from prg.program_version where version_id=%s",
+                (lab.bound[0]["program_version_id"],),
+            ).fetchone()[0]
+        conns[-1].execute(
+            """SELECT prg.create_implementation(p_token=>%s,p_organization_id=>%s,
+           p_program_id=>%s,p_admission_year=>2026,p_valid_from=>'2000-01-01'::date,p_valid_to=>'2001-01-01'::date,
+           p_observation_id=>%s,p_decision_id=>%s,p_idempotency_key=>'rc:cohort:expired')""",
+            (tokens["editor"], lab.org, pid, *anchor),
+        )
+    assert (
+        lab.importer.stage(lab.org, uuid4(), rebind(lab, [row]))["issue"]
+        == "academic_scope"
+    )
+    with db.admin() as root:
+        assert root.execute("""SELECT portal.applies(NULL,NULL,2026),
+            portal.applies(NULL,'2026-01-01',2026),portal.applies('2027-01-01',NULL,2026),
+            portal.applies('2026-12-31','2027-01-01',2026)""").fetchone() == (
+            True,
+            False,
+            False,
+            True,
+        )
+
+
+def test_typed_routes_share_only_an_explicit_parent_programme(db):
+    rows = [
+        dict(
+            sample("first", key),
+            route={
+                "scope": "program",
+                "program": "parent",
+                "code": "01.03.02_03",
+                "name": "Course",
+                "study_form": "очно-заочная",
+                "duration_months": months,
+                "delivery_mode": "online",
+            },
+        )
+        for key, months in [("s", 36), ("t", 30)]
+    ]
+    lab = Lab(db, rows=rows)
+    assert lab.bound[0]["program_version_id"] == lab.bound[1]["program_version_id"]
+    assert (
+        lab.bound[0]["implementation_version_id"]
+        != lab.bound[1]["implementation_version_id"]
+    )
+    lab.install()
+    assert [x["route"] for x in lab.reader.catalog()["items"]] == [
+        x["route"] for x in rows
+    ]
+    changed = deepcopy(rows)
+    changed[0]["route"]["duration_months"] = 50
+    assert (
+        lab.importer.stage(lab.org, uuid4(), rebind(lab, changed))["issue"]
+        == "academic_scope"
+    )

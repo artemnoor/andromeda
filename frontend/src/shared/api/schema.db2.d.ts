@@ -749,6 +749,29 @@ export interface components {
             /** Study Form */
             study_form?: string | null;
         };
+        /** AdmissionRoute */
+        AdmissionRoute: {
+            /** Code */
+            code: string;
+            /** Delivery Mode */
+            delivery_mode: ("campus" | "online" | "distance_technologies" | "hybrid" | "other") | null;
+            /** Duration Months */
+            duration_months: number | null;
+            /** Name */
+            name: string;
+            /** Program */
+            program: string;
+            /**
+             * Scope
+             * @enum {string}
+             */
+            scope: "direction" | "program";
+            /**
+             * Study Form
+             * @enum {string}
+             */
+            study_form: "очная" | "очно-заочная" | "заочная" | "дистанционная" | "other";
+        };
         /** ApiError */
         ApiError: {
             /** Code */
@@ -855,6 +878,7 @@ export interface components {
              * Format: uuid
              */
             review_decision_id: string;
+            route?: components["schemas"]["AdmissionRoute"] | null;
             source: components["schemas"]["Source"];
             /** University */
             university: string;
@@ -2182,6 +2206,7 @@ export interface components {
              * Format: uuid
              */
             review_decision_id: string;
+            route?: components["schemas"]["AdmissionRoute"] | null;
             source: components["schemas"]["Source"];
             /** University */
             university: string;

@@ -385,6 +385,16 @@ async function mobileCatalog() {
     assert.ok(text.includes(card.cohort == null ? "Год не указан" : "Набор " + card.cohort));
     if (card.coverage === "parsed") assert.ok(text.includes("Учебный план"));
     if (card.coverage === "outline") assert.ok(text.includes("Опубликована только схема."));
+    const route = page.locator("[data-admission-route]");
+    if (card.route) {
+      const expected = card.route;
+      await expect(route).toHaveAttribute("data-admission-route", expected.program);
+      await expect(route).toContainText(expected.scope === "direction" ? "по направлению" : "по программе");
+      for (const field of [expected.name, expected.code, expected.study_form]) await expect(route).toContainText(field);
+      if (expected.delivery_mode === "online") await expect(route).toContainText("онлайн");
+      if (expected.duration_months !== null) await expect(route).toContainText(expected.duration_months + " мес.");
+      else await expect(route).not.toContainText(" мес.");
+    } else await expect(route).toHaveCount(0);
     await verifyExams(card);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
     finish();

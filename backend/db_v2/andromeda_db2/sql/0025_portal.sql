@@ -54,6 +54,16 @@ CREATE TABLE portal.card (
     curriculum_release uuid,
     observation_id uuid NOT NULL REFERENCES prv.observation(id),
     academic_decision_id uuid NOT NULL REFERENCES gov.editorial_decision(id),
+    route_scope text CHECK (route_scope IN ('direction','program')),
+    academic_key text,
+    academic_name text,
+    publisher_code text,
+    study_form text REFERENCES prg.study_form(code),
+    duration_months integer CHECK (duration_months>0),
+    delivery_mode text,
+    CHECK (CASE WHEN route_scope IS NULL THEN
+        num_nonnulls(academic_key,academic_name,publisher_code,study_form,duration_months,delivery_mode)=0
+      ELSE coverage='catalog' AND num_nonnulls(academic_key,academic_name,publisher_code,study_form)=4 END),
     PRIMARY KEY (delivery_id,card_key),
     FOREIGN KEY (organization_id,delivery_id) REFERENCES portal.delivery(organization_id,id),
     FOREIGN KEY (organization_id,source_id) REFERENCES portal.source(organization_id,id),
@@ -228,15 +238,122 @@ BEGIN
     RETURN jsonb_build_object('entity_id',entity,'version_id',version);
 END $$;
 
+-- Reject malformed inputs before any Academic command. Stage calls the same
+-- validator for direct callers, including clients which bypass the binder.
+CREATE FUNCTION portal.require_document(src jsonb) RETURNS void
+LANGUAGE plpgsql IMMUTABLE SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+    PERFORM cur.check(jsonb_typeof(src)='object' AND
+        src - ARRAY['id','sha256','observed_at','url','locator']='{}'::jsonb AND
+        length(btrim(src->>'id')) BETWEEN 1 AND 200 AND
+        length(btrim(src->>'locator')) BETWEEN 1 AND 500 AND
+        src->>'url' ~ '^https?://[^/@[:space:]]+(/[^[:space:]]*)?$' AND
+        src->>'sha256' ~ '^[0-9a-f]{64}$' AND
+        (src->>'observed_at') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})$'
+        AND NOT EXISTS (SELECT FROM jsonb_each(src) WHERE jsonb_typeof(value)<>'string'),'source_fields');
+    PERFORM cur.check(isfinite((src->>'observed_at')::timestamptz),'source_fields');
+END $$;
+
+CREATE FUNCTION portal.require_extract(x jsonb) RETURNS void
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
+DECLARE a jsonb; e jsonb; r jsonb:=x->'route';
+BEGIN
+    PERFORM cur.check(jsonb_typeof(x)='object' AND
+        x-ARRAY['id','organization','university','program','name','code','campus','level',
+                'direction','cohort','coverage','source','admission','route']='{}'::jsonb AND
+        NOT EXISTS (SELECT FROM jsonb_each(x) WHERE
+            key NOT IN ('cohort','source','admission','route') AND jsonb_typeof(value)<>'string'
+            AND NOT (value='null'::jsonb AND key='campus')) AND
+        x->>'id' ~ '^[a-zA-Z0-9_-]{1,160}$' AND lower(x->>'id') NOT IN ('unknown','omitted') AND
+        x->>'organization' ~ '^[a-z0-9_-]{1,60}$' AND x->>'program' ~ '^[a-zA-Z0-9_-]{1,160}$' AND
+        length(btrim(x->>'university')) BETWEEN 1 AND 320 AND length(btrim(x->>'name')) BETWEEN 1 AND 520 AND
+        length(btrim(x->>'code')) BETWEEN 1 AND 80 AND length(btrim(x->>'level')) BETWEEN 1 AND 60 AND
+        length(btrim(x->>'direction')) BETWEEN 1 AND 520 AND
+        (x->>'campus' IS NULL OR length(btrim(x->>'campus')) BETWEEN 1 AND 320) AND
+        x->>'coverage' IN ('catalog','outline','parsed','excerpt') AND
+        ((x->'cohort'='null' AND x->>'coverage'='outline') OR
+            (jsonb_typeof(x->'cohort')='number' AND x->>'cohort' ~ '^[0-9]{4}$' AND
+             (x->>'cohort')::integer BETWEEN 1900 AND 2300)) AND
+        jsonb_typeof(x->'admission')='array','invalid_card');
+    PERFORM portal.require_document(x->'source');
+    IF r IS NOT NULL THEN
+        PERFORM cur.check(x->>'coverage'='catalog' AND jsonb_typeof(r)='object' AND
+            r-ARRAY['scope','program','name','code','study_form','duration_months','delivery_mode']='{}'::jsonb AND
+            NOT EXISTS (SELECT FROM jsonb_each(r) WHERE key NOT IN ('duration_months','delivery_mode')
+                        AND jsonb_typeof(value)<>'string') AND
+            r->>'scope' IN ('direction','program') AND r->>'program' ~ '^[a-zA-Z0-9_-]{1,160}$' AND
+            length(btrim(r->>'name')) BETWEEN 1 AND 520 AND length(btrim(r->>'code')) BETWEEN 1 AND 80 AND
+            r->>'study_form' IN ('очная','очно-заочная','заочная','дистанционная','other') AND
+            (r->'duration_months'='null' OR (jsonb_typeof(r->'duration_months')='number' AND
+                r->>'duration_months' ~ '^[1-9][0-9]{0,3}$')) AND
+            (r->'delivery_mode'='null' OR r->>'delivery_mode' IN ('campus','online','distance_technologies','hybrid','other')),
+            'invalid_route');
+    END IF;
+    FOR a IN SELECT value FROM jsonb_array_elements(x->'admission') LOOP
+        PERFORM cur.check(jsonb_typeof(a)='object' AND a-ARRAY['year','statement','source','exams']='{}'::jsonb AND
+            jsonb_typeof(a->'year')='number' AND a->>'year'=x->>'cohort' AND
+            jsonb_typeof(a->'statement')='string' AND length(btrim(a->>'statement')) BETWEEN 1 AND 2000 AND
+            jsonb_typeof(a->'exams')='array','campaign_scope');
+        PERFORM portal.require_document(a->'source');
+        FOR e IN SELECT value FROM jsonb_array_elements(a->'exams') LOOP
+            PERFORM cur.check(jsonb_typeof(e)='object' AND
+                e-ARRAY['basis','funding','subject','slot','minimum_state','minimum','applicability']='{}'::jsonb AND
+                jsonb_typeof(e->'basis')='string' AND length(btrim(e->>'basis')) BETWEEN 1 AND 160 AND
+                jsonb_typeof(e->'subject')='string' AND length(btrim(e->>'subject')) BETWEEN 1 AND 320 AND
+                (e->'funding'='null' OR (jsonb_typeof(e->'funding')='string' AND
+                    length(btrim(e->>'funding')) BETWEEN 1 AND 100)) AND
+                (e->'slot'='null' OR (jsonb_typeof(e->'slot')='number' AND e->>'slot' ~ '^[0-9]+$'
+                    AND (e->>'slot')::int BETWEEN 1 AND 100)) AND
+                e->>'applicability' IN ('documented','limited','conflicting') AND
+                ((e->>'minimum_state' IN ('unknown','not_applicable') AND e->'minimum'='null') OR
+                   (e->>'minimum_state'='known' AND jsonb_typeof(e->'minimum')='number'
+                    AND e->>'minimum' ~ '^[0-9]+$' AND (e->>'minimum')::int BETWEEN 0 AND 100)), 'invalid_exam');
+        END LOOP;
+        PERFORM cur.check(NOT EXISTS(SELECT FROM jsonb_array_elements(a->'exams') j
+            GROUP BY j->>'basis',j->>'funding',j->>'subject' HAVING count(*)>1),'invalid_exam');
+    END LOOP;
+    PERFORM cur.check(NOT EXISTS(
+        SELECT FROM jsonb_array_elements(x->'admission') j GROUP BY j#>>'{source,id}'
+        HAVING count(DISTINCT (j#>>'{source,sha256}',(j#>>'{source,observed_at}')::timestamptz,j#>>'{source,url}'))>1
+    ),'mixed_editions');
+    PERFORM cur.check(NOT EXISTS(
+        SELECT FROM jsonb_array_elements(x->'admission') j, jsonb_array_elements(j->'exams') m
+        WHERE m->>'applicability'='documented'
+        GROUP BY m->>'basis',m->>'funding',m->>'subject' HAVING
+            count(DISTINCT (m->>'minimum_state',m->>'minimum',m->>'slot'))>1
+    ),'conflicting_exams');
+END $$;
+
+CREATE FUNCTION portal.require_batch(items jsonb) RETURNS void
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+    PERFORM cur.check(jsonb_typeof(items)='array' AND jsonb_array_length(items)>0,'empty_batch');
+    PERFORM portal.require_extract(value) FROM jsonb_array_elements(items);
+    PERFORM cur.check(NOT EXISTS(SELECT FROM jsonb_array_elements(items) j GROUP BY j->>'id' HAVING count(*)>1)
+        AND (SELECT count(DISTINCT (j->>'organization',j->>'university'))=1 FROM jsonb_array_elements(items) j)
+        AND NOT EXISTS (
+            SELECT FROM jsonb_array_elements(items) j GROUP BY coalesce(j#>>'{route,program}',j->>'program')
+            HAVING count(DISTINCT (j->>'code',j->>'level',j->>'direction',coalesce(j#>>'{route,name}',j->>'name')))>1
+        ),'inconsistent_batch');
+END $$;
+
+CREATE FUNCTION portal.check_input(t text,o uuid,items jsonb) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+    PERFORM portal.authorize(t,'ingest',o,'batch','staging','draft');
+    BEGIN
+        PERFORM portal.require_batch(items);
+        RETURN true;
+    EXCEPTION WHEN data_exception OR integrity_constraint_violation THEN
+        RETURN false;
+    END;
+END $$;
+
 CREATE FUNCTION portal.source_ref(o uuid, src jsonb) RETURNS uuid
 LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
 DECLARE ref uuid;
 BEGIN
-    PERFORM cur.check(jsonb_typeof(src)='object' AND
-        src - ARRAY['id','sha256','observed_at','url','locator'] = '{}'::jsonb AND
-        (src->>'observed_at') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(Z|[+-][0-9]{2}:[0-9]{2})$'
-        AND NOT EXISTS (SELECT FROM jsonb_each(src) WHERE jsonb_typeof(value)<>'string'),
-        'source_fields');
+    PERFORM portal.require_document(src);
     INSERT INTO portal.source(organization_id,source_key,origin,sha256,observed_at)
         VALUES(o,src->>'id',src->>'url',src->>'sha256',(src->>'observed_at')::timestamptz)
     ON CONFLICT DO NOTHING;
@@ -247,16 +364,44 @@ BEGIN
     RETURN ref;
 END $$;
 
+-- An undated bound remains unknown. Reject only a proven disjointness
+-- between the half-open applicability period and the enrollment year.
+CREATE FUNCTION portal.applies(lo date, hi date, cohort integer) RETURNS boolean
+LANGUAGE sql IMMUTABLE SET search_path=pg_catalog,pg_temp AS $$
+    SELECT (lo IS NULL OR hi IS NULL OR lo<hi) AND
+       (cohort IS NULL OR ((lo IS NULL OR lo<make_date(cohort+1,1,1))
+                       AND (hi IS NULL OR hi>make_date(cohort,1,1))))
+$$;
 CREATE FUNCTION portal.validate_card(item portal.card) RETURNS void
 LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
+    PERFORM cur.check(EXISTS(
+        SELECT FROM core.organization_version v WHERE v.entity_id=item.organization_id
+          AND v.status NOT IN ('closed') AND NOT EXISTS (
+              SELECT FROM core.organization_version n WHERE n.supersedes_version_id=v.version_id)
+          AND portal.applies(v.valid_from,v.valid_to,item.cohort)
+          AND (v.official_name=item.university OR EXISTS (
+              SELECT FROM core.entity_designation alias WHERE alias.subject_kind='organization'
+                AND alias.subject_id=v.entity_id AND alias.organization_id=v.entity_id
+                AND alias.status='active' AND alias.designation_value=item.university
+                AND alias.designation_kind IN ('short','alternative')
+                AND portal.applies(alias.valid_from,alias.valid_to,item.cohort)
+                AND NOT EXISTS(SELECT FROM core.entity_designation n WHERE n.supersedes_id=alias.id)))
+    ),'owner_conflict');
     PERFORM cur.check(EXISTS(
         SELECT FROM prg.program_version p JOIN prg.program pr ON pr.id=p.entity_id
         JOIN prg.direction_version d ON d.entity_id=pr.direction_id
         WHERE p.organization_id=item.organization_id AND d.organization_id=item.organization_id
           AND p.version_id=item.program_version_id AND d.version_id=item.direction_version_id
           AND d.official_code=item.code AND d.level_code=item.level_code AND d.name=item.direction
-          AND p.name=item.title AND p.status='active' AND d.status='active'
+          AND p.name=coalesce(item.academic_name,item.title) AND p.status='active' AND d.status='active'
+          AND (p.first_admission_year IS NULL OR item.cohort IS NULL OR p.first_admission_year<=item.cohort)
+          AND portal.applies(p.valid_from,p.valid_to,item.cohort)
+          AND portal.applies(d.valid_from,d.valid_to,item.cohort)
+          AND EXISTS (SELECT FROM ing.idempotency_record binding
+              WHERE binding.scope='prg.create_program:'||item.organization_id::text
+                AND binding.idempotency_key='rc:program:'||coalesce(item.academic_key,item.program_key)
+                AND binding.state='completed' AND binding.result_json->>'entity_id'=p.entity_id::text)
           AND NOT EXISTS (SELECT FROM prg.program_version newer WHERE newer.supersedes_version_id=p.version_id)
           AND NOT EXISTS (SELECT FROM prg.direction_version newer WHERE newer.supersedes_version_id=d.version_id)
     ), 'academic_scope');
@@ -266,6 +411,15 @@ BEGIN
             JOIN prg.program_version p ON p.entity_id=v.program_id AND p.organization_id=v.organization_id
             WHERE v.version_id=item.implementation_version_id AND v.organization_id=item.organization_id
               AND v.admission_year=item.cohort AND p.version_id=item.program_version_id AND v.status='active'
+              AND portal.applies(v.valid_from,v.valid_to,item.cohort)
+              AND (item.route_scope IS NULL OR
+                  (v.study_form_status='known' AND v.study_form=item.study_form AND
+                   v.duration_months IS NOT DISTINCT FROM item.duration_months AND
+                   v.delivery_mode IS NOT DISTINCT FROM item.delivery_mode))
+              AND EXISTS (SELECT FROM ing.idempotency_record binding
+                  WHERE binding.scope='prg.create_implementation:'||item.organization_id::text
+                    AND binding.idempotency_key='rc:cohort:'||item.card_key
+                    AND binding.state='completed' AND binding.result_json->>'entity_id'=v.entity_id::text)
               AND NOT EXISTS (SELECT FROM prg.implementation_version newer WHERE newer.supersedes_version_id=v.version_id)
         ), 'academic_scope');
     END IF;
@@ -301,6 +455,9 @@ END $$;
 CREATE FUNCTION portal.revalidate(item portal.card) RETURNS void
 LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
+    PERFORM FROM core.organization_version WHERE entity_id=item.organization_id ORDER BY version_id FOR UPDATE;
+    PERFORM FROM core.entity_designation WHERE subject_kind='organization' AND subject_id=item.organization_id
+        AND designation_value=item.university ORDER BY id FOR UPDATE;
     PERFORM FROM prg.direction_version WHERE version_id=item.direction_version_id FOR UPDATE;
     PERFORM FROM prg.program_version WHERE version_id=item.program_version_id FOR UPDATE;
     IF item.implementation_version_id IS NOT NULL THEN
@@ -358,13 +515,17 @@ BEGIN
         INSERT INTO portal.delivery (id,organization_id,actor_id,fingerprint,payload)
             VALUES(batch,o,actor,fingerprint_input,items);
         PERFORM cur.check(jsonb_typeof(items)='array' AND jsonb_array_length(items)>0,'empty_batch');
+        -- Validate every row before looking up review evidence for the first row.
+        PERFORM portal.require_batch((SELECT jsonb_agg(value-ARRAY['observation_id','academic_decision_id',
+                'program_version_id','direction_version_id','implementation_version_id','edition_id','curriculum_release']
+                ORDER BY ord) FROM jsonb_array_elements(items) WITH ORDINALITY AS raw(value,ord)));
         FOR row_input IN SELECT value FROM jsonb_array_elements(items) LOOP
             PERFORM cur.check(jsonb_typeof(row_input)='object' AND
                 row_input - ARRAY['id','organization','university','program','name','code','campus','level',
-                    'direction','cohort','coverage','source','admission','implementation_version_id',
+                    'direction','cohort','coverage','source','admission','route','implementation_version_id',
                     'edition_id','curriculum_release','program_version_id','direction_version_id','observation_id','academic_decision_id'] = '{}'::jsonb AND
                 NOT EXISTS (SELECT FROM jsonb_each(row_input) WHERE
-                    key NOT IN ('cohort','source','admission') AND jsonb_typeof(value)<>'string'
+                    key NOT IN ('cohort','source','admission','route') AND jsonb_typeof(value)<>'string'
                     AND NOT (value='null'::jsonb AND key IN ('campus','implementation_version_id','edition_id','curriculum_release'))) AND
                 ((row_input->'cohort'='null'::jsonb) OR
                  (jsonb_typeof(row_input->'cohort')='number' AND row_input->>'cohort' ~ '^[0-9]{4}$')) AND
@@ -394,25 +555,17 @@ BEGIN
                 row_input#>>'{source,locator}',(row_input->>'program_version_id')::uuid,
                 (row_input->>'direction_version_id')::uuid,(row_input->>'implementation_version_id')::uuid,
                 (row_input->>'edition_id')::uuid,(row_input->>'curriculum_release')::uuid,
-                (row_input->>'observation_id')::uuid,(row_input->>'academic_decision_id')::uuid);
+                (row_input->>'observation_id')::uuid,(row_input->>'academic_decision_id')::uuid,
+                row_input#>>'{route,scope}',row_input#>>'{route,program}',row_input#>>'{route,name}',
+                row_input#>>'{route,code}',row_input#>>'{route,study_form}',(row_input#>>'{route,duration_months}')::integer,
+                row_input#>>'{route,delivery_mode}');
             n := 0;
             FOR adm IN SELECT value FROM jsonb_array_elements(row_input->'admission') LOOP
-                PERFORM cur.check(jsonb_typeof(adm)='object' AND adm-ARRAY['year','statement','source','exams']='{}'::jsonb
-                    AND jsonb_typeof(adm->'exams')='array'
-                    AND jsonb_typeof(adm->'year')='number' AND adm->>'year'=row_input->>'cohort'
-                    AND jsonb_typeof(adm->'statement')='string','campaign_scope');
                 n:=n+1;
                 INSERT INTO portal.admission VALUES(batch,row_input->>'id',n,o,(adm->>'year')::integer,
                     adm->>'statement',portal.source_ref(o,adm->'source'),adm#>>'{source,locator}');
                 pos:=0;
                 FOR exam IN SELECT value FROM jsonb_array_elements(adm->'exams') LOOP
-                    PERFORM cur.check(jsonb_typeof(exam)='object' AND
-                        exam-ARRAY['basis','funding','subject','slot','minimum_state','minimum','applicability']='{}'::jsonb
-                        AND jsonb_typeof(exam->'basis')='string' AND jsonb_typeof(exam->'subject')='string'
-                        AND jsonb_typeof(exam->'funding') IN ('null','string')
-                        AND (exam->'slot'='null' OR (jsonb_typeof(exam->'slot')='number' AND exam->>'slot' ~ '^[0-9]+$'))
-                        AND (exam->'minimum'='null' OR (jsonb_typeof(exam->'minimum')='number' AND exam->>'minimum' ~ '^[0-9]+$')),
-                        'invalid_exam');
                     pos:=pos+1;
                     INSERT INTO portal.exam VALUES(batch,row_input->>'id',n,pos,exam->>'basis',exam->>'funding',
                         exam->>'subject',(exam->>'slot')::integer,exam->>'minimum_state',(exam->>'minimum')::integer,
@@ -422,7 +575,7 @@ BEGIN
         END LOOP;
     EXCEPTION WHEN data_exception OR integrity_constraint_violation THEN
         fault := CASE WHEN SQLSTATE='22023' AND SQLERRM IN
-           ('invalid_card','owner_conflict','campaign_scope','curriculum_scope','source_fields',
+           ('invalid_card','invalid_route','inconsistent_batch','mixed_editions','conflicting_exams','owner_conflict','campaign_scope','curriculum_scope','source_fields',
             'source_origin_conflict','academic_scope','empty_batch','unbound_evidence','invalid_exam') THEN SQLERRM ELSE 'invalid_input_'||SQLSTATE END;
         INSERT INTO portal.delivery(id,organization_id,actor_id,fingerprint,payload,issue)
             VALUES(batch,o,actor,fingerprint_input,items,fault);
@@ -533,8 +686,20 @@ BEGIN
             JOIN portal.delta d ON (d.card_key,d.revision)=(a.card_key,a.revision)
             JOIN portal.card prev ON (prev.card_key,prev.delivery_id)=(a.card_key,d.delivery_id)
             WHERE incoming.delivery_id=batch AND
-                (incoming.organization_id,incoming.program_key,incoming.cohort)
-                IS DISTINCT FROM (prev.organization_id,prev.program_key,prev.cohort)
+                (incoming.organization_id,incoming.program_key,incoming.cohort,incoming.campus,
+                 incoming.academic_key,incoming.route_scope,incoming.publisher_code)
+                IS DISTINCT FROM (prev.organization_id,prev.program_key,prev.cohort,prev.campus,
+                 prev.academic_key,prev.route_scope,prev.publisher_code)
+        ),'identity_conflict');
+        -- (university, upstream programme or route, campus, intake) owns one
+        -- permanent card key. Keep tombstones in this lookup after withdrawal.
+        PERFORM cur.check(NOT EXISTS (
+            SELECT FROM portal.card incoming JOIN portal.card other
+                ON (other.organization_id,other.program_key)=(incoming.organization_id,incoming.program_key)
+                AND (other.campus,other.cohort) IS NOT DISTINCT FROM (incoming.campus,incoming.cohort)
+                AND other.card_key<>incoming.card_key
+            WHERE incoming.delivery_id=batch AND (other.delivery_id=batch OR EXISTS(
+                SELECT FROM portal.delta d WHERE (d.card_key,d.delivery_id)=(other.card_key,other.delivery_id)))
         ),'identity_conflict');
         -- A re-sent old source cannot silently resurrect a retracted card,
         -- or hide a later correction under a different delivery identifier.
@@ -547,27 +712,25 @@ BEGIN
             WHERE incoming.delivery_id=batch AND (d.withdrawn OR d.note IS NOT NULL)
               AND (prior_doc.sha256=next_doc.sha256 OR prior_doc.observed_at>=next_doc.observed_at)
         ),'reviewed_replacement_required');
+        -- Compare every incoming version with the whole accepted history.
+        -- Dropping an admission from one release must not reset its watermark.
         PERFORM cur.check(NOT EXISTS(
-            WITH raw_evidence AS (
-                SELECT delivery_id,card_key,'academic' AS purpose,source_id FROM portal.card
-                UNION ALL SELECT delivery_id,card_key,'admission',source_id FROM portal.admission
-            ), evidence AS (
-                SELECT DISTINCT ON (e.delivery_id,e.card_key,e.purpose,s.source_key)
-                    e.delivery_id,e.card_key,e.purpose,s.source_key,s.observed_at,
-                    array_agg(DISTINCT s.sha256 ORDER BY s.sha256) AS hashes
-                FROM raw_evidence e JOIN portal.source s ON s.id=e.source_id
-                WHERE e.delivery_id=batch OR EXISTS (SELECT FROM portal.delta active
-                    JOIN portal.current_card a USING (card_key,revision)
-                    JOIN portal.card entry ON entry.card_key=a.card_key AND entry.delivery_id=batch
-                    WHERE active.delivery_id=e.delivery_id AND active.card_key=e.card_key)
-                GROUP BY 1,2,3,4,5 ORDER BY 1,2,3,4,5 DESC
+            WITH incoming AS (
+                SELECT card_key,'academic' AS purpose,source_id FROM portal.card WHERE delivery_id=batch
+                UNION ALL SELECT card_key,'admission',source_id FROM portal.admission WHERE delivery_id=batch
+            ), previous AS (
+                SELECT d.card_key,'academic' AS purpose,earlier.source_id
+                FROM portal.delta d JOIN portal.card earlier USING(card_key,delivery_id)
+                UNION ALL
+                SELECT d.card_key,'admission',a.source_id
+                FROM portal.delta d JOIN portal.admission a USING(card_key,delivery_id)
             )
-            SELECT FROM evidence incoming JOIN portal.current_card a USING(card_key)
-            JOIN portal.delta d ON (d.card_key,d.revision)=(a.card_key,a.revision)
-            JOIN evidence prev ON (prev.card_key,prev.delivery_id)=(a.card_key,d.delivery_id)
-            WHERE incoming.delivery_id=batch AND (prev.purpose,prev.source_key)=(incoming.purpose,incoming.source_key)
-              AND (prev.observed_at>incoming.observed_at OR
-                (prev.observed_at=incoming.observed_at AND prev.hashes<>incoming.hashes))
+            SELECT FROM incoming x JOIN previous y USING(card_key,purpose)
+            JOIN portal.source newer ON newer.id=x.source_id
+            JOIN portal.source prior_doc ON prior_doc.id=y.source_id
+            WHERE newer.source_key=prior_doc.source_key
+              AND (prior_doc.observed_at>newer.observed_at OR
+                    (prior_doc.observed_at=newer.observed_at AND prior_doc.sha256<>newer.sha256))
         ),'older_or_ambiguous_evidence');
         PERFORM portal.revalidate(current_row) FROM portal.card current_row
             WHERE current_row.delivery_id=batch ORDER BY current_row.program_version_id,current_row.card_key;
@@ -650,6 +813,9 @@ LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
         'review_decision_id',review.decision_id,'program_version_id',c.program_version_id,
         'direction_version_id',c.direction_version_id,'implementation_version_id',c.implementation_version_id,
         'curriculum_release',c.curriculum_release,
+        'route',CASE WHEN c.route_scope IS NOT NULL THEN jsonb_build_object(
+            'scope',c.route_scope,'program',c.academic_key,'name',c.academic_name,'code',c.publisher_code,
+            'study_form',c.study_form,'duration_months',c.duration_months,'delivery_mode',c.delivery_mode) END,
         'code',c.code,'name',c.title,'campus',c.campus,'level',c.level_code,'direction',c.direction,
         'cohort',c.cohort,'release_id',rel,'coverage',c.coverage,
         'source',portal.source_info(s,coalesce(d.locator,c.locator)),
@@ -922,6 +1088,7 @@ END $$;
 REVOKE ALL ON ALL TABLES IN SCHEMA portal FROM PUBLIC;
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA portal FROM PUBLIC;
 GRANT USAGE ON SCHEMA portal TO andromeda_db2_reader,andromeda_db2_editor,andromeda_db2_importer,andromeda_db2_reviewer;
+GRANT EXECUTE ON FUNCTION portal.check_input(text,uuid,jsonb) TO andromeda_db2_importer;
 GRANT EXECUTE ON FUNCTION portal.stage(text,uuid,uuid,jsonb) TO andromeda_db2_importer;
 GRANT EXECUTE ON FUNCTION portal.review_delivery(text,uuid,uuid,text,text) TO andromeda_db2_reviewer;
 GRANT EXECUTE ON FUNCTION portal.activate(text,uuid,uuid,uuid,text,uuid,text,jsonb,uuid) TO andromeda_db2_editor;

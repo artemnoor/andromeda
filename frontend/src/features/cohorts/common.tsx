@@ -62,7 +62,23 @@ export function Coverage({ item }: { item: Summary }) {
     excerpt: "Проверенная выдержка · показана только часть учебного плана",
     parsed: "Обработан опубликованный план · отдельные сведения могут отсутствовать",
   };
-  return <small>{labels[item.coverage]}</small>;
+  const route = item.route;
+  const modes = {
+    campus: "в кампусе",
+    online: "онлайн",
+    distance_technologies: "с применением дистанционных технологий",
+    hybrid: "смешанный формат",
+    other: "иной формат",
+  };
+  return <>
+    <small>{labels[item.coverage]}</small>
+    {route && <p className={styles.programFacts} data-admission-route={route.program}>
+      Условия приёма {route.scope === "direction" ? "по направлению" : "по программе"} «{route.name}» ({route.code})
+      {" · "}{route.study_form === "other" ? "иная" : route.study_form} форма
+      {route.delivery_mode && " · " + modes[route.delivery_mode]}
+      {route.duration_months != null && " · " + route.duration_months + " мес."}
+    </p>}
+  </>;
 }
 
 export function Identity({ item }: { item: Summary }) {

@@ -375,6 +375,81 @@
         "title": "AdmissionOfferingRecord",
         "type": "object"
       },
+      "AdmissionRoute": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "delivery_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "campus",
+                  "online",
+                  "distance_technologies",
+                  "hybrid",
+                  "other"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delivery Mode"
+          },
+          "duration_months": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Months"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "program": {
+            "title": "Program",
+            "type": "string"
+          },
+          "scope": {
+            "enum": [
+              "direction",
+              "program"
+            ],
+            "title": "Scope",
+            "type": "string"
+          },
+          "study_form": {
+            "enum": [
+              "очная",
+              "очно-заочная",
+              "заочная",
+              "дистанционная",
+              "other"
+            ],
+            "title": "Study Form",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope",
+          "program",
+          "name",
+          "code",
+          "study_form",
+          "duration_months",
+          "delivery_mode"
+        ],
+        "title": "AdmissionRoute",
+        "type": "object"
+      },
       "ApiError": {
         "additionalProperties": false,
         "properties": {
@@ -714,6 +789,16 @@
             "format": "uuid",
             "title": "Review Decision Id",
             "type": "string"
+          },
+          "route": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AdmissionRoute"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "source": {
             "$ref": "#/components/schemas/Source"
@@ -5347,6 +5432,16 @@
             "format": "uuid",
             "title": "Review Decision Id",
             "type": "string"
+          },
+          "route": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AdmissionRoute"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "source": {
             "$ref": "#/components/schemas/Source"
