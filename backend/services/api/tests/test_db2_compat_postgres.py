@@ -11,10 +11,13 @@ import json
 import os
 import secrets
 import socket
+import subprocess
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from copy import deepcopy
 from pathlib import Path
 from urllib.parse import quote
 
@@ -32,10 +35,7 @@ pytestmark = pytest.mark.skipif(
 
 @pytest.fixture()
 def roles(tmp_path, monkeypatch):
-    from andromeda_db2.bootstrap import create_test_login
-
-    monkeypatch.syspath_prepend(str(ROOT / "db_v2" / "tests"))
-    from helpers import GROUP_FOR_ROLE, LOGIN_ROLES, DisposableCluster, run_migrations
+    from andromeda_db2.sandbox import Sandbox
 
     for name in (
         "DATABASE_URL",
@@ -45,26 +45,19 @@ def roles(tmp_path, monkeypatch):
         "PGSERVICE",
     ):
         monkeypatch.delenv(name, raising=False)
-    cluster = DisposableCluster(tmp_path / "compat")
-    try:
-        cluster.start()
-        name = "andromeda_db2_test_compat"
-        migration = cluster.bootstrap(name)
-        result = run_migrations(migration["migrator_dsn"], name)
-        if result.returncode:
-            pytest.fail("isolated migration failed")
-        roles = {
-            k: create_test_login(
-                cluster.admin_dsn("postgres"), name, LOGIN_ROLES[k], GROUP_FOR_ROLE[k]
-            )[0]
-            for k in ("importer", "reader", "editor")
-        }
-        monkeypatch.setenv("ANDROMEDA_DATA_MODE", "db2")
-        monkeypatch.setenv("ANDROMEDA_DB2_DSN", roles["reader"])
-        monkeypatch.setenv("ANDROMEDA_DB2_EDITOR_DSN", roles["editor"])
-        yield roles
-    finally:
-        cluster.stop()
+    with tempfile.TemporaryDirectory(dir=tmp_path) as scratch:
+        cluster = Sandbox(Path(scratch) / "compat", creating=True)
+        try:
+            cluster.init_cluster()
+            cluster.prepare_roles()
+            cluster.migrate()
+            roles = {k: cluster.dsn(k) for k in ("importer", "reader", "editor")}
+            monkeypatch.setenv("ANDROMEDA_DATA_MODE", "db2")
+            monkeypatch.setenv("ANDROMEDA_DB2_DSN", roles["reader"])
+            monkeypatch.setenv("ANDROMEDA_DB2_EDITOR_DSN", roles["editor"])
+            yield roles
+        finally:
+            cluster.stop()
 
 
 @contextmanager
@@ -96,29 +89,62 @@ def http():
             assert not thread.is_alive()
 
 
-def _result(key, item):
-    return {
-        "schemaVersion": 1,
-        "releaseKey": key,
-        "answers": {
-            "interests": ["03"],
-            "activity": "lecture_hours",
-            "avoid": [],
-            "comparisons": [],
-        },
-        "preferences": {"interests": [], "activity": None, "avoid": []},
-        "recommendations": [],
-        "otherPrograms": [
-            {
-                "programKey": item["program_key"],
-                "code": "09",
-                "name": "Test",
-                "score": 10,
-            }
-        ],
-        "rankedProgramCount": 127,
-        "programCount": 152,
-    }
+def _results(client, key):
+    """Run the actual DB2 frontend against this test's server for two answer sets."""
+    from andromeda_db2.sandbox.runtime import local_env, node
+
+    script = r"""
+const origin = new URL(process.argv[1]).origin;
+const fetchLocal = global.fetch;
+global.Request = class extends Request {
+  constructor(input, options) {
+    super(typeof input === "string" ? new URL(input, origin) : input, options);
+    if (new URL(this.url).origin !== origin) throw Error("non-local request");
+  }
+};
+global.fetch = (input, options) =>
+  fetchLocal(new Request(input, {...options, redirect: "error"}));
+const bundle = require("esbuild").buildSync({
+  stdin: {
+    contents: ["api", "model", "result-share"].map(
+      name => 'export * from "./src/features/prof-test/' + name + '"'
+    ).join("\n"),
+    resolveDir: process.cwd(),
+  },
+  alias: {"@": process.cwd() + "/src"},
+  define: {"import.meta.env": '{"VITE_ANDROMEDA_DB2":"1"}'},
+  bundle: true, format: "cjs", write: false, platform: "node", jsx: "automatic",
+  outfile: "profiles.cjs",
+});
+const mod = {exports: {}};
+new Function("module", "require", bundle.outputFiles[0].text)(mod, require);
+const {loadProfTestData, buildResultSnapshot, rankPrograms} = mod.exports;
+loadProfTestData().then(data => {
+  const categories = new Map(data.categories.map(x => [x.code, x]));
+  const results = ["01", "03"].map(code => {
+    const answers = {interests: [code], activity: "lecture_hours", avoid: ["02"], comparisons: []};
+    return buildResultSnapshot({data, answers, categories, ranked: rankPrograms(data.profiles, answers)});
+  });
+  process.stdout.write(JSON.stringify(results));
+});
+"""
+    completed = subprocess.run(
+        [node(), "-e", script, str(client.base_url)],
+        cwd=ROOT.parent / "frontend",
+        env=local_env(),
+        capture_output=True,
+        check=False,
+        timeout=45,
+    )
+    if completed.returncode:
+        pytest.fail("Could not compute profiles using the installed frontend")
+    first, second = json.loads(completed.stdout)
+    for result in (first, second):
+        assert result["releaseKey"] == key
+        assert result["programCount"] == 152 and result["rankedProgramCount"] == 127
+        assert result["recommendations"] and result["otherPrograms"]
+    assert first["answers"] != second["answers"]
+    return first, second
 
 
 def _verify_pages(client, receipt):
@@ -213,7 +239,6 @@ def _verify_pages(client, receipt):
     assert paths == {
         p for p, verbs in schema.items() if p.startswith("/api/v1/") and "get" in verbs
     }
-    return item
 
 
 def test_v1_real_release_and_profile_roundtrip(roles, monkeypatch, capsys):
@@ -238,28 +263,38 @@ def test_v1_real_release_and_profile_roundtrip(roles, monkeypatch, capsys):
             == "ebc7570133ec00da4f559c562dc185d517c91d5cc8e808419c4f26f719bde0ad"
         )
         assert receipt["row_count"] == 17936
-        item = _verify_pages(client, receipt)
+        _verify_pages(client, receipt)
         key = receipt["release_key"]
         endpoint = "/api/v1/prof-test/results"
-        payload = _result(key, item)
+        payload, alternate = _results(client, key)
         token = secrets.token_urlsafe(32)
         command = {"token": token, "snapshot": payload}
+
+        def submit(_):
+            response = client.post(endpoint, json=command)
+            assert response.status_code == 200
+            return response.json()["status"]
+
         with ThreadPoolExecutor(2) as pool:
-            outcomes = list(
-                pool.map(
-                    lambda _: client.post(endpoint, json=command).json()["status"],
-                    range(2),
-                )
-            )
+            outcomes = list(pool.map(submit, range(2)))
         assert sorted(outcomes) == ["created", "existing"]
-        payload["otherPrograms"][0]["score"] = 20
-        assert client.post(endpoint, json=command).status_code == 409
-        payload["otherPrograms"][0]["score"] = 10
-        invalid = dict(command, snapshot=dict(payload, releaseKey="obsolete"))
-        assert (
-            client.post(endpoint, json=invalid).json()["error"]["code"]
-            == "stale_release"
-        )
+        conflict = client.post(endpoint, json=dict(command, snapshot=alternate))
+        assert conflict.status_code == 409
+        assert conflict.json()["error"]["code"] == "result_token_conflict"
+        assert client.post(
+            endpoint, json={"token": secrets.token_urlsafe(32), "snapshot": alternate}
+        ).json() == {"status": "created"}
+        for field in ("recommendations", "otherPrograms"):
+            corrupted = deepcopy(payload)
+            item = corrupted[field][0]
+            item["score"] = 20 if item["score"] != 20 else 10
+            invalid = client.post(endpoint, json=dict(command, snapshot=corrupted))
+            assert invalid.status_code == 422
+            assert invalid.json()["error"]["code"] == "invalid_result_snapshot"
+        outdated = dict(command, snapshot=dict(payload, releaseKey="obsolete"))
+        stale = client.post(endpoint, json=outdated)
+        assert stale.status_code == 409
+        assert stale.json()["error"]["code"] == "stale_release"
         assert (
             client.post(
                 endpoint + "/resolve", json={"token": secrets.token_urlsafe(32)}

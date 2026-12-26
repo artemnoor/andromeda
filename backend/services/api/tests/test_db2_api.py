@@ -138,19 +138,52 @@ def test_openapi_switch_is_reversible(monkeypatch):
 
 
 def test_result_ceiling_is_local_bounded_and_resets(monkeypatch):
-    from andromeda_api.dependencies import db2
+    from andromeda_db2 import compat
 
     monkeypatch.setenv("ANDROMEDA_DATA_MODE", "db2")
     monkeypatch.delenv("ANDROMEDA_DB2_DSN", raising=False)
-    monkeypatch.setattr(db2, "monotonic", lambda: 10.0)
     path = "/api/v1/prof-test/results"
-    with TestClient(create_app()) as client:
-        for _ in range(60):
-            assert client.app.state.result_quota.allows(path)
+    # The SDK tests exercise PostgreSQL time, concurrent allocation and expiry.
+    # Here two app instances must forward each request, including after a denial.
+    slots = {"save": 60, "resolve": 180}
+    pools = (object(), object())
+    calls = []
+
+    def reserve(pool, endpoint):
+        calls.append((pool, endpoint))
+        if not slots[endpoint]:
+            return False
+        slots[endpoint] -= 1
+        return True
+
+    monkeypatch.setattr(compat, "take_result_slot", reserve)
+    with TestClient(create_app()) as client, TestClient(create_app()) as peer:
+        assert client.post(path, json={}).status_code == 503
+        assert not calls
+        workers = (client, peer)
+        for worker, pool in zip(workers, pools, strict=True):
+            worker.app.state.result_quota.pool = pool
+        for n in range(60):
+            worker = workers[n % 2]
+            assert worker.portal.call(worker.app.state.result_quota.allows, path) is True
+        assert calls == [(pools[n % 2], "save") for n in range(60)]
         limited = client.post(path, json={})
         assert limited.status_code == 429
         assert limited.headers["cache-control"] == "no-store"
         assert limited.headers["retry-after"] == "60"
-        assert client.app.state.result_quota.allows(path + "/resolve")
-        monkeypatch.setattr(db2, "monotonic", lambda: 70.0)
-        assert client.app.state.result_quota.allows(path)
+        assert peer.portal.call(peer.app.state.result_quota.allows, path + "/resolve") is True
+        slots["save"] = 1  # PostgreSQL expired one slot in the shared window.
+        assert client.portal.call(client.app.state.result_quota.allows, path) is True
+        assert peer.post(path, json={}).status_code == 429
+        assert calls[-4:] == [
+            (pools[0], "save"),
+            (pools[1], "resolve"),
+            (pools[0], "save"),
+            (pools[1], "save"),
+        ]
+
+        def unavailable(pool, endpoint):
+            raise compat.CompatibilityUnavailable
+
+        monkeypatch.setattr(compat, "take_result_slot", unavailable)
+        assert peer.post(path, json={}).status_code == 503
