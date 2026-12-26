@@ -44,11 +44,48 @@ def snapshot(s: Sandbox):
     }
 
 
+def verify_projections(db):
+    """Compare normalized, immutable versions with the complete active materialization."""
+    # Do not let the session time zone affect the document representation.
+    db.execute("SET LOCAL timezone='UTC'")
+    bad_items, bad_facets = db.execute("""
+        WITH expected AS MATERIALIZED (
+            SELECT v.* FROM (
+                SELECT DISTINCT ON (card_key) * FROM portal.delta ORDER BY card_key,revision DESC
+            ) d JOIN portal.card c USING(delivery_id,card_key)
+            JOIN portal.institution i USING(organization_id)
+            CROSS JOIN LATERAL portal.list_row(c,d,i.slug) v WHERE NOT d.withdrawn
+        ), item_diff AS (
+            (TABLE expected EXCEPT ALL TABLE portal.list_item)
+            UNION ALL
+            (TABLE portal.list_item EXCEPT ALL TABLE expected)
+        ), summary AS MATERIALIZED (SELECT * FROM portal.facets(NULL)),
+        facet_diff AS (
+            (TABLE summary EXCEPT ALL TABLE portal.list_facet)
+            UNION ALL
+            (TABLE portal.list_facet EXCEPT ALL TABLE summary)
+        )
+        SELECT (SELECT count(*) FROM item_diff),(SELECT count(*) FROM facet_diff)
+    """).fetchone()
+    need(not bad_items and not bad_facets, "Catalogue projection mismatch")
+    mismatches = db.execute("""
+        SELECT count(*) FROM portal.plan_projection p JOIN LATERAL (
+            SELECT c FROM portal.card c
+            WHERE (c.organization_id,c.curriculum_release,c.edition_id)=
+                (p.organization_id,p.curriculum_release,p.edition_id) LIMIT 1
+        ) candidate ON true WHERE p.route IS DISTINCT FROM portal.derive_route(candidate.c)
+            OR p.terms IS DISTINCT FROM portal.terms(p.organization_id,p.edition_id)
+    """).fetchone()[0]
+    need(not mismatches, "Curriculum projection mismatch")
+    return {"items": bad_items, "facets": bad_facets, "plans": mismatches}
+
+
 def diagnostics(s: Sandbox):
     """Verify the release chain, current pointers, events and public result counts."""
     s.verify()
     with s.connect() as db:
         db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        projections = verify_projections(db)
         counters = db.execute("""
             WITH log AS (SELECT r.*, lag(r.id) OVER w predecessor,
                    lag(r.manifest_sha256) OVER w prior, row_number() OVER w position
@@ -100,6 +137,7 @@ def diagnostics(s: Sandbox):
             "SELECT id FROM portal.release WHERE revision=%s", (head,)
         ).fetchone()[0]
         return {
+            "projection_mismatches": projections,
             "schema": s.schema(),
             "releases": total,
             "release_id": str(release),

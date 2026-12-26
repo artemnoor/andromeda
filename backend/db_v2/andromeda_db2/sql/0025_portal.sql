@@ -151,6 +151,34 @@ CREATE TABLE portal.current_card (
     revision bigint NOT NULL,
     FOREIGN KEY (card_key,revision) REFERENCES portal.delta(card_key,revision)
 );
+-- Only current, non-withdrawn cards are materialized. Source, decision and
+-- historical versions remain in the immutable log. No permissions are cached.
+CREATE INDEX portal_delta_revision ON portal.delta(revision);
+CREATE TABLE portal.list_item (
+    card_key text PRIMARY KEY,
+    revision bigint NOT NULL,
+    organization_id uuid NOT NULL REFERENCES portal.institution(organization_id),
+    slug text NOT NULL,
+    university text NOT NULL,
+    cohort integer,
+    curriculum_release uuid,
+    search_text text NOT NULL,
+    body jsonb NOT NULL,
+    FOREIGN KEY (card_key,revision) REFERENCES portal.delta(card_key,revision),
+    FOREIGN KEY (organization_id,curriculum_release) REFERENCES cur.release(organization_id,id),
+    CHECK (body->>'id'=card_key AND NOT body ? 'release_id')
+);
+CREATE INDEX portal_list_org ON portal.list_item(organization_id,card_key);
+CREATE INDEX portal_list_slug ON portal.list_item(slug,card_key);
+CREATE TABLE portal.list_facet (
+    representative text PRIMARY KEY REFERENCES portal.list_item(card_key),
+    organization_id uuid NOT NULL REFERENCES portal.institution(organization_id),
+    slug text NOT NULL,
+    university text NOT NULL,
+    cohort integer,
+    curriculum_release uuid,
+    FOREIGN KEY (organization_id,curriculum_release) REFERENCES cur.release(organization_id,id)
+);
 CREATE TABLE portal.outbox (
     release_id uuid PRIMARY KEY REFERENCES portal.release(id),
     event_type text NOT NULL CHECK (event_type IN ('install','publish','revoke','rollback')),
@@ -601,6 +629,7 @@ BEGIN
     END IF;
     INSERT INTO portal.current_card SELECT d.card_key,n FROM portal.delta d WHERE d.revision=n
         ON CONFLICT (card_key) DO UPDATE SET revision=EXCLUDED.revision;
+    PERFORM portal.refresh_listing(o,n);
     UPDATE portal.head SET revision=n WHERE singleton;
     INSERT INTO portal.outbox(release_id,event_type) VALUES(next_release.id,op);
     PERFORM portal.authorize(t,'publish',o,coalesce(card_id,'batch'),coalesce(expected::text,'initial'),'canonical');
@@ -639,6 +668,75 @@ LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
     FROM portal.source s, portal.institution i, portal.review review
     WHERE s.id=c.source_id AND i.organization_id=c.organization_id AND review.delivery_id=c.delivery_id
 $$;
+
+-- Both the addressable writer and the independent full recomputation use
+-- these two deterministic projections. Only refresh the affected university.
+CREATE FUNCTION portal.list_row(c portal.card,d portal.delta,slug text)
+RETURNS portal.list_item LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp SET timezone='UTC' AS $$
+    SELECT c.card_key,d.revision,c.organization_id,slug,c.university,c.cohort,c.curriculum_release,
+        lower(concat_ws(' ',c.title,c.code,c.university,c.direction,c.campus,slug) COLLATE "und-x-icu"),
+        portal.summary(c,d,NULL) - 'release_id'
+$$;
+CREATE FUNCTION portal.facets(o uuid) RETURNS SETOF portal.list_facet
+LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
+    SELECT min(l.card_key),l.organization_id,l.slug,min(l.university),l.cohort,l.curriculum_release
+    FROM portal.list_item l WHERE o IS NULL OR l.organization_id=o
+    GROUP BY l.organization_id,l.slug,l.cohort,l.curriculum_release
+$$;
+CREATE FUNCTION portal.refresh_listing(o uuid,n bigint) RETURNS void
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+    DELETE FROM portal.list_facet WHERE organization_id=o;
+    DELETE FROM portal.list_item l USING portal.delta d WHERE d.revision=n AND l.card_key=d.card_key;
+    INSERT INTO portal.list_item SELECT item.*
+        FROM portal.delta d JOIN portal.card c USING(delivery_id,card_key)
+        JOIN portal.institution i USING(organization_id)
+        CROSS JOIN LATERAL portal.list_row(c,d,i.slug) item
+        WHERE d.revision=n AND NOT d.withdrawn;
+    INSERT INTO portal.list_facet SELECT * FROM portal.facets(o);
+END $$;
+
+-- Within one stable snapshot all possible owners are covered iff every
+-- registered organization is covered. Otherwise the caller must perform the
+-- full per-card partner check, including new owners of old versions.
+CREATE FUNCTION portal.complete_page(visible uuid[],rel portal.release,query_string text,
+    slug_filter text,year_filter integer,max_rows integer,after_key text) RETURNS jsonb
+LANGUAGE plpgsql STABLE SET search_path=pg_catalog,pg_temp SET plan_cache_mode=force_custom_plan AS $$
+DECLARE result jsonb;
+BEGIN
+    IF EXISTS (SELECT FROM core.organization o WHERE NOT o.id=ANY(visible)) THEN
+        RETURN NULL;
+    END IF;
+    WITH active AS MATERIALIZED (
+        SELECT h.organization_id,r.id FROM cur.head h JOIN cur.release r
+           ON (h.organization_id,h.active_release,h.revision)=(r.organization_id,r.id,r.revision)
+    ), groups AS MATERIALIZED (
+        SELECT f.slug,f.university,f.cohort FROM portal.list_facet f WHERE f.curriculum_release IS NULL
+           OR (f.organization_id,f.curriculum_release) IN (SELECT organization_id,id FROM active)
+    ), candidates AS MATERIALIZED (
+        SELECT l.card_key,l.body FROM portal.list_item l
+        WHERE (slug_filter IS NULL OR l.slug=slug_filter)
+          AND (after_key IS NULL OR l.card_key>after_key)
+          AND (year_filter IS NULL OR l.cohort=year_filter)
+          AND (l.curriculum_release IS NULL OR (l.organization_id,l.curriculum_release) IN (SELECT organization_id,id FROM active))
+          AND (nullif(btrim(query_string),'') IS NULL OR
+              strpos(l.search_text,lower(btrim(query_string) COLLATE "und-x-icu"))>0)
+        ORDER BY l.card_key LIMIT max_rows+1
+    ), matches AS MATERIALIZED (
+        SELECT * FROM candidates ORDER BY card_key LIMIT max_rows
+    )
+    SELECT jsonb_build_object('release_id',rel.id,'manifest_sha256',rel.manifest_sha256,
+        'next_after',CASE WHEN (SELECT count(*) FROM candidates)>max_rows
+            THEN (SELECT max(card_key) FROM matches) END,
+        'items',coalesce((SELECT jsonb_agg(m.body||jsonb_build_object('release_id',rel.id) ORDER BY m.card_key)
+            FROM matches m),'[]'::jsonb),
+        'facets',jsonb_build_object(
+            'organizations',coalesce((SELECT jsonb_agg(jsonb_build_object('organization',slug,'university',title)
+                ORDER BY slug) FROM (SELECT slug,min(university) AS title FROM groups GROUP BY slug) u),'[]'::jsonb),
+            'years',coalesce((SELECT jsonb_agg(DISTINCT cohort ORDER BY cohort)
+                FROM groups WHERE cohort IS NOT NULL),'[]'::jsonb))) INTO result;
+    RETURN result;
+END $$;
 
 CREATE FUNCTION portal.terms(o uuid, edition uuid) RETURNS jsonb
 LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
@@ -690,8 +788,8 @@ BEGIN
         ORDER BY revision DESC LIMIT 1;
     IF NOT FOUND OR d.withdrawn THEN RAISE EXCEPTION 'unknown_program' USING ERRCODE='P0002'; END IF;
     SELECT * INTO STRICT c FROM portal.card WHERE (delivery_id,card_key)=(d.delivery_id,d.card_key);
-    PERFORM portal.authorize(t,'read',c.organization_id,card_id,rel.id::text,scope_status);
     IF c.edition_id IS NOT NULL THEN
+        PERFORM portal.authorize(t,'read',c.organization_id,card_id,rel.id::text,scope_status);
         IF historical IS NULL THEN PERFORM portal.lock_curriculum(c.organization_id,c.curriculum_release); END IF;
         SELECT CASE WHEN with_terms THEN p.route||jsonb_build_object('terms',p.terms) ELSE p.route END
             INTO STRICT plan_data FROM portal.plan_projection p
@@ -718,10 +816,10 @@ BEGIN
         SELECT g.organization_scope_kind kind, g.organization_scope_value org
         FROM gov.permission_grant g WHERE (g.actor_id=s.actor_id OR g.role_code=ANY(s.roles))
             AND g.permission_code='read' AND g.object_scope_kind='unrestricted'
-            AND gov._scope_matches(g.module_scope_kind,g.module_scope_value,'portal')
-            AND gov._scope_matches(g.release_scope_kind,g.release_scope_value,rel::text)
-            AND gov._scope_matches(g.operation_scope_kind,g.operation_scope_value,'read')
-            AND gov._scope_matches(g.data_status_scope_kind,g.data_status_scope_value,'public')
+            AND (g.module_scope_kind='unrestricted' OR (g.module_scope_kind='explicit' AND g.module_scope_value='portal'))
+            AND (g.release_scope_kind='unrestricted' OR (g.release_scope_kind='explicit' AND g.release_scope_value=rel::text))
+            AND (g.operation_scope_kind='unrestricted' OR (g.operation_scope_kind='explicit' AND g.operation_scope_value='read'))
+            AND (g.data_status_scope_kind='unrestricted' OR (g.data_status_scope_kind='explicit' AND g.data_status_scope_value='public'))
             AND g.status='active' AND g.revoked_at IS NULL
             AND (g.valid_from<=today OR (g.valid_from_open AND g.valid_from IS NULL))
             AND (g.valid_to>today OR (g.valid_to_open AND g.valid_to IS NULL))
@@ -756,10 +854,14 @@ BEGIN
     -- The common validator also checks transaction isolation and attached runs.
     PERFORM portal.authorize(t,'read',visible[1],'catalog',rel.id::text,'public');
     PERFORM FROM cur.head h WHERE h.organization_id=ANY(visible) ORDER BY h.organization_id FOR SHARE;
+    result:=portal.complete_page(visible,rel,query_string,slug_filter,year_filter,max_rows,after_key);
+    IF result IS NULL THEN
     WITH allowed AS MATERIALIZED (
         SELECT c,d,i.slug FROM portal.current_card a JOIN portal.delta d USING(card_key,revision)
         JOIN portal.card c USING(card_key,delivery_id) JOIN portal.institution i USING(organization_id)
         JOIN prg.program_version pv ON pv.version_id=c.program_version_id
+        JOIN prg.program mp ON mp.id=pv.entity_id
+        JOIN prg.direction dir ON dir.id=mp.direction_id AND dir.organization_id=ANY(visible)
         LEFT JOIN prg.implementation_version iv ON iv.version_id=c.implementation_version_id
         WHERE NOT d.withdrawn AND c.organization_id=ANY(visible)
           AND NOT EXISTS (SELECT FROM prg.program_owner po WHERE po.program_id=pv.entity_id
@@ -799,6 +901,7 @@ BEGIN
                 ORDER BY slug) FROM (SELECT slug,min((c).university) AS title FROM allowed GROUP BY slug) u),'[]'::jsonb),
             'years',coalesce((SELECT jsonb_agg(DISTINCT (c).cohort ORDER BY (c).cohort)
                 FROM allowed WHERE (c).cohort IS NOT NULL),'[]'::jsonb))) INTO result;
+    END IF;
     IF visible IS DISTINCT FROM portal.visible_organizations(t,rel.id) THEN
         RAISE EXCEPTION 'stale_permissions' USING ERRCODE='42501';
     END IF;
@@ -810,7 +913,7 @@ DECLARE tab text;
 BEGIN
     FOR tab IN SELECT tablename FROM pg_tables WHERE schemaname='portal' LOOP
         EXECUTE format('ALTER TABLE portal.%I ENABLE ROW LEVEL SECURITY',tab);
-        IF tab NOT IN ('head','current_card') THEN
+        IF tab NOT IN ('head','current_card','list_item','list_facet') THEN
             EXECUTE format('CREATE TRIGGER immutable BEFORE UPDATE OR DELETE ON portal.%I
                            FOR EACH ROW EXECUTE FUNCTION prv.immutable_row()',tab);
         END IF;

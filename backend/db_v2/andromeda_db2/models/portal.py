@@ -245,6 +245,7 @@ portal_delta = Table(
         ["revision"], ["portal.release.revision"], name="delta_revision_fkey"
     ),
     PrimaryKeyConstraint(*["card_key", "revision"], name="delta_pkey"),
+    Index("portal_delta_revision", "revision"),
     schema="portal",
 )
 portal_exam = Table(
@@ -310,6 +311,65 @@ portal_institution = Table(
     ),
     PrimaryKeyConstraint(*["organization_id"], name="institution_pkey"),
     UniqueConstraint(*["slug"], name="institution_slug_key"),
+    schema="portal",
+)
+portal_list_facet = Table(
+    "list_facet",
+    Base.metadata,
+    Column("representative", Text, nullable=False),
+    Column("organization_id", UUID, nullable=False),
+    Column("slug", Text, nullable=False),
+    Column("university", Text, nullable=False),
+    Column("cohort", Integer, nullable=True),
+    Column("curriculum_release", UUID, nullable=True),
+    ForeignKeyConstraint(
+        ["organization_id", "curriculum_release"],
+        ["cur.release.organization_id", "cur.release.id"],
+        name="list_facet_organization_id_curriculum_release_fkey",
+    ),
+    ForeignKeyConstraint(
+        ["organization_id"],
+        ["portal.institution.organization_id"],
+        name="list_facet_organization_id_fkey",
+    ),
+    ForeignKeyConstraint(
+        ["representative"],
+        ["portal.list_item.card_key"],
+        name="list_facet_representative_fkey",
+    ),
+    PrimaryKeyConstraint(*["representative"], name="list_facet_pkey"),
+    schema="portal",
+)
+portal_list_item = Table(
+    "list_item",
+    Base.metadata,
+    Column("card_key", Text, nullable=False),
+    Column("revision", BigInteger, nullable=False),
+    Column("organization_id", UUID, nullable=False),
+    Column("slug", Text, nullable=False),
+    Column("university", Text, nullable=False),
+    Column("cohort", Integer, nullable=True),
+    Column("curriculum_release", UUID, nullable=True),
+    Column("search_text", Text, nullable=False),
+    Column("body", JSONB, nullable=False),
+    ForeignKeyConstraint(
+        ["card_key", "revision"],
+        ["portal.delta.card_key", "portal.delta.revision"],
+        name="list_item_card_key_revision_fkey",
+    ),
+    ForeignKeyConstraint(
+        ["organization_id", "curriculum_release"],
+        ["cur.release.organization_id", "cur.release.id"],
+        name="list_item_organization_id_curriculum_release_fkey",
+    ),
+    ForeignKeyConstraint(
+        ["organization_id"],
+        ["portal.institution.organization_id"],
+        name="list_item_organization_id_fkey",
+    ),
+    PrimaryKeyConstraint(*["card_key"], name="list_item_pkey"),
+    Index("portal_list_org", "organization_id", "card_key"),
+    Index("portal_list_slug", "slug", "card_key"),
     schema="portal",
 )
 portal_outbox = Table(

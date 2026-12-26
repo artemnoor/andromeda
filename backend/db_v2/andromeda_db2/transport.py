@@ -80,17 +80,14 @@ def transaction(target, role=None, *, timeout=15):
         issued = False
         try:
             with _borrow(target) as conn, conn.transaction():
-                conn.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-                conn.execute("SET LOCAL lock_timeout='3s'")
-                conn.execute(
-                    "SELECT set_config('statement_timeout',%s,true)", (f"{timeout}s",)
-                )
                 if (
                     conn.info.server_version != int(REQUIRED_SERVER_VERSION_NUM)
                     or not conn.execute(
                         """SELECT current_database()=%s AND NOT pg_has_role(current_user,%s,'MEMBER')
-                       AND (%s::text IS NULL OR pg_has_role(current_user,%s,'USAGE'))""",
-                        (dbname, ROLE_OWNER, role, role),
+                       AND (%s::text IS NULL OR pg_has_role(current_user,%s,'USAGE'))
+                       AND current_setting('transaction_isolation')='read committed',
+                       set_config('lock_timeout','3s',true),set_config('statement_timeout',%s,true)""",
+                        (dbname, ROLE_OWNER, role, role, f"{timeout}s"),
                     ).fetchone()[0]
                 ):
                     raise PortalError(503, "unexpected_server")

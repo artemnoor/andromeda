@@ -80,8 +80,11 @@ def configure(app) -> None:
 
     from andromeda_db2.transport import LocalPool
 
+    workers = int(os.environ.get("ANDROMEDA_DB2_API_WORKERS", "1"))
+    if workers not in (1, 2):
+        raise ValueError("The isolated API supports one or two local workers")
     app.state.db2_dsns = {
-        name: LocalPool(value, size)
+        name: LocalPool(value, size // workers)
         for name, size in (("ANDROMEDA_DB2_DSN", 24), ("ANDROMEDA_DB2_EDITOR_DSN", 4))
         if (value := os.environ.get(name))
     }

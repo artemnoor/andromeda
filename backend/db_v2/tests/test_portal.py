@@ -641,3 +641,45 @@ def test_new_joint_owner_changes_access_even_for_unmodified_published_data(db):
         "second-a",
         "second-b",
     }
+
+
+def test_incremental_listing_matches_recomputation_and_historical_versions(db):
+    from andromeda_db2.sandbox.integrity import verify_projections
+
+    lab = Lab(db)
+    original = lab.install()
+
+    def compare():
+        with db.admin() as root:
+            verify_projections(root)
+        for row in lab.reader.catalog()["items"]:
+            actual = lab.reader.program(row["id"])
+            actual.pop("plan")
+            assert actual == row
+
+    compare()
+    assert len(lab.reader.catalog(q="ДАННЫХ")["items"]) == 2
+    release = lab.editor.publish(lab.id, original, uuid4(), lab.correction)[
+        "release_id"
+    ]
+    compare()
+    revision = lab.editor.rollback(lab.id, release, uuid4(), original)["release_id"]
+    compare()
+    assert lab.reader.program(lab.id)["editorial"] is None
+    assert (
+        lab.editor.history(lab.id, release)["editorial"]["note"]
+        == lab.correction["note"]
+    )
+    lab.editor.revoke(lab.id, revision, uuid4())
+    compare()
+    with db.admin() as root:
+        root.execute("UPDATE portal.list_item SET body=body - 'name'")
+        with pytest.raises(RuntimeError, match="projection mismatch"):
+            verify_projections(root)
+        root.rollback()
+    with db.admin() as root:
+        root.execute("DELETE FROM portal.list_facet")
+        with pytest.raises(RuntimeError, match="projection mismatch"):
+            verify_projections(root)
+        root.rollback()
+    compare()
