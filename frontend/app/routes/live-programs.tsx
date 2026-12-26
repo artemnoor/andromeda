@@ -61,6 +61,13 @@ function Cohorts() {
     return () => window.clearTimeout(timeout);
   }, [location, params, pending, search, setParams]);
   const page = pending ? undefined : data?.value;
+  const organization = params.get("organization") ?? "";
+  const year = params.get("year") ?? "";
+  const facets = data?.value?.facets;
+  // A bookmarked filter may disappear on withdrawal. Keep the requested value
+  // visible until the user resets it, without exposing a withdrawn title.
+  const absentOrg = organization && !facets?.organizations.some(o => o.organization === organization);
+  const absentYear = year && !facets?.years.some(y => String(y) === year);
   const after = params.get("after");
   const continuation = params.has("after") || params.has("expected_release_id");
   const history: string[] = state?.previousPages ?? [];
@@ -79,15 +86,15 @@ function Cohorts() {
     <div className={ui.filters}>
       <label>Поиск<input type="search" maxLength={100} placeholder="Название или код" value={search}
         onChange={event => setDraft({ location, value: event.target.value })}/></label>
-      <label>Вуз<select value={params.get("organization") ?? ""} onChange={event => set("organization", event.target.value)}>
+      <label>Вуз<select value={organization} onChange={event => set("organization", event.target.value)}>
         <option value="">Все вузы</option>
-        {!data?.value && params.has("organization") && <option value={params.get("organization")!}>{params.get("organization")}</option>}
-        {data?.value?.facets.organizations.map(org => <option value={org.organization} key={org.organization}>{org.university}</option>)}
+        {absentOrg && <option value={organization} disabled>{organization}{facets ? " · вуз недоступен" : ""}</option>}
+        {facets?.organizations.map(org => <option value={org.organization} key={org.organization}>{org.university}</option>)}
       </select></label>
-      <label>Год набора<select value={params.get("year") ?? ""} onChange={event => set("year", event.target.value)}>
+      <label>Год набора<select value={year} onChange={event => set("year", event.target.value)}>
         <option value="">Все годы</option>
-        {!data?.value && params.has("year") && <option>{params.get("year")}</option>}
-        {data?.value?.facets.years.map(year => <option key={year}>{year}</option>)}
+        {absentYear && <option value={year} disabled>{year}{facets ? " · набор недоступен" : ""}</option>}
+        {facets?.years.map(year => <option key={year}>{year}</option>)}
       </select></label>
       <Link className={ui.button} to="/programs">Сбросить</Link>
     </div>

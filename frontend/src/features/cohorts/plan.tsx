@@ -15,7 +15,9 @@ const reviews: Record<string, string> = {
 const labels: Record<string, string> = {
   unknown: "нет сведений", missing: "не указано", not_applicable: "не применяется",
   hours: "Часы", credits: "Зачётные единицы", ZET: "з.е.", academic_hour: "ак. ч.",
-  academic_hours: "ак. ч.", clock_hour: "астр. ч.", unverified: "не подтверждено",
+  academic: "ак. ч.", academic_hours: "ак. ч.", clock_hour: "астр. ч.", unverified: "не подтверждено",
+  source: "ед. по документу", unavailable: "сведения недоступны",
+  lecture_source_units: "Лекции", lab_source_units: "Лабораторные", practice_source_units: "Практические",
 };
 
 const scopeLabels = new Map([
@@ -43,6 +45,8 @@ export function Subjects({ plan }: { plan: Plan }) {
       <label>Найти предмет<input type="search" value={query} onChange={event => setQuery(event.target.value)} /></label>
       <label>Семестр<select value={semester} onChange={event => setSemester(event.target.value)}>
         <option value="">Все семестры</option>
+        {semester && !semesters.includes(Number(semester)) &&
+          <option value={semester} disabled>{semester} · семестр недоступен</option>}
         {semesters.map(number => <option key={number}>{number}</option>)}
       </select></label>
     </div>

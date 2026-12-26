@@ -16,6 +16,7 @@ def upgrade() -> None:
     run_sql("0027_decisions.sql")
     run_sql("0027_career.sql")
     run_sql("0027_labels.sql")
+    run_sql("0027_measures.sql")
 
 
 def downgrade() -> None:
