@@ -135,6 +135,12 @@ class OfflineBundleOperations:
 def main(argv: list[str] | None = None) -> int:
     """Run the compatible command grammar through its outer application adapter."""
 
+    args = sys.argv[1:] if argv is None else argv
+    if args and args[0] == "db2-catalog":
+        from andromeda_ingestion_cli.catalog_workflow import main as catalog_main
+
+        return catalog_main(args[1:])
+
     mode = os.getenv("ANDROMEDA_DATA_MODE", "db1")
     if mode == "db1":
         return ingestion_main(argv, application=ApiIngestionOperations())
@@ -142,7 +148,6 @@ def main(argv: list[str] | None = None) -> int:
         print("Invalid data mode.", file=sys.stderr)
         return 2
 
-    args = sys.argv[1:] if argv is None else argv
     if args and args[0] not in {"list", "parse", "ingest", "-h", "--help"}:
         # Preserve the existing publication grammar, including options first.
         from andromeda_api.application.compat_import import main as db2_main
@@ -153,7 +158,7 @@ def main(argv: list[str] | None = None) -> int:
         application=OfflineBundleOperations(),
         local_only=True,
         epilog=(
-            "DB 2.0: offline only. No live capture, active release comparison or legacy proposal workflow. "
+            "DB 2.0: local file commands. Use db2-catalog for bound catalogue updates. "
             "Publish the approved compatibility bundle separately with andromeda-bmstu db2-publish --input PATH."
         ),
     )
