@@ -26,9 +26,18 @@ ROOT = Path(__file__).resolve().parent
 DB2 = os.getenv("ANDROMEDA_DATA_MODE") == "db2"
 HOST = "studio.localhost" if DB2 else "studio.andromedabmstu.ru"
 PUBLIC_HOST = "localhost" if DB2 else "andromedabmstu.ru"
+SITE_URL = "https://localhost/" if DB2 else "https://andromedabmstu.ru/"
+if DB2 and "ANDROMEDA_DB2_WEB_PORT" in os.environ:
+    web_port = int(os.environ["ANDROMEDA_DB2_WEB_PORT"])
+    if not 1024 <= web_port <= 65535:
+        raise RuntimeError("Invalid local web port")
+    SITE_URL = f"http://127.0.0.1:{web_port}/"
 ADMIN_USERNAME = "admin"
 DEFAULTS = ROOT.parents[2] / "frontend/src/shared/site-content/defaults.json" if DB2 else ROOT / "defaults.json"
 DEFAULT = json.loads(DEFAULTS.read_text(encoding="utf-8-sig"))
+if DB2:
+    copy = json.loads(DEFAULTS.with_name("db2.json").read_text(encoding="utf-8-sig"))
+    DEFAULT["footer"].update(copy["footer"])
 SECTIONS = {
     "comparison": "Пример сравнения",
     "guidance": "Индивидуальный подход",
@@ -207,7 +216,7 @@ class SiteContentView(BaseView):
                 "routes": ROUTES,
                 "revision": row["revision"],
                 "dirty": row["draft"] != row["published"],
-                "site_url": "https://localhost/" if DB2 else "https://andromedabmstu.ru/",
+                "site_url": SITE_URL,
                 "undo": row["previous"] is not None,
                 "message": request.query_params.get("status", ""),
                 "error": error,
@@ -252,9 +261,10 @@ class SiteContentView(BaseView):
 def public_content(request):
     if request.url.hostname != PUBLIC_HOST:
         return PlainTextResponse("Not found", 404)
-    return JSONResponse(
-        json.loads(state()["published"]), headers={"Cache-Control": "no-cache"}
-    )
+    headers = {"Cache-Control": "no-cache"}
+    if DB2:
+        headers.update({"Cache-Control": "no-store", "X-Site-Content": "studio-db2"})
+    return JSONResponse(json.loads(state()["published"]), headers=headers)
 
 
 def editor_script(request):

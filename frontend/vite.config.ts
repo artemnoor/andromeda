@@ -3,8 +3,10 @@ import { defineConfig } from "vite";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { siteContent } from "./vite.site-content";
 
 const db2 = process.env.VITE_ANDROMEDA_DB2 === "1";
+const studio = db2 ? siteContent(process.env.ANDROMEDA_DB2_STUDIO_PORT) : undefined;
 const apiTarget = process.env.API_PROXY_TARGET || (db2 ? "" : "http://localhost:8000");
 if (db2 && apiTarget && !/^http:\/\/(127\.0\.0\.1|localhost):[0-9]+$/.test(apiTarget)) {
   throw new Error("DB2 needs a loopback API_PROXY_TARGET");
@@ -26,6 +28,7 @@ export default defineConfig({
       },
       configureServer(server) {
         if (!db2) return;
+        if (studio) server.middlewares.use(studio);
         server.middlewares.use((request, response, next) => {
           const path = request.url?.split("?")[0];
           if (path === "/robots.txt") return response.end("User-agent: *\nDisallow: /\n");
@@ -37,6 +40,7 @@ export default defineConfig({
         });
       },
       configurePreviewServer(server) {
+        if (studio) server.middlewares.use(studio);
         // Serve the built route document for canonical URLs without a trailing slash.
         // Otherwise Vite falls back to the home page and React replaces its markup.
         const client = resolve(server.config.root, server.config.build.outDir);

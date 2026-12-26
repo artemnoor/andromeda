@@ -120,7 +120,13 @@ def ready(proc, base, expected):
 
 @contextlib.contextmanager
 def application(
-    s: Sandbox, product: Path, api_port=8181, web_port=4181, *, build=False
+    s: Sandbox,
+    product: Path,
+    api_port=8181,
+    web_port=4181,
+    *,
+    build=False,
+    studio_port: int | None = None,
 ):
     """Run the same installed API and production React build used by acceptance."""
     s.start()
@@ -134,6 +140,15 @@ def application(
         check_port(port)
     expected = s.portal().catalog()["release_id"]
     api, site = origin(api_port), origin(web_port)
+    serving = web_env(api)
+    if studio_port is not None:
+        need(
+            type(studio_port) is int
+            and 1024 <= studio_port <= 65535
+            and studio_port not in (web_port, api_port),
+            "Use a separate local Studio port",
+        )
+        serving["ANDROMEDA_DB2_STUDIO_PORT"] = str(studio_port)
     cmd = [
         sys.executable,
         "-m",
@@ -178,7 +193,7 @@ def application(
             str(web_port),
             "--strictPort",
         ]
-        with child(cmd, web, web_env(api), s.home / "web.log") as frontend:
+        with child(cmd, web, serving, s.home / "web.log") as frontend:
             ready(frontend, site, expected)
             yield api, site, (backend, frontend)
 

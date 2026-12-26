@@ -46,6 +46,12 @@ def arguments(argv):
     for name in ("serve", "accept"):
         child = sub.add_parser(name)
         services(child)
+        if name == "serve":
+            child.add_argument(
+                "--studio-port",
+                type=int,
+                help="Local test Studio for published site text",
+            )
         if name == "accept":
             child.add_argument("--out", type=Path, required=True)
             child.add_argument("--full", action="store_true")
@@ -129,7 +135,12 @@ def operate(args):
         need(not args.out.exists(), "Use a fresh report directory")
         args.out.mkdir(parents=True)
     with application(
-        s, args.product, args.api_port, args.web_port, build=args.build
+        s,
+        args.product,
+        args.api_port,
+        args.web_port,
+        build=args.build,
+        studio_port=getattr(args, "studio_port", None),
     ) as (api, site, processes):
         print(f"API {api}   Andromeda {site}", flush=True)
         if command == "serve":
