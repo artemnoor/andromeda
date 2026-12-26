@@ -1,7 +1,8 @@
 [tool.uv.workspace]
-members = ["domain", "packages/contracts", "packages/db", "packages/release-bundles", "services/api", "services/ingestion", "services/ingestion-cli"]
+members = ["db_v2", "domain", "packages/contracts", "packages/db", "packages/release-bundles", "services/api", "services/ingestion", "services/ingestion-cli"]
 
 [dependency-groups]
+db2 = ["openpyxl==3.1.5", "PyMuPDF==1.25.1", "requests==2.34.2", "psutil>=6,<8", "wheel==0.46.3", "setuptools==80.9.0"]
 dev = ["pytest>=8,<9", "ruff==0.16.10"]
 
 [tool.pytest.ini_options]
@@ -13,6 +14,7 @@ markers = [
 pythonpath = ["services/api/src"]
 
 [tool.uv.sources]
+andromeda-db2 = { workspace = true }
 andromeda-api = { workspace = true }
 andromeda-contracts = { workspace = true }
 andromeda-db = { workspace = true }
