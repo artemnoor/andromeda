@@ -5,13 +5,18 @@ REVOKE ALL ON SCHEMA portal FROM PUBLIC;
 
 CREATE TABLE portal.delivery (
     id uuid PRIMARY KEY,
-    organization_id uuid NOT NULL REFERENCES core.organization(id),
+    -- A grant can predate the first accepted academic observation. Retain the
+    -- claimant of a rejected batch without fabricating a core organization.
+    organization_id uuid NOT NULL,
+    registered_organization_id uuid REFERENCES core.organization(id),
     actor_id uuid NOT NULL REFERENCES gov.actor(id),
     fingerprint text NOT NULL CHECK (fingerprint ~ '^[0-9a-f]{64}$'),
     payload jsonb NOT NULL,
     issue text,
     received_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-    UNIQUE (organization_id,id)
+    CHECK (registered_organization_id IS NOT DISTINCT FROM
+        CASE WHEN issue IS NULL THEN organization_id END),
+    UNIQUE (registered_organization_id,id)
 );
 CREATE TABLE portal.review (
     delivery_id uuid PRIMARY KEY REFERENCES portal.delivery(id),
@@ -64,9 +69,10 @@ CREATE TABLE portal.card (
     delivery_mode text,
     CHECK (CASE WHEN route_scope IS NULL THEN
         num_nonnulls(academic_key,academic_name,publisher_code,study_form,duration_months,delivery_mode)=0
-      ELSE coverage='catalog' AND num_nonnulls(academic_key,academic_name,publisher_code,study_form)=4 END),
+      ELSE (coverage='catalog' OR (coverage IN ('parsed','excerpt') AND route_scope='program'))
+           AND num_nonnulls(academic_key,academic_name,publisher_code,study_form)=4 END),
     PRIMARY KEY (delivery_id,card_key),
-    FOREIGN KEY (organization_id,delivery_id) REFERENCES portal.delivery(organization_id,id),
+    FOREIGN KEY (organization_id,delivery_id) REFERENCES portal.delivery(registered_organization_id,id),
     FOREIGN KEY (organization_id,source_id) REFERENCES portal.source(organization_id,id),
     FOREIGN KEY (organization_id,edition_id) REFERENCES cur.edition(organization_id,id),
     FOREIGN KEY (organization_id,curriculum_release) REFERENCES cur.release(organization_id,id),
@@ -86,7 +92,7 @@ CREATE TABLE portal.admission (
     source_id uuid NOT NULL,
     locator text NOT NULL CHECK (length(btrim(locator)) BETWEEN 1 AND 500),
     PRIMARY KEY (delivery_id,card_key,ordinal),
-    FOREIGN KEY (organization_id,delivery_id) REFERENCES portal.delivery(organization_id,id),
+    FOREIGN KEY (organization_id,delivery_id) REFERENCES portal.delivery(registered_organization_id,id),
     FOREIGN KEY (delivery_id,card_key) REFERENCES portal.card(delivery_id,card_key),
     FOREIGN KEY (organization_id,source_id) REFERENCES portal.source(organization_id,id)
 );
@@ -311,7 +317,8 @@ BEGIN
         jsonb_typeof(x->'admission')='array','invalid_card');
     PERFORM portal.require_document(x->'source');
     IF r IS NOT NULL THEN
-        PERFORM cur.check(x->>'coverage'='catalog' AND jsonb_typeof(r)='object' AND
+        PERFORM cur.check((x->>'coverage'='catalog' OR
+            (x->>'coverage' IN ('parsed','excerpt') AND r->>'scope'='program')) AND jsonb_typeof(r)='object' AND
             r-ARRAY['scope','program','name','code','study_form','duration_months','delivery_mode']='{}'::jsonb AND
             NOT EXISTS (SELECT FROM jsonb_each(r) WHERE key NOT IN ('duration_months','delivery_mode')
                         AND jsonb_typeof(value)<>'string') AND
@@ -556,13 +563,13 @@ BEGIN
         RETURN jsonb_build_object('id',batch,'replayed',true,'issue',prior.issue,'sha256',prior.fingerprint);
     END IF;
     BEGIN
-        INSERT INTO portal.delivery (id,organization_id,actor_id,fingerprint,payload)
-            VALUES(batch,o,actor,fingerprint_input,items);
         PERFORM cur.check(jsonb_typeof(items)='array' AND jsonb_array_length(items)>0,'empty_batch');
         -- Validate every row before looking up review evidence for the first row.
         PERFORM portal.require_batch(o,(SELECT jsonb_agg(value-ARRAY['observation_id','academic_decision_id',
                 'program_version_id','direction_version_id','implementation_version_id','edition_id','curriculum_release']
                 ORDER BY ord) FROM jsonb_array_elements(items) WITH ORDINALITY AS raw(value,ord)));
+        INSERT INTO portal.delivery (id,organization_id,registered_organization_id,actor_id,fingerprint,payload)
+            VALUES(batch,o,o,actor,fingerprint_input,items);
         FOR row_input IN SELECT value FROM jsonb_array_elements(items) LOOP
             PERFORM cur.check(jsonb_typeof(row_input)='object' AND
                 row_input - ARRAY['id','organization','university','program','name','code','campus','level',

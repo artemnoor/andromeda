@@ -950,3 +950,229 @@ def test_rejected_draft_does_not_reserve_an_observation(db):
     with pytest.raises(QuarantinedExtract) as exc:
         rebind(lab, [draft])
     assert exc.value.receipt["issue"] == "ambiguous_source"
+
+
+def test_published_curriculum_belongs_to_a_typed_program_route(db):
+    import json
+    from datetime import datetime
+    from hashlib import sha256
+
+    from andromeda_db2.curriculum import BinarySource, CurriculumClient
+
+    row = sample("first", "typed")
+    original = json.dumps(
+        {
+            "plan": row["program"] + ":plan",
+            "coverage": "parsed",
+            "cohort": row["cohort"],
+            "groups": [],
+            "elements": [
+                {
+                    "locator": "p.2.1",
+                    "kind": "item",
+                    "scope": "mandatory",
+                    "block": "B1",
+                    "title": "Control",
+                    "terms": [
+                        {
+                            "semester": 1,
+                            "control_state": "observed",
+                            "controls": [{"kind": "credit", "locator": "p.2.1e"}],
+                            "quantities": [
+                                {
+                                    "measure": "credits",
+                                    "unit": "ECTS",
+                                    "state": "known",
+                                    "value": 2,
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+    ).encode()
+    doc = row["source"]
+    doc["sha256"] = sha256(original).hexdigest()
+    row.update(
+        coverage="parsed",
+        route={
+            "scope": "program",
+            "program": row["program"],
+            "name": row["name"],
+            "code": row["code"],
+            "study_form": "очная",
+            "duration_months": 48,
+            "delivery_mode": None,
+        },
+    )
+    lab = Lab(db, rows=[row])
+    card = lab.bound[0]
+
+    class Adapter:
+        version = "typed-control-1"
+
+        def parse(self, blob):
+            return [
+                dict(
+                    json.loads(blob.payload),
+                    implementation_version=card["implementation_version_id"],
+                )
+            ]
+
+    source = BinarySource(
+        source_key=doc["id"],
+        edition="1",
+        publisher=row["university"],
+        origin=doc["url"],
+        observed_at=datetime.fromisoformat(doc["observed_at"]),
+        media_type="application/json",
+        expected_sha256=doc["sha256"],
+        payload=original,
+    )
+    with db.connect("importer", autocommit=True) as conn:
+        receipt = CurriculumClient(
+            conn, lab.keys["importer"]["token"], lab.org
+        ).deliver("plan", source, Adapter())
+    assert receipt["status"] == "accepted"
+    with db.connect("editor", autocommit=True) as conn:
+        published = CurriculumClient(
+            conn, lab.keys["editor"]["token"], lab.org
+        ).publish(1)
+    assert published["status"] == "published"
+    assert lab.importer.stage(lab.org, uuid4(), [card])["issue"]
+    card.update(
+        edition_id=receipt["editions"][0]["id"], curriculum_release=published["release"]
+    )
+    release = lab.install()
+    answer = lab.reader.program(lab.id)
+    assert answer == lab.editor.history(lab.id, release)
+    assert answer["route"] == row["route"]
+    assert answer["plan"]["elements"][0]["title"] == "Control"
+    assert answer["source"]["sha256"] == doc["sha256"]
+    invalid = dict(
+        row, route=dict(row["route"], scope="direction", name=row["direction"])
+    )
+    with pytest.raises(QuarantinedExtract) as mismatch:
+        rebind(lab, [invalid])
+    assert mismatch.value.receipt["issue"] == "invalid_route"
+
+
+def test_first_invalid_delivery_quarantines_before_organization_registration(db):
+    org = str(uuid4())
+    keys = setup_org_roles(db, org, read=True)
+    row = sample("newowner", "a")
+    bad = deepcopy(row)
+    bad["admission"][0]["exams"][0]["minimum"] = -1
+    with ExitStack() as stack:
+        roles = ["importer", "reviewer", "editor"]
+        conns = [stack.enter_context(db.connect(r, autocommit=True)) for r in roles]
+        binder = AcademicBinder(org, *conns, {r: keys[r]["token"] for r in roles})
+        with pytest.raises(QuarantinedExtract) as first:
+            binder.bind([bad])
+        receipt = first.value.receipt
+        assert receipt["issue"] == "invalid_exam" and not receipt["replayed"]
+        with db.admin() as root:
+            assert (
+                root.execute(
+                    "SELECT id FROM core.organization WHERE id=%s", (org,)
+                ).fetchone()
+                is None
+            )
+            assert root.execute(
+                "SELECT organization_id::text,registered_organization_id,issue FROM portal.delivery"
+            ).fetchall() == [(org, None, "invalid_exam")]
+        with pytest.raises(QuarantinedExtract) as again:
+            binder.bind([bad])
+        assert again.value.receipt == dict(receipt, replayed=True)
+        bound = binder.bind([row])
+        valid = Portal(conns[0], keys["importer"]["token"]).stage(org, uuid4(), bound)
+        assert not valid["issue"]
+        with db.admin() as root:
+            assert root.execute(
+                "SELECT registered_organization_id::text FROM portal.delivery WHERE id=%s",
+                (valid["id"],),
+            ).fetchone() == (org,)
+        with pytest.raises(QuarantinedExtract) as after:
+            binder.bind([bad])
+        assert after.value.receipt == again.value.receipt
+
+
+def test_existing_academic_conflict_rejects_all_unregistered_rows(db):
+    lab = Lab(db)
+    base = lab.install()
+    row = sample("first", "new")
+    prior = dict(lab.rows[0], name="Transient error")
+    for conflict in [[row, prior], [prior, row]]:
+        with pytest.raises(QuarantinedExtract) as failed:
+            rebind(lab, conflict)
+        assert failed.value.receipt["issue"] == "academic_scope"
+        with db.admin() as root:
+            assert root.execute(
+                """SELECT count(*) FROM ing.idempotency_record
+                WHERE scope=%s AND idempotency_key=%s""",
+                ("prg.create_program:" + lab.org, "rc:program:course-new"),
+            ).fetchone() == (0,)
+    lab.bound = rebind(lab, [dict(row, name="Corrected title")])
+    final = lab.install(base)
+    assert lab.reader.program(row["id"])["name"] == "Corrected title"
+    assert lab.reader.program(lab.id)["release_id"] == final
+
+
+def test_programme_and_direction_cannot_share_a_parent_identifier(db):
+    lab = Lab(db)
+    base = lab.install()
+    rows = []
+    for scope in ("direction", "program"):
+        row = sample("first", scope)
+        rows.append(
+            dict(
+                row,
+                route=dict(
+                    scope=scope,
+                    program="parent",
+                    name=row["direction"],
+                    code=row["code"],
+                    study_form="очная",
+                    duration_months=48,
+                    delivery_mode=None,
+                ),
+            )
+        )
+    for order in [rows, rows[::-1]]:
+        with pytest.raises(QuarantinedExtract) as failed:
+            rebind(lab, order)
+        assert failed.value.receipt["issue"] == "inconsistent_batch"
+    lab.bound = rebind(lab, rows[:1])
+    lab.install(base)
+    with pytest.raises(QuarantinedExtract) as failed:
+        rebind(lab, rows[1:])
+    assert failed.value.receipt["issue"] == "academic_scope"
+
+
+def test_rejected_blank_evidence_and_decision_link_to_restored_locator(db):
+    lab = Lab(db)
+    base = lab.install()
+    changed = lab.editor.publish(lab.id, base, uuid4(), lab.correction)["release_id"]
+    rolled = lab.editor.rollback(lab.id, changed, uuid4(), base)["release_id"]
+    with db.admin() as root:
+        assert root.execute(
+            """SELECT evidence_refs[2] FROM gov.editorial_decision e
+        JOIN portal.release r ON r.decision_id=e.id WHERE r.id=%s""",
+            (rolled,),
+        ).fetchone() == ("row 17",)
+    for blank in ["\t", " \n\r ", "\u00a0", "\u200b"]:
+        for key in ["locator", "note"]:
+            error(
+                422,
+                lab.editor.publish,
+                lab.id,
+                rolled,
+                uuid4(),
+                dict(lab.correction, **{key: blank}),
+            )
+    for field in ("campus", "university", "name", "code", "direction", "level"):
+        with pytest.raises(QuarantinedExtract) as invalid:
+            rebind(lab, [dict(lab.rows[0], **{field: "\t\n"})])
+        assert invalid.value.receipt["issue"] == "invalid_card"
+    assert lab.reader.program(lab.id)["source"]["locator"] == "row 17"

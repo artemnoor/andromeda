@@ -99,7 +99,7 @@ portal_admission = Table(
     ),
     ForeignKeyConstraint(
         ["organization_id", "delivery_id"],
-        ["portal.delivery.organization_id", "portal.delivery.id"],
+        ["portal.delivery.registered_organization_id", "portal.delivery.id"],
         name="admission_organization_id_delivery_id_fkey",
     ),
     ForeignKeyConstraint(
@@ -168,7 +168,7 @@ portal_card = Table(
     ),
     ForeignKeyConstraint(
         ["organization_id", "delivery_id"],
-        ["portal.delivery.organization_id", "portal.delivery.id"],
+        ["portal.delivery.registered_organization_id", "portal.delivery.id"],
         name="card_organization_id_delivery_id_fkey",
     ),
     ForeignKeyConstraint(
@@ -216,6 +216,7 @@ portal_delivery = Table(
     Base.metadata,
     Column("id", UUID, nullable=False),
     Column("organization_id", UUID, nullable=False),
+    Column("registered_organization_id", UUID, nullable=True),
     Column("actor_id", UUID, nullable=False),
     Column("fingerprint", Text, nullable=False),
     Column("payload", JSONB, nullable=False),
@@ -223,13 +224,14 @@ portal_delivery = Table(
     Column("received_at", DateTime(timezone=True), nullable=False),
     ForeignKeyConstraint(["actor_id"], ["gov.actor.id"], name="delivery_actor_id_fkey"),
     ForeignKeyConstraint(
-        ["organization_id"],
+        ["registered_organization_id"],
         ["core.organization.id"],
-        name="delivery_organization_id_fkey",
+        name="delivery_registered_organization_id_fkey",
     ),
     PrimaryKeyConstraint(*["id"], name="delivery_pkey"),
     UniqueConstraint(
-        *["organization_id", "id"], name="delivery_organization_id_id_key"
+        *["registered_organization_id", "id"],
+        name="delivery_registered_organization_id_id_key",
     ),
     schema="portal",
 )
