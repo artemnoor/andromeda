@@ -1,5 +1,14 @@
 # Andromeda DB 2.0 — isolated physical implementation
 
+## Integration RC · 0.4.0rc1 · 0026_compat
+
+[Install the application, run acceptance and restore a local backup](INTEGRATION.ru.md).
+The SDK and two additional migrations provide the reviewed university catalogue
+and the application compatibility projection. The opt-in mode also changes API
+and frontend consumers. The sections below document historical stages and their
+respective heads. For new typed datasets see the [extension guide](EXTENSIONS.md)
+and [table import walkthrough](QUICKSTART.ru.md).
+
 ## Stage 05.2.4 · 0019_adm_contract
 
 The current head includes the [ADM 1.0 service and integration guide](ADM.md).

@@ -198,7 +198,9 @@ def application(
             yield api, site, (backend, frontend)
 
 
-def browser(s: Sandbox, product: Path, port: int, report: Path, *, modes=()):
+def browser(
+    s: Sandbox, product: Path, port: int, report: Path, *, modes=(), check_pdf=False
+):
     flags = {
         "readonly": "DB2_READ_ONLY",
         "after": "DB2_AFTER_REVOKE",
@@ -219,6 +221,9 @@ def browser(s: Sandbox, product: Path, port: int, report: Path, *, modes=()):
         "DB2_WEB_REPORT": str(report),
         **{flags[m]: "1" for m in modes},
     }
+    if check_pdf:
+        need(not (s.home / "applicant.pdf").exists(), "Use a fresh download directory")
+        env["DB2_TEST_PDF"] = str(s.home / "applicant.pdf")
     if not set(modes).intersection(("readonly", "spb", "profile")):
         env.update(s.browser_environment())
     subprocess.run(

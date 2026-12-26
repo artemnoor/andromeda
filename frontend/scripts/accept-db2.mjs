@@ -84,6 +84,15 @@ async function profile() {
   await visible(saved.getByText(/Снимок по выпуску/));
   await saved.close();
   finish();
+  if (env.DB2_TEST_PDF) {
+    step = "profile-pdf";
+    const savedFile = page.waitForEvent("download");
+    await button("Скачать PDF").first().click();
+    const result = await savedFile;
+    assert.equal(await result.failure(), null);
+    await result.saveAs(env.DB2_TEST_PDF);
+    finish();
+  }
   step = "compare-recommendations";
   await page.getByRole("link", { name: "Сравнить рекомендации" }).click();
   await visible(page.getByRole("heading", { name: "Необходимые экзамены" }));
@@ -181,6 +190,27 @@ async function academic() {
   step = "bmstu";
   await go("/programs?scope=bmstu");
   await visible(page.getByRole("heading", { name: "Каталог программ" }));
+  finish();
+  step = "bmstu-code-bookmark";
+  await go("/programs?code=01.03.02");
+  const search = page.locator("#program-search");
+  await expect(search).toHaveValue("01.03.02");
+  await search.fill("01.03.03");
+  await expect(page).toHaveURL(url => url.searchParams.get("scope") === "bmstu"
+    && url.searchParams.get("q") === "01.03.03" && !url.searchParams.has("code"));
+  await visible(page.locator('[data-program-code="01.03.03-02"]'));
+  await button("Сбросить фильтры").click();
+  await expect(page).toHaveURL(origin + "/programs?scope=bmstu");
+  await expect(search).toHaveValue("");
+  finish();
+  step = "bmstu-direction-bookmark";
+  await go("/programs?direction=01.03.02");
+  const direction = page.locator("#direction-filter");
+  await expect(direction).toHaveValue("01.03.02");
+  await direction.selectOption("");
+  await expect(page).toHaveURL(origin + "/programs?scope=bmstu");
+  await expect(direction).toHaveValue("");
+  await visible(search);
   finish();
   step = "bmstu-program";
   await go("/programs?scope=bmstu&groupBy=all");
