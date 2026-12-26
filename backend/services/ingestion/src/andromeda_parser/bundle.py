@@ -2121,6 +2121,8 @@ def run_bundle_command(
     args: Any,
     parser: Any,
     application: IngestionApplicationPort | None = None,
+    *,
+    require_valid: bool = False,
 ) -> int:
     from andromeda_parser.ingest import configure_verbose_logging
 
@@ -2293,4 +2295,6 @@ def run_bundle_command(
         result_path.parent.mkdir(parents=True, exist_ok=True)
         result_path.write_text(serialized, encoding="utf-8")
     print(serialized, end="")
+    if require_valid and args.ingest_command == "validate" and output.get("valid") is not True:
+        return 2
     return 0
