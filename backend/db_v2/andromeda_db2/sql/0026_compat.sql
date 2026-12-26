@@ -60,6 +60,7 @@ CREATE TABLE compat.result_policy (
     policy_version text PRIMARY KEY,
     algorithm_version text NOT NULL,
     ranking_blob text NOT NULL CHECK (ranking_blob ~ '^[0-9a-f]{40}$'),
+    verifier_sha256 text NOT NULL CHECK (verifier_sha256 ~ '^[0-9a-f]{64}$'),
     schema_version integer NOT NULL CHECK (schema_version = 1),
     profile_schema integer NOT NULL CHECK (profile_schema > 0),
     profile_method text NOT NULL,
@@ -69,6 +70,7 @@ CREATE TABLE compat.result_policy (
 );
 INSERT INTO compat.result_policy VALUES
     ('lab-opt-in-v1','title-rules-v1+rankPrograms-v1','8dfc5c4fd4a5114b09d759ec4df411eff64ab5c7',
+     '41f491a2a4d87341a2ee00005dd8660dda1c9e93a7dc200c32492b16ff5fe8b9',
      1,2,'title-rules-v1','bmstu-2026-bundle-v5+db2-profile-1',3600);
 
 CREATE TABLE compat.result (
@@ -223,6 +225,24 @@ LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
       AND r.body->>'method'=p.profile_method AND r.body->'schema_version'=to_jsonb(p.profile_schema)
 $$;
 
+-- The reader gets only the six sets of already public inputs, pinned to
+-- the publication and the precise code allowed to replay a recommendation.
+CREATE FUNCTION compat.replay_inputs() RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE k text := compat.current_release()->>'release_key';
+BEGIN
+    RETURN (
+        SELECT jsonb_build_object('release', k, 'verifier', p.verifier_sha256, 'records',
+            (SELECT jsonb_object_agg(kind,bodies) FROM (
+                SELECT kind,jsonb_agg(body ORDER BY external_key) bodies
+                FROM compat.record WHERE release_key=k AND kind IN
+                    ('profiles','taxonomy','plans','departments','programs','directions')
+                GROUP BY kind
+            ) r))
+        FROM compat.active_result_policy(k) p
+    );
+END $$;
+
 CREATE FUNCTION compat.save_result(token_hash text, canonical text, checksum text)
 RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE
@@ -303,6 +323,15 @@ BEGIN
     RETURN answer;
 END $$;
 
+-- On a replay mismatch the SDK rolls back the optimistic 'resolved' event.
+-- Record only the denial. Never retain the digest, snapshot or reason here.
+CREATE FUNCTION compat.deny_result(token_hash text) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+    INSERT INTO compat.result_event(result_id,action)
+        VALUES ((SELECT result_id FROM compat.result WHERE token_sha256=token_hash),'access_denied');
+END $$;
+
 -- Editor operations remain available after withdrawal. Only the scheduled
 -- expiry job may clear more than one row and it cannot choose the clock.
 CREATE FUNCTION compat.erase_result(token_hash text, target text) RETURNS boolean
@@ -350,4 +379,4 @@ GRANT EXECUTE ON FUNCTION compat.withdraw(text), compat.erase_result(text,text),
     compat.expire_results(integer) TO andromeda_db2_editor;
 GRANT EXECUTE ON FUNCTION compat.current_release(), compat.read_records(text,jsonb,text,text,integer),
     compat.save_result(text,text,text), compat.resolve_result(text),
-    compat.take_result_slot(text) TO andromeda_db2_reader;
+    compat.replay_inputs(), compat.deny_result(text), compat.take_result_slot(text) TO andromeda_db2_reader;

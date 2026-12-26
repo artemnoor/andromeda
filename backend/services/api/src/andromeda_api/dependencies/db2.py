@@ -161,6 +161,8 @@ def result_store(request: Request):
         snapshot,
     )
 
+    from andromeda_api.application.verified_result import verify_result
+
     def on_release(metadata: dict) -> None:
         request.state.release = metadata["release_key"]
         request.state.source = metadata["source_bundle_sha256"]
@@ -182,9 +184,9 @@ def result_store(request: Request):
             try:
                 reader = stack.enter_context(snapshot(dsn))
                 on_release(reader.metadata)
-                return reader.results().resolve(**query)
+                return reader.results(verify=verify_result).resolve(**query)
             except CompatibilityUnavailable as error:
                 raise ProfTestResultStoreUnavailable from error
 
     with ExitStack() as stack:
-        yield GuardedResults(dsn, on_release)
+        yield GuardedResults(dsn, on_release, verify=verify_result)

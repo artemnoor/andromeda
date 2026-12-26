@@ -81,9 +81,20 @@ class Snapshot:
         self._conn = conn
         self.metadata = conn.execute("SELECT compat.current_release()").fetchone()[0]
 
-    def results(self) -> SnapshotResults:
+    def replay_inputs(self) -> dict:
+        try:
+            records = self._conn.execute("SELECT compat.replay_inputs()").fetchone()[0]
+        except psycopg.Error as error:
+            raise CompatibilityUnavailable(type(error).__name__) from None
+        if not records:
+            raise CompatibilityUnavailable("Missing result policy")
+        return records
+
+    def results(
+        self, *, verify: Callable[[Snapshot, dict], None] | None = None
+    ) -> SnapshotResults:
         """Hold release and result locks until the snapshot context exits."""
-        return SnapshotResults(self._conn)
+        return SnapshotResults(self, verify)
 
     def read(
         self, kind: str, criteria: dict, key: str | None, after: str | None, limit: int
@@ -108,21 +119,33 @@ class ResultStore:
     """Save opaque-token snapshots without granting the reader direct table access."""
 
     def __init__(
-        self, dsn: str | LocalPool, notify: Callable[[dict], None] | None = None
+        self,
+        dsn: str | LocalPool,
+        notify: Callable[[dict], None] | None = None,
+        *,
+        verify: Callable[[Snapshot, dict], None] | None = None,
     ):
         self._dsn = dsn
         self._notify = notify
+        self._verify = verify
 
-    def _invoke(self, query: str, args: tuple):
+    def _invoke(self, query: str, args: tuple, writing: dict | None = None):
         with _connect(self._dsn, ROLE_READER) as conn:
+            reader = Snapshot(conn)
             if self._notify:
-                self._notify(Snapshot(conn).metadata)
-            return conn.execute(query, args).fetchone()[0]
+                self._notify(reader.metadata)
+            if self._verify and writing is not None:
+                self._verify(reader, writing)
+            value = conn.execute(query, args).fetchone()[0]
+            if self._verify and writing is None and value is not None:
+                self._verify(reader, value)
+            return value
 
     def save(self, *, token_sha256: str, payload: dict, payload_sha256: str) -> str:
         result = self._invoke(
             "SELECT compat.save_result(%s,%s,%s)",
             (token_sha256, canonical(payload), payload_sha256),
+            writing=payload,
         )
         if result == "stale":
             raise StaleResult
@@ -135,14 +158,30 @@ class ResultStore:
 class SnapshotResults:
     """Resolve on the request transaction. Saves require an independent commit."""
 
-    def __init__(self, conn: psycopg.Connection):
-        self._conn = conn
+    def __init__(
+        self, reader: Snapshot, verify: Callable[[Snapshot, dict], None] | None
+    ):
+        self._reader = reader
+        self._verify = verify
 
     def resolve(self, *, token_sha256: str) -> dict | None:
+        conn = self._reader._conn
         try:
-            return self._conn.execute(
-                "SELECT compat.resolve_result(%s)", (token_sha256,)
-            ).fetchone()[0]
+            try:
+                # The outer release snapshot is already open. Rolling back this
+                # savepoint on rejection also cancels the tentative read event.
+                with conn.transaction():
+                    value = conn.execute(
+                        "SELECT compat.resolve_result(%s)", (token_sha256,)
+                    ).fetchone()[0]
+                    if self._verify and value is not None:
+                        self._verify(self._reader, value)
+                    return value
+            except psycopg.Error:
+                raise
+            except Exception:
+                conn.execute("SELECT compat.deny_result(%s)", (token_sha256,))
+                raise
         except psycopg.Error as error:
             raise CompatibilityUnavailable(type(error).__name__) from None
 

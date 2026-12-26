@@ -5,6 +5,9 @@ import type { ProfTestData } from "./api";
 import { categoryPresentation, profileMethod } from "./presentation";
 
 export async function profTestReport(data: ProfTestData, answers: CareerTestAnswers, ranked: readonly RankedCareerProfile[], link: string) {
+  if (import.meta.env.VITE_ANDROMEDA_DB2 === "1" && !ranked.some((item) => item.score > 0)) {
+    throw new Error("No ranking signal");
+  }
   const comparison = await loadProgramComparison(ranked.slice(0, 3).map(r => r.profile.program.external_key), new AbortController().signal);
   if (comparison.releaseKey !== data.releaseKey) throw new Error("Release changed while exporting result");
   const report = comparisonReport(comparison, link);

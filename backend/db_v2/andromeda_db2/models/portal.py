@@ -107,6 +107,7 @@ compat_result_policy = Table(
     Column("policy_version", Text, nullable=False),
     Column("algorithm_version", Text, nullable=False),
     Column("ranking_blob", Text, nullable=False),
+    Column("verifier_sha256", Text, nullable=False),
     Column("schema_version", Integer, nullable=False),
     Column("profile_schema", Integer, nullable=False),
     Column("profile_method", Text, nullable=False),

@@ -113,7 +113,7 @@ async function loadProfileSnapshot(signal?: AbortSignal): Promise<ProfTestProfil
   }
 }
 
-function mapCategories(taxonomy: SubjectTaxonomyDto): SubjectCategory[] {
+export function mapCategories(taxonomy: SubjectTaxonomyDto): SubjectCategory[] {
   const categories = taxonomy.categories
     .map((category) => ({
       code: category.category_code.trim(),

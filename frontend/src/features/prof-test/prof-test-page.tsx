@@ -216,6 +216,7 @@ export function ProfTestPage() {
       setSaved({ status: "loading" });
       try {
         const snapshot = await resolveProfTestResult(fragment.token);
+        if (db2 && document.visibilityState === "hidden") return;
         if (!cancelled) setSaved({ status: "ready", snapshot });
       } catch (error) {
         if (cancelled) return;
@@ -232,9 +233,24 @@ export function ProfTestPage() {
 
   useEffect(() => {
     const refreshFromLocation = () => setHashAttempt((value) => value + 1);
+    const holdSaved = () => {
+      if (db2 && savedMode.current.kind === "token") setSaved({ status: "loading" });
+    };
+    const recheckSaved = () => {
+      if (!db2 || savedMode.current.kind !== "token") return;
+      holdSaved();
+      if (document.visibilityState === "visible") refreshFromLocation();
+    };
+    const show = (event: PageTransitionEvent) => { if (event.persisted) recheckSaved(); };
+    window.addEventListener("pagehide", holdSaved);
+    window.addEventListener("pageshow", show);
+    document.addEventListener("visibilitychange", recheckSaved);
     window.addEventListener("hashchange", refreshFromLocation);
     window.addEventListener("popstate", refreshFromLocation);
     return () => {
+      window.removeEventListener("pagehide", holdSaved);
+      window.removeEventListener("pageshow", show);
+      document.removeEventListener("visibilitychange", recheckSaved);
       window.removeEventListener("hashchange", refreshFromLocation);
       window.removeEventListener("popstate", refreshFromLocation);
     };
@@ -940,7 +956,7 @@ export function ProfTestPage() {
                 />
               ))}
             </div> : null}
-            {(db2 || visibleShare.status !== "idle") && <ResultSharePanel
+            {(db2 ? hasRankingSignal : visibleShare.status !== "idle") && <ResultSharePanel
               state={visibleShare}
               onCreate={() => { setSharedInput(shareSignature); startShare(); }}
               onRetry={retryShare}
