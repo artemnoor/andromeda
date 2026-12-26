@@ -2,7 +2,7 @@ import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { trackEvent } from "@/shared/analytics/analytics";
 import { Link, useRevalidator, useRouteError, useSearchParams } from "react-router";
 import type { ShouldRevalidateFunctionArgs } from "react-router";
-import type { Route } from "./+types/programs";
+import type { ClientLoaderFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { AndromedaHeader } from "@/widgets/andromeda-navigation/andromeda-header";
 import { AcademicReleaseMismatchError, loadCatalog } from "@/shared/api/client";
 import { buildCatalogSearchIndex, filterPrograms, getCatalogOptions, normalizeCatalogProgram, russianPlural } from "@/features/catalog/model";
@@ -30,11 +30,11 @@ async function catalogData(request: Request) {
 }
 
 // Build-time HTML includes real catalog content; browser loads still refresh the active release.
-export async function loader({ request }: Route.LoaderArgs) {
+export async function loader({ request }: LoaderFunctionArgs) {
   return catalogData(request);
 }
 
-export async function clientLoader({ request }: Route.ClientLoaderArgs) {
+export async function clientLoader({ request }: ClientLoaderFunctionArgs) {
   return catalogData(request);
 }
 clientLoader.hydrate = true as const;
@@ -72,7 +72,7 @@ export function meta() {
   return pageMeta("/programs");
 }
 
-export default function ProgramsRoute({ loaderData }: Route.ComponentProps) {
+export default function ProgramsRoute({ loaderData }: { loaderData: Awaited<ReturnType<typeof catalogData>> }) {
   const [searchParams, setSearchParams] = useSearchParams();
   const hydrated = useHydrated();
   const [feedback, setFeedback] = useState("");
@@ -177,6 +177,7 @@ export default function ProgramsRoute({ loaderData }: Route.ComponentProps) {
     <div className={styles.page}>
       <AndromedaHeader />
       <main className={styles.main}>
+        {import.meta.env.VITE_ANDROMEDA_DB2 === "1" && <Link className={styles.detailsButton} to="/programs">Перейти ко всем вузам и годам →</Link>}
         <section className={styles.hero} aria-labelledby="catalog-title">
           <div className={styles.heroCopy}>
             <h1 className={styles.heroTitle} id="catalog-title" aria-label="Каталог программ">Каталог<br /><em>программ</em></h1>

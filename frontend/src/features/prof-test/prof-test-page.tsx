@@ -151,6 +151,7 @@ function phaseNumber(flow: FlowState): number {
 
 function activeProfileSource(profile: ProfTestData): string {
   const key = profile.releaseKey;
+  if (import.meta.env.VITE_ANDROMEDA_DB2 === "1") return key;
   return key.length > 32 ? `${key.slice(0, 16)}…${key.slice(-8)}` : key;
 }
 
@@ -676,6 +677,8 @@ export function ProfTestPage() {
           </div>
         </section>
 
+        {import.meta.env.VITE_ANDROMEDA_DB2 === "1" && <p>Профили МГТУ предварительные. Категории определены по названиям дисциплин и требуют проверки. В рейтинг вошли только распознанные предметы{data ? ` (${data.assignedRows} из ${data.totalCurriculumRows} строк планов)` : ""}.</p>}
+
         {loadState.status === "loading" && saved.status === "none" ? (
           <section className={styles.shell} aria-label="Загрузка проф-теста" aria-busy="true">
             <ScreenLoader label="Готовим профтест" />
@@ -939,8 +942,10 @@ export function ProfTestPage() {
               {data.programs.length > ranked.length ? <p>Для {formatCount(data.programs.length - ranked.length)} программ индекс не рассчитан из-за недостатка данных. Они доступны в полном списке предпочтений без оценки.</p> : null}
               <p>
                 Активный академический выпуск: {activeProfileSource(data)}. Индекс учитывает доли часов по интересам, формат занятий и небольшой штраф за нежелательные области. Назначения, помеченные для проверки, участвуют в расчёте.
-                Учтено {formatCount(ranked.length)} из {formatCount(data.programs.length)} программ. В {formatCount(data.totalCurriculumRows)} строках учебных планов назначена категория для {formatCount(data.assignedRows)} строк; Jev пометил {formatCount(data.reviewRows)} {russianPlural(data.reviewRows, ["назначение для проверки", "назначения для проверки", "назначений для проверки"])}.
-                {data.assignedRows < data.totalCurriculumRows ? ` Ещё ${formatCount(data.totalCurriculumRows - data.assignedRows)} строк не участвуют в профессиональном профиле: дополнительные и общие дисциплины учитываются отдельно.` : ""}
+                Учтено {formatCount(ranked.length)} из {formatCount(data.programs.length)} программ. В {formatCount(data.totalCurriculumRows)} строках учебных планов назначена категория для {formatCount(data.assignedRows)} строк; {import.meta.env.VITE_ANDROMEDA_DB2 === "1" ? "правила по названиям дали" : "Jev пометил"} {formatCount(data.reviewRows)} {russianPlural(data.reviewRows, ["назначение для проверки", "назначения для проверки", "назначений для проверки"])}.
+                {data.unmappedRows !== undefined
+                  ? ` Не удалось классифицировать ${formatCount(data.unmappedRows)} строк. Исключено по правилам профиля ещё ${formatCount(data.totalCurriculumRows - data.assignedRows - data.unmappedRows)}.`
+                  : data.assignedRows < data.totalCurriculumRows ? ` Ещё ${formatCount(data.totalCurriculumRows - data.assignedRows)} строк не участвуют в профессиональном профиле: дополнительные и общие дисциплины учитываются отдельно.` : ""}
                 {data.unavailableProgramCount > 0 ? ` Для ${formatCount(data.unavailableProgramCount)} программ актуальный подтверждённый план недоступен.` : ""}
               </p>
             </details>

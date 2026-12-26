@@ -12,7 +12,8 @@ export async function profTestReport(data: ProfTestData, answers: CareerTestAnsw
     const category = data.categories.find(c => c.code === code);
     return category ? [categoryPresentation(category).title] : [];
   }).join(", ");
-  report.title = "Результат профориентационного теста";
+  report.title = import.meta.env.VITE_ANDROMEDA_DB2 === "1"
+    ? "Предварительный результат по части предметов МГТУ" : "Результат профориентационного теста";
   report.filename = "andromeda-prof-test.pdf";
   report.result = {
     preferences: [

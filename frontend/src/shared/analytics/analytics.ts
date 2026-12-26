@@ -5,6 +5,7 @@ const campaignKeys = ["utm_source", "utm_medium", "utm_campaign", "utm_content",
 let memoryVisitor: string | undefined;
 
 export function analyticsEnabled(): boolean {
+  if (import.meta.env.VITE_ANDROMEDA_DB2 === "1") return false;
   if (typeof window === "undefined" || !import.meta.env.VITE_ANALYTICS_SITE_ID?.trim()) return false;
   if (import.meta.env.DEV && import.meta.env.VITE_ANALYTICS_DEBUG !== "true") return false;
   try { if (localStorage.getItem("andromeda.analytics.disabled") === "true") return false; } catch { /* Storage can be disabled. */ }

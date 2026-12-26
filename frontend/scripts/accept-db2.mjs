@@ -1,0 +1,434 @@
+// Exercise a disposable, populated integration cluster. No mocks or production traffic.
+import { chromium, expect } from "@playwright/test";
+import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+
+const env = process.env;
+const origin = env.WEB_ORIGIN || "http://127.0.0.1:4181";
+if (!/^http:\/\/127\.0\.0\.1:[0-9]+$/.test(origin)) throw Error("Use a loopback WEB_ORIGIN");
+const target = env.DB2_PROGRAM_ID || "nn-rpis-2025";
+const revoked = env.DB2_REVOKE_ID || "nn-rpis-2024";
+const readOnly = env.DB2_READ_ONLY === "1";
+const after = env.DB2_AFTER_REVOKE === "1";
+const editor = env.DB2_EDITOR_TOKEN;
+const reviewer = env.DB2_REVIEWER_TOKEN;
+if (!readOnly && env.DB2_SPB_ONLY !== "1" && env.DB2_PROFILE_ONLY !== "1" && (!editor || !reviewer || editor === reviewer)) throw Error("Two distinct local test roles are required");
+const note = "Для сверки учебного плана используйте лист «План», строки 63–71.";
+const startedAt = performance.now();
+const evidence = { checks: [], requests: [], pageErrors: 0, forbidden: 0, elapsedMs: 0, timingsMs: {} };
+let step = "browser";
+const browserEnv = Object.fromEntries(Object.entries(env).filter(([key]) => !/^DB2_/i.test(key)));
+const browser = await chromium.launch({ headless: true, env: browserEnv });
+const context = await browser.newContext({ serviceWorkers: "block", locale: "ru-RU", reducedMotion: "reduce" });
+await context.route("**/*", route => {
+  const url = new URL(route.request().url());
+  if (url.origin !== origin || url.pathname === "/data/prof-test-profile-snapshot.json" || url.pathname.startsWith("/insights/")) {
+    evidence.forbidden++;
+    return route.abort();
+  }
+  return route.continue();
+});
+context.on("response", response => {
+  const url = new URL(response.url());
+  if (!url.pathname.startsWith("/api/")) return;
+  const h = response.headers();
+  evidence.requests.push({ path: url.pathname, status: response.status(), mode: h["x-db-mode"], request: h["x-request-id"],
+    release: h["x-release-id"], source: h["x-source-id"], noStore: h["cache-control"]?.includes("no-store") });
+});
+context.on("page", page => page.on("pageerror", () => { evidence.pageErrors++; }));
+const page = await context.newPage();
+page.setDefaultTimeout(20000);
+const visible = locator => expect(locator).toBeVisible({ timeout: 20000 });
+const go = (path, tab = page) => tab.goto(origin + path);
+const button = (name, tab = page) => tab.getByRole("button", { name, exact: true });
+const detail = id => "/programs/cohort/" + encodeURIComponent(id);
+let last = performance.now();
+const finish = () => {
+  const end = performance.now();
+  evidence.timingsMs[step] = Math.round(end - last);
+  last = end;
+  evidence.checks.push(step);
+};
+const cohort = id => page.locator('[data-cohort="' + id + '"]');
+const expectedGround = "План!A66:CY66";
+
+async function profile() {
+  step = "profile-load";
+  await go("/discover");
+  await page.getByRole("button", { name: /математик/i }).first().click();
+  finish();
+  step = "profile-answers";
+  await button("Продолжить").click();
+  await page.getByRole("button", { name: /Слушать и разбираться/ }).click();
+  await button("Продолжить").click();
+  await page.getByRole("button", { name: /Готов попробовать всё/ }).click();
+  await button("Продолжить").click();
+  for (let i = 0; i < 10; ++i) {
+    const tie = page.getByRole("button", { name: /Одинаково/ });
+    const results = page.locator("#results-title");
+    await visible(tie.or(results).first());
+    if (await results.isVisible()) break;
+    await tie.click();
+    await page.getByRole("button", { name: /Продолжить|Показать результат/ }).click();
+  }
+  finish();
+  step = "profile-save";
+  await visible(page.locator("#result-share-link"));
+  const link = await page.locator("#result-share-link").inputValue();
+  if (new URL(link).origin !== origin) throw Error("Unexpected result origin");
+  finish();
+  step = "profile-resolve";
+  const saved = await context.newPage();
+  await saved.goto(link);
+  await visible(saved.getByRole("heading", { name: "Сохранённый результат", level: 1 }));
+  await visible(saved.getByText(/Снимок по выпуску/));
+  await saved.close();
+  finish();
+  step = "compare-recommendations";
+  await page.getByRole("link", { name: "Сравнить рекомендации" }).click();
+  await visible(page.getByRole("heading", { name: "Необходимые экзамены" }));
+  await visible(page.getByRole("heading", { name: "Куда уходит учебное время" }));
+  finish();
+}
+
+async function edit() {
+  step = "reviewer-denied";
+  const admin = await context.newPage();
+  await go("/editor?id=" + encodeURIComponent(target), admin);
+  const load = button("Загрузить карточку", admin);
+  const token = admin.locator('input[type="password"]');
+  await load.click();
+  const previous = await admin.locator("[data-release]").getAttribute("data-release");
+  await token.fill(reviewer);
+  await admin.getByLabel("Уточнённая координата источника").fill("План!A63:CY71");
+  await admin.getByLabel("Публичное пояснение").fill(note);
+  await button("Опубликовать уточнение", admin).click();
+  await visible(admin.getByRole("alert"));
+  assert.ok(evidence.requests.some(r => r.path === "/api/v2/programs/" + target + "/publish" && r.status === 403));
+  finish();
+  step = "editor-publication";
+  await token.fill(editor);
+  await button("Опубликовать уточнение", admin).click();
+  await visible(admin.locator("[data-receipt]"));
+  const published = await admin.locator("[data-receipt]").getAttribute("data-receipt");
+  assert.notEqual(published, previous);
+  await visible(page.getByText(note, { exact: true }));
+  assert.equal(await page.locator("[data-release]").getAttribute("data-release"), published);
+  evidence.previous = previous;
+  evidence.published = published;
+  finish();
+  step = "privileged-history";
+  await token.fill(reviewer);
+  await button("Открыть историю", admin).click();
+  const history = admin.getByRole("region", { name: "История" });
+  await visible(history);
+  assert.equal(await history.locator("[data-release]").getAttribute("data-release"), previous);
+  assert.equal(await history.getByText(note, { exact: true }).count(), 0);
+  finish();
+  step = "historical-choice";
+  for (const n of [63, 66, 71]) {
+    await history.getByRole("checkbox", { name: new RegExp("План!A" + n + ":CY" + n) }).check();
+  }
+  await visible(history.getByText(/Внутри групп требования выполнены/));
+  await visible(history.locator('[data-ground="' + expectedGround + '"]').first());
+  assert.ok(evidence.requests.some(r => r.path.endsWith("/history/" + previous + "/evaluate") && r.release === previous));
+  finish();
+  step = "clear-history";
+  await token.fill("");
+  await expect(history).toHaveCount(0);
+  finish();
+  step = "revocation";
+  await go(detail(revoked));
+  await visible(page.locator("[data-release]"));
+  await admin.getByLabel("Идентификатор программы").fill(revoked);
+  await load.click();
+  await visible(admin.locator("[data-release]"));
+  await token.fill(editor);
+  admin.once("dialog", dialog => dialog.accept());
+  await button("Снять с публикации", admin).click();
+  await visible(admin.locator("[data-receipt]"));
+  await visible(page.getByText("Карточка недоступна в этом выпуске."));
+  assert.equal(await page.locator("[data-release]").count(), 0);
+  await token.fill(reviewer);
+  await button("Открыть историю", admin).click();
+  await visible(history);
+  assert.equal(await history.locator("[data-release]").getAttribute("data-release"), published);
+  await admin.close();
+  finish();
+}
+
+async function academic() {
+  step = "bmstu";
+  await go("/programs?scope=bmstu");
+  await visible(page.getByRole("heading", { name: "Каталог программ" }));
+  finish();
+  step = "bmstu-program";
+  await go("/programs?scope=bmstu&groupBy=all");
+  await page.locator('[data-program-code="01.03.02-01"] a').first().click();
+  await visible(page.getByRole("heading", { name: "Содержание программы" }));
+  const detail = await page.locator("main").innerText();
+  assert.match(detail, /Русский язык\s+от 46\s+Математика\s+от 46/);
+  assert.match(detail, /Один вариант на выбор\s+Физика\s+от 46\s+Информатика и ИКТ\s+от 46/);
+  assert.match(detail, /Числовой проходной в карточке не указан/);
+  finish();
+  await profile();
+}
+
+async function recheckAfterDisconnect() {
+  step = "offline-recheck";
+  const displayed = page.locator("[data-release]");
+  const release = await displayed.getAttribute("data-release");
+  assert.ok(release);
+  const focus = () => page.evaluate(() => { window.dispatchEvent(new Event("focus")); });
+  await context.setOffline(true);
+  try {
+    await focus();
+    await visible(page.getByRole("alert").filter({ hasText: "Не удалось получить подтверждённые данные" }));
+    assert.equal(await displayed.count(), 0);
+    assert.equal(await page.getByRole("heading", { name: "Условия поступления" }).count(), 0);
+  } finally {
+    await context.setOffline(false);
+  }
+  await focus();
+  await expect(displayed).toHaveAttribute("data-release", release);
+  finish();
+}
+
+async function polytechnic() {
+  step = "polytechnic-search";
+  await page.setViewportSize({ width: 390, height: 844 });
+  await go("/programs");
+  await visible(cohort("spb-se-2026"));
+  await page.locator("select").nth(0).selectOption("spb");
+  await visible(cohort("spb-se-2026"));
+  await page.locator("select").nth(1).selectOption("2026");
+  await visible(cohort("spb-se-2026"));
+  await expect(page.locator("[data-cohort]:not([data-cohort^='spb-'])")).toHaveCount(0);
+  await expect(page.locator("[data-cohort]:not([data-cohort$='-2026'])")).toHaveCount(0);
+  const variants = await page.locator("[data-cohort]").count();
+  assert.ok([1, 4].includes(variants));
+  if (env.DB2_FULL === "1") assert.equal(variants, 4);
+  finish();
+  step = "polytechnic-admission";
+  await cohort("spb-se-2026").getByRole("link", { name: "Подробнее" }).click();
+  await visible(page.getByText(/Минимум по каждому из этих испытаний — 47 баллов/));
+  await visible(page.getByText(/математика, физика или информатика на выбор/));
+  const sha = "c8c47a03d0206fc5ca551ce8aadb4cd46cef4f24a8e421cb80de186cd71bbe02";
+  await visible(page.getByText(sha, { exact: true }).first());
+  assert.ok(evidence.requests.some(r => r.path.endsWith("/spb-se-2026") && r.source === sha));
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  finish();
+  if (variants === 4) {
+    step = "polytechnic-distinct-variants";
+    await go("/programs?organization=spb&year=2026&q=09.03.04");
+    await visible(cohort("spb-spo-2026"));
+    for (const id of ["spb-online-2026", "spb-spo-2026", "spb-vo-2026"]) {
+      await cohort(id).getByRole("button", { name: "Добавить в сравнение" }).click();
+    }
+    await page.getByRole("link", { name: /К сравнению/ }).click();
+    await visible(page.getByRole("heading", { name: "Сравнение программ", exact: true }));
+    await visible(page.getByText(/профильное СПО, 3 года/));
+    await visible(page.getByText(/высшее образование, 2,5 года/));
+    await visible(page.getByText(/ускоренная онлайн-программа/));
+    await visible(page.getByText(/59–60, строка 3/).first());
+    assert.equal(new Set(await page.locator("[data-release]").allTextContents()).size, 1);
+    await go(detail("spb-se-2025"));
+    await visible(page.getByText(/Набор 2025/));
+    assert.equal(await page.getByText(/47 баллов/).count(), 0);
+    finish();
+  }
+}
+
+async function verifyExams(card) {
+  await page.getByText("Версии и решение о проверке", { exact: true }).click();
+  const text = await page.locator("main").innerText();
+  for (const id of [card.program_version_id, card.direction_version_id, card.review_decision_id]) {
+    assert.ok(id && text.includes(id));
+  }
+  for (const id of [card.curriculum_release, card.implementation_version_id]) {
+    if (id) assert.ok(text.includes(id));
+  }
+  for (const [index, entry] of card.admission.entries()) {
+    const container = page.locator("[data-admission='" + index + "']");
+    assert.ok((await container.innerText()).includes(entry.source.sha256));
+    if (!entry.exams.length) {
+      assert.equal(await container.locator("table").count(), 0);
+      continue;
+    }
+    await container.getByText("Предметы и минимумы", { exact: true }).click();
+    const groups = [...new Set(entry.exams.map(exam => exam.basis))];
+    const tables = container.getByRole("table");
+    await expect(tables).toHaveCount(groups.length);
+    for (const [pos, basis] of groups.entries()) {
+      const table = tables.nth(pos);
+      const caption = [basis, entry.year, entry.source.id].join(" · ");
+      await expect(table.locator("caption")).toHaveText(caption);
+      const expected = entry.exams.filter(e => e.basis === basis).map(e => [
+        String(e.slot ?? "—"), e.subject, e.funding ?? "—",
+        e.minimum_state === "not_applicable" ? "Не применяется" : e.minimum_state === "known" ? String(e.minimum) : "Нет сведений",
+        e.applicability === "limited" ? "Ограниченный охват" : e.applicability === "conflicting" ? "Противоречие" : "",
+      ]);
+      const actual = await table.locator("tbody tr").evaluateAll(rows => rows.map(({ cells }) => [
+        cells[0].textContent, cells[1].firstChild.textContent, cells[2].textContent, cells[3].textContent,
+        cells[1].querySelector("small")?.textContent ?? "",
+      ]));
+      assert.deepEqual(actual, expected);
+      evidence.examRows += actual.length;
+    }
+  }
+}
+
+async function mobileCatalog() {
+  evidence.examRows = 0;
+  step = "all-organizations";
+  const request = page.waitForResponse(r => r.url() === origin + "/api/v2/programs" && r.ok());
+  await go("/programs");
+  const { items, facets, release_id: release } = await (await request).json();
+  assert.ok(items.length >= (after ? 35 : 36));
+  assert.equal(items.some(item => item.id === revoked), !after);
+  assert.deepEqual(new Set(items.map(item => item.organization)), new Set(facets.organizations.map(item => item.organization)));
+  assert.ok(facets.organizations.length >= 7);
+  finish();
+  for (const card of items) {
+    step = "mobile-" + card.id;
+    await go("/programs?organization=" + encodeURIComponent(card.organization));
+    await visible(cohort(card.id));
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    await cohort(card.id).getByRole("link", { name: "Подробнее" }).click();
+    await visible(page.getByRole("heading", { name: card.name, level: 1, exact: true }));
+    assert.equal(await page.locator("[data-release]").getAttribute("data-release"), release);
+    const text = await page.locator("main").innerText();
+    assert.ok(text.includes(card.source.sha256));
+    assert.ok(text.includes(card.campus ?? "Кампус не подтверждён"));
+    assert.ok(text.includes(card.cohort == null ? "Год не указан" : "Набор " + card.cohort));
+    if (card.coverage === "parsed") assert.ok(text.includes("Учебный план"));
+    if (card.coverage === "outline") assert.ok(text.includes("Опубликована только схема."));
+    await verifyExams(card);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    finish();
+  }
+  assert.ok(evidence.examRows > 0);
+}
+
+async function university() {
+  step = "home";
+  await go("/");
+  await page.locator("main").getByRole("link", { name: /каталог программ/i }).first().click();
+  await visible(cohort(target));
+  finish();
+  step = "search";
+  const search = page.getByPlaceholder("Название или код");
+  await search.fill("несуществующая-программа-нет-результатов");
+  await visible(page.getByText(/Совпадений нет/));
+  for (const delay of [0, 180]) {
+    const term = delay ? "09.03.04" : "09.03";
+    await search.fill("");
+    await search.pressSequentially(term, { delay });
+    await expect.poll(() => new URL(page.url()).searchParams.get("q")).toBe(term);
+    await expect(search).toHaveValue(term);
+  }
+  await visible(cohort(target));
+  await page.locator("select").nth(0).selectOption("nn");
+  await visible(cohort(target));
+  await page.locator("select").nth(1).selectOption("2025");
+  await visible(cohort(target));
+  assert.equal(await cohort(revoked).count(), 0);
+  await cohort(target).getByRole("button", { name: "Добавить в сравнение" }).click();
+  await cohort(target).getByRole("link", { name: "Подробнее" }).click();
+  await visible(page.getByRole("heading", { name: "Условия поступления" }));
+  await visible(page.getByRole("heading", { name: "Учебный план" }));
+  await visible(page.getByText(/информатика 44 или физика 39/));
+  await visible(page.getByText(/Приложение 2, с. 4, 09.03.04, СОО/));
+  finish();
+  step = "exam-alternatives";
+  await page.getByText("Предметы и минимумы", { exact: true }).click();
+  const exams = page.getByRole("table", { name: /СОО · 2025/ });
+  await visible(exams);
+  for (const [subject, slot, score] of [["Профильная математика", "1", "40"], ["Информатика", "2", "44"],
+    ["Физика", "2", "39"], ["Русский язык", "3", "40"]]) {
+    const row = exams.getByRole("row").filter({ hasText: subject });
+    await expect(row.getByRole("cell")).toHaveText([slot, "—", score]);
+    await visible(row.getByText("Ограниченный охват"));
+  }
+  finish();
+  step = "choices";
+  const option = n => page.getByRole("checkbox", { name: new RegExp("План!A" + n + ":CY" + n) });
+  const ground = page.locator('[data-ground="' + expectedGround + '"]');
+  for (const n of [63, 66, 71]) await option(n).check();
+  await visible(page.getByText(/Внутри групп требования выполнены/));
+  await visible(ground.first());
+  await visible(page.getByText(/B\/01\.5/).first());
+  await visible(ground.first().getByText(/Частичное соответствие/));
+  await option(67).check();
+  await visible(page.getByText(/Выбор несовместим/));
+  assert.equal(await ground.count(), 0);
+  await option(66).uncheck();
+  await visible(page.getByText(/Внутри групп требования выполнены/));
+  assert.equal(await ground.count(), 0);
+  await page.getByLabel("Найти предмет").fill("Java");
+  await visible(page.locator("summary").filter({ hasText: /Java/i }).first());
+  finish();
+  if (after) {
+    step = "post-restore";
+    await visible(page.getByText(note, { exact: true }));
+    await go(detail(revoked));
+    await visible(page.getByText("Карточка недоступна в этом выпуске."));
+    finish();
+  } else {
+    step = "comparison";
+    await go("/programs");
+    await cohort(revoked).getByRole("button", { name: "Добавить в сравнение" }).click();
+    await cohort("spb-se-2026").getByRole("button", { name: "Добавить в сравнение" }).click();
+    await page.getByRole("link", { name: /К сравнению/ }).click();
+    await visible(page.getByRole("heading", { name: "Сравнение программ", exact: true }));
+    for (const year of [2024, 2025, 2026]) await visible(page.getByText(new RegExp("Набор " + year)));
+    const ids = await page.locator("[data-release]").allTextContents();
+    assert.equal(ids.length, 3);
+    await visible(page.getByText(/Минимум по каждому из этих испытаний — 47 баллов/));
+    await visible(page.getByText(/нет подтверждённых условий поступления/));
+    assert.equal(new Set(ids).size, 1);
+    finish();
+    await academic();
+    step = "return-to-cohort";
+    await go(detail(target));
+    await visible(page.locator("[data-release]"));
+    finish();
+    if (!readOnly) await edit();
+  }
+}
+
+try {
+  if (env.DB2_SPB_ONLY === "1") {
+    await polytechnic();
+    await recheckAfterDisconnect();
+    if (env.DB2_FULL === "1") await mobileCatalog();
+  } else if (env.DB2_PROFILE_ONLY === "1") {
+    await academic();
+  } else {
+    await university();
+    assert.ok(evidence.requests.some(r => r.path === "/api/v2/programs" && r.status === 200));
+  }
+  step = "trace";
+  assert.equal(evidence.pageErrors + evidence.forbidden, 0);
+  for (const r of evidence.requests) {
+    assert.ok(r.mode === "db2" && r.request && r.noStore);
+    if (r.status < 300) assert.ok(r.release && r.source);
+    else if (r.status === 403) assert.equal(r.path, "/api/v2/programs/" + target + "/publish");
+    else {
+      assert.equal(r.status, 404);
+      assert.equal(r.path, "/api/v2/programs/" + revoked);
+    }
+  }
+  finish();
+  evidence.result = "PASS";
+} catch {
+  // Avoid Playwright call logs, which could contain the temporary credentials.
+  evidence.result = "FAIL";
+  evidence.failed = step;
+  process.exitCode = 1;
+} finally {
+  evidence.elapsedMs = Math.round(performance.now() - startedAt);
+  await browser.close();
+  if (env.DB2_WEB_REPORT) await writeFile(env.DB2_WEB_REPORT, JSON.stringify(evidence, null, 2) + "\n");
+  console.log(JSON.stringify(evidence));
+}

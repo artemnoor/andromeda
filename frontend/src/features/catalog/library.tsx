@@ -2,10 +2,10 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { Link } from "react-router";
 import { Bookmark } from "lucide-react";
 import { comparisonSelection, favoritesSelection, useComparisonSelection } from "@/shared/browser-state/hooks";
-import { getFavoritesSnapshot, subscribe } from "@/shared/browser-state/storage";
+import { getFavoritesSnapshot, storageKey, subscribe } from "@/shared/browser-state/storage";
 import type { CatalogProgram } from "./model";
 
-const recentKey = "andromeda.recent.v1";
+const recentKey = storageKey("andromeda.recent.v1");
 export function recentPrograms(): string[] {
   try {
     const list: unknown = JSON.parse(localStorage.getItem(recentKey) || "[]");

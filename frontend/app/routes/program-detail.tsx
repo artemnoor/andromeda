@@ -2,7 +2,7 @@ import { Favorite, recordVisit } from "@/features/catalog/library";
 import { useEffect, useState, type CSSProperties } from "react";
 import { Link, isRouteErrorResponse, useLocation, useRevalidator, useRouteError } from "react-router";
 import { ArrowLeft, ArrowUpRight, Clock3, GraduationCap, Layers3, Wallet } from "lucide-react";
-import type { Route } from "./+types/program-detail";
+import type { ClientLoaderFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { AndromedaHeader } from "@/widgets/andromeda-navigation/andromeda-header";
 import { loadCatalog } from "@/shared/api/client";
 import { programPath } from "@/features/catalog/program-path";
@@ -21,7 +21,8 @@ import { SITE_ORIGIN } from "@/shared/seo";
 import styles from "@/features/catalog/program-detail.module.css";
 import { NotFoundPage } from "@/shared/ui/not-found-page";
 
-async function programData(request: Request, slug: string) {
+async function programData(request: Request, slug: string | undefined) {
+  if (!slug) throw new Response(null, { status: 404 });
   const catalog = await loadCatalog(request.signal);
   const record = catalog.programs.items.find((program) => programPath(program) === `/programs/${slug}`);
   if (!record) throw new Response("Программа не найдена", { status: 404 });
@@ -40,17 +41,17 @@ async function programData(request: Request, slug: string) {
   };
 }
 
-export async function loader({ request, params }: Route.LoaderArgs) {
+export async function loader({ request, params }: LoaderFunctionArgs) {
   return programData(request, params.slug);
 }
-export async function clientLoader({ request, params }: Route.ClientLoaderArgs) {
+export async function clientLoader({ request, params }: ClientLoaderFunctionArgs) {
   return programData(request, params.slug);
 }
 // Prerendered HTML can be older than the active release. Keep it for the first
 // paint and SEO, then re-read the same route data once the browser hydrates.
 clientLoader.hydrate = true as const;
 
-export function meta({ data }: Route.MetaArgs) {
+export function meta({ data }: { data?: Awaited<ReturnType<typeof programData>> | undefined }) {
   if (!data) return [{ title: "Программа не найдена — Андромеда" }];
   const { program } = data;
   const title = `${program.name} — ${program.code} · Андромеда`;
@@ -78,7 +79,7 @@ function Source({ href }: { href?: string | null | undefined }) {
 
 const number = (value: number) => new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 1 }).format(value);
 
-export default function ProgramDetail({ loaderData }: Route.ComponentProps) {
+export default function ProgramDetail({ loaderData }: { loaderData: Awaited<ReturnType<typeof programData>> }) {
   const { program, summary, curriculum, duration, degree } = loaderData;
   useEffect(() => recordVisit(program.external_key), [program.external_key]);
   const location = useLocation();

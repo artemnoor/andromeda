@@ -8,7 +8,8 @@ import { TrajectoryFinale } from "./trajectory-finale";
 import { useSiteContent } from "@/shared/site-content/content";
 import styles from "./home-page.module.css";
 
-const ComparisonShowcase = lazy(() => import("./comparison-showcase"));
+const db2 = import.meta.env.VITE_ANDROMEDA_DB2 === "1";
+const ComparisonShowcase = db2 ? lazy(() => import("../cohorts/preview")) : lazy(() => import("./comparison-showcase"));
 
 export function HomePage() {
   const { home, sections } = useSiteContent();
@@ -92,7 +93,7 @@ export function HomePage() {
               </div>
               <div className={styles.heroActions} role="group" aria-label="Основные действия">
                 <Link viewTransition to="/discover" className={styles.heroPrimary}>{home.test}</Link>
-                <Link viewTransition to="/compare" className={styles.heroSecondary}>{home.compare}</Link>
+                <Link viewTransition to={db2 ? "/programs" : "/compare"} className={styles.heroSecondary}>{db2 ? home.catalog : home.compare}</Link>
               </div>
             </section>
           </div>

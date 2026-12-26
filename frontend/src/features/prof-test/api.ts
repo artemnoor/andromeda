@@ -1,3 +1,4 @@
+import { db2, requireDB2 } from "@/shared/api/mode";
 import {
   AcademicApiContractError,
   AcademicApiError,
@@ -23,6 +24,8 @@ import { profTestLog } from "./logger";
 
 interface ProfTestProfileSnapshot {
   readonly schema_version: 2;
+  readonly method?: string;
+  readonly unmapped_rows?: number;
   readonly release: { readonly release_key: string; readonly source_bundle_sha256: string };
   readonly taxonomy: { readonly taxonomy_key: string; readonly taxonomy_version: string };
   readonly source_curriculum_sha256: string;
@@ -44,6 +47,7 @@ export interface ProfTestLoadProgress {
 
 export interface ProfTestData {
   readonly releaseKey: string;
+  readonly unmappedRows?: number;
   readonly programs: readonly CatalogProgram[];
   readonly categories: readonly SubjectCategory[];
   readonly profiles: readonly CareerTestProfile[];
@@ -66,10 +70,12 @@ async function loadProfileSnapshot(signal?: AbortSignal): Promise<ProfTestProfil
   else signal?.addEventListener("abort", abortFromCaller, { once: true });
   try {
     signal?.throwIfAborted();
-    const response = await fetch("/data/prof-test-profile-snapshot.json", {
+    const response = await fetch(db2 ? "/api/v2/prof-test/profiles" : "/data/prof-test-profile-snapshot.json", {
       signal: controller.signal,
-      cache: "no-cache",
+      cache: db2 ? "no-store" : "no-cache",
+      ...(db2 && { redirect: "error", credentials: "omit" }),
     });
+    requireDB2(response);
     if (!response.ok) {
       throw new AcademicApiError({
         message: "The academic profile snapshot is unavailable.",
@@ -155,6 +161,12 @@ export async function loadProfTestData(
   ) {
     throw new AcademicApiContractError("The academic profile snapshot has invalid provenance or taxonomy metadata.");
   }
+  if (db2 && (snapshot.method !== "title-rules-v1" || snapshot.release.source_bundle_sha256 !== catalog.release.source_bundle_sha256
+    || !Number.isInteger(snapshot.unmapped_rows) || snapshot.unmapped_rows === undefined || snapshot.unmapped_rows < 0
+    || snapshot.unmapped_rows + snapshot.assigned_rows > snapshot.total_curriculum_rows
+    || snapshot.assigned_rows !== snapshot.review_rows)) {
+    throw new AcademicApiContractError("Provisional profile evidence does not match the release.");
+  }
   const planSelections = selectLatestVerifiedPlans(
     programs.map((program) => program.external_key),
     plansCollection.items,
@@ -217,6 +229,7 @@ export async function loadProfTestData(
 
   const result = {
     releaseKey: catalog.release.release_key,
+    ...(db2 && snapshot.unmapped_rows !== undefined && { unmappedRows: snapshot.unmapped_rows }),
     programs,
     categories,
     profiles: built.profiles,

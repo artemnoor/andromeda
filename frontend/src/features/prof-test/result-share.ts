@@ -1,3 +1,5 @@
+import { storageKey } from "@/shared/browser-state/storage";
+import { db2, requireDB2 } from "@/shared/api/mode";
 import type { ProfTestData } from "./api";
 import {
   ACTIVITY_OPTIONS,
@@ -19,7 +21,7 @@ export const RESULT_SNAPSHOT_SCHEMA_VERSION = 1;
 /** Keep this in sync with `MAX_SNAPSHOT_BYTES` in the API application layer. */
 export const MAX_RESULT_SNAPSHOT_BYTES = 48 * 1024;
 export const RESULT_LINK_KEY = "result";
-const SHARE_STORAGE_KEY = "andromeda.prof-test.result-share.v1";
+const SHARE_STORAGE_KEY = storageKey("andromeda.prof-test.result-share.v1");
 const MAX_STORED_SIGNATURE_LENGTH = 4_096;
 
 export interface ResultPreferenceItem {
@@ -329,6 +331,7 @@ function fitSnapshotBudget(snapshot: ResultSnapshot): ResultSnapshot {
 }
 
 function apiBase(): string {
+  if (db2) return "";
   return ((import.meta.env.VITE_API_BASE_URL as string | undefined) ?? "").replace(/\/$/, "");
 }
 
@@ -339,6 +342,7 @@ async function postJson(path: string, body: unknown): Promise<{ status: number; 
   try {
     response = await fetch(`${apiBase()}${path}`, {
       method: "POST",
+      ...(db2 && { redirect: "error" }),
       headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify(body),
       cache: "no-store",
@@ -352,6 +356,7 @@ async function postJson(path: string, body: unknown): Promise<{ status: number; 
   } finally {
     clearTimeout(timer);
   }
+  requireDB2(response);
   let value: unknown = null;
   try {
     value = await response.json();

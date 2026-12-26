@@ -12,7 +12,7 @@ export function SiteFooter() {
           <span>Андромеда</span>
         </Link>
         <p>{footer.introFirst}<br /> {footer.introSecond}</p>
-        <span className={styles.description}>{footer.description}</span>
+        <span className={styles.description}>{import.meta.env.VITE_ANDROMEDA_DB2 === "1" ? "Навигатор образовательных программ университетов" : footer.description}</span>
       </div>
       <nav className={styles.nav} aria-label="Разделы сайта">
         <h2>{footer.navigationTitle}</h2>

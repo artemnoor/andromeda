@@ -1,11 +1,15 @@
 import type { Config } from "@react-router/dev/config";
 import { programPath } from "./src/features/catalog/program-path";
 
+if (![undefined, "0", "1"].includes(process.env.VITE_ANDROMEDA_DB2)) {
+  throw new Error("VITE_ANDROMEDA_DB2 must be 0 or 1");
+}
+
 export default {
   appDirectory: "app",
   buildDirectory: process.env.ANDROMEDA_REACT_PROFILE_BUILD === "1" ? "build-profile" : "build",
   ssr: false,
-  async prerender() {
+  prerender: process.env.VITE_ANDROMEDA_DB2 === "1" ? false : async () => {
     const origin = process.env.SEO_API_ORIGIN ?? "https://andromedabmstu.ru";
     const paths = ["/", "/programs", "/discover", "/compare", "/feedback", "/404"];
     let cursor: string | null = null;

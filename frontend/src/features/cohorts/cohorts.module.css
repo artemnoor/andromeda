@@ -1,0 +1,53 @@
+.nav, .row, .filters, .term {display:flex; align-items:center; flex-wrap:wrap; gap:1rem}
+.nav {margin:1rem 0 2.5rem; gap:clamp(.65rem,2vw,2rem); color:var(--text-muted)}
+.nav a, .button, .danger {display:inline-flex; align-items:center; min-height:44px; text-decoration:none; font-size:.95rem}
+.nav a:hover, .citation a:hover {color:var(--accent)}
+.nav a:last-child {margin-inline-start:auto}
+.row {justify-content:space-between; margin-block:1.5rem; overflow-wrap:anywhere}
+.filters {align-items:end; margin:1.6rem 0}
+.filters label, .editor label {display:grid; flex:1 1 12rem; min-width:0; gap:.55rem; font-size:1rem}
+.filters label:first-child {flex-grow:1.6}
+.filters input, .filters select, .editor input, .editor textarea, .button, .danger {
+  min-height:46px; border:1px solid var(--line); background:var(--surface-raised);
+  color:var(--text); font:inherit; border-radius:12px; padding:.7rem 1rem; color-scheme:dark;
+}
+.filters input, .filters select, .editor input, .editor textarea {width:100%; min-width:0}
+.filters option {background:#171717}
+.editor textarea {min-height:110px; resize:vertical}
+.button,.danger {width:fit-content; color:var(--accent); cursor:pointer; font-weight:550; border-radius:99px}
+.danger {color:#ffb5a6}
+.button:disabled,.danger:disabled {opacity:.55; cursor:default}
+.button:hover,.danger:hover {border-color:currentColor}
+.section,.evidence,.editor,.term {border:1px solid var(--line); border-radius:1.25rem; padding:clamp(1rem,2vw,1.8rem); margin:1.5rem 0}
+.section,.evidence,.editor {min-width:0; display:grid; align-content:start; gap:1rem; line-height:1.55; overflow-wrap:anywhere}
+.section h2,.section p,.evidence p {margin:0}
+.section details {border-block-start:1px solid var(--line); padding-block-start:.8rem}
+.section summary,.evidence summary {cursor:pointer; min-height:40px}
+.exams {margin-block-start:1rem}
+.exams summary {font-weight:550; color:var(--accent)}
+.exams p {font-size:.93rem; margin-block:.6rem}
+.exams table {table-layout:fixed; border-collapse:collapse; width:100%; line-height:1.4; font-size:.95rem}
+.exams caption {text-align:start; font-weight:550; padding-block:1rem .5rem}
+.exams th,.exams td {padding:.6rem .25rem; text-align:start; vertical-align:top; border-block-end:1px solid var(--line); font-variant-numeric:tabular-nums}
+.exams th {font-weight:500}
+.exams th:first-child {width:12%}
+.exams th:nth-child(3) {width:16%}
+.exams th:nth-child(4) {width:30%}
+.exams th small {display:block; color:var(--accent); margin-top:.3rem}
+.section fieldset {border:1px solid var(--line); min-width:0; padding:1rem; border-radius:1rem}
+.label,.section small,.evidence small,.citation {color:var(--text-muted); overflow-wrap:anywhere}
+.label {margin:1rem 0; font-size:1rem}
+.citation {font-size:.92rem; display:block}
+.citation a,.evidence strong {color:var(--accent)}
+.citation code {display:block; font-size:.85em}
+.check {display:flex; align-items:center; gap:1rem; min-height:44px; cursor:pointer}
+.check input {width:20px; height:20px; flex:none; accent-color:var(--accent)}
+.columns {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr)); gap:1rem}
+.preview {max-height:100%; overflow:auto; --accent:#d9b8fe}
+.preview .section {margin:.5rem 0}
+@media (max-width:640px) {
+  .nav a:last-child {margin-inline-start:0}
+  .filters label {flex-basis:100%}
+  .columns {gap:.4rem}
+  .editor, .section .section {padding-inline:0; border:0}
+}

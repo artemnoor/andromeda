@@ -1,17 +1,22 @@
+// Switching local data modes must not migrate or overwrite the other mode's lists.
+export function storageKey(key: string) {
+  return import.meta.env.VITE_ANDROMEDA_DB2 === "1" ? "db2." + key : key;
+}
+
 export const STORAGE_KEYS = {
-  favorites: "andromeda.favorites.v1",
-  compare: "andromeda.compare.v1",
+  favorites: storageKey("andromeda.favorites.v1"),
+  compare: storageKey("andromeda.compare.v1"),
 } as const;
 
 export const LEGACY_STORAGE_KEYS = {
-  favorites: "andromeda-favorite-programs-v1",
-  compare: "andromeda-compare-programs-v1",
+  favorites: storageKey("andromeda-favorite-programs-v1"),
+  compare: storageKey("andromeda-compare-programs-v1"),
 } as const;
 
-export const APPLICANT_PROFILE_KEY = "andromeda.applicant.v1";
-export const LEGACY_APPLICANT_PROFILE_KEY = "andromeda-applicant-profile-v1";
+export const APPLICANT_PROFILE_KEY = storageKey("andromeda.applicant.v1");
+export const LEGACY_APPLICANT_PROFILE_KEY = storageKey("andromeda-applicant-profile-v1");
 
-export const COMPARE_OVERFLOW_KEY = "andromeda.compare.migration-overflow.v1";
+export const COMPARE_OVERFLOW_KEY = storageKey("andromeda.compare.migration-overflow.v1");
 export const MAX_COMPARE_PROGRAMS = 3;
 
 export type ListKind = keyof typeof STORAGE_KEYS;
