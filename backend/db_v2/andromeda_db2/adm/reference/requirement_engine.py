@@ -27,65 +27,100 @@ def _node_id(n: dict) -> str:
     return n.get("node_id") or n.get("id")
 
 
+def _reference(value: Any) -> bool:
+    return isinstance(value, str) and bool(value) and value == value.strip()
+
+
 def _parse_date(value: Any) -> date | None:
-    if value in (None, ""):
-        return None
     if isinstance(value, datetime):
         return value.date()
     if isinstance(value, date):
         return value
-    try:
-        return date.fromisoformat(str(value)[:10])
-    except ValueError:
-        return None
+    if isinstance(value, str):
+        try:
+            d = date.fromisoformat(value)
+            if value == d.isoformat():
+                return d
+        except ValueError:
+            pass
+    return None
 
 
-def _period_active(period: Any, as_of: Any) -> bool | None:
-    """Return True/False/None (unknown) for a half-open validity period."""
-    if period in (None, "", {}):
+_PERIOD_FIELDS = {"valid_from", "valid_to", "start", "end", "open_start", "open_end"}
+
+
+def _period_active(row: dict, as_of: Any, *, preselected: bool = False) -> bool | None:
+    """Check one half-open period. Legacy callers can supply a preselected rule."""
+    fields = row.keys() & _PERIOD_FIELDS
+    if "valid_period" in row:
+        period = row["valid_period"]
+        if (
+            fields
+            or not isinstance(period, dict)
+            or period.keys() - (_PERIOD_FIELDS | {"status", "unknown"})
+        ):
+            return None
+        if (
+            period.get("status", "known") != "known"
+            or period.get("unknown", False) is not False
+        ):
+            return None
+    elif fields:
+        period = row
+    else:
         return True
-    if not isinstance(period, dict):
+    if {"start", "end"} & period.keys() and {"valid_from", "valid_to"} & period.keys():
         return None
-    if period.get("unknown") is True or period.get("status") in {
-        "unknown",
-        "not_stated",
-        "unverified",
-        "contradictory",
-        "extraction_failed",
-        "withheld",
-    }:
-        return None
-    start = _parse_date(period.get("valid_from", period.get("start")))
-    end = _parse_date(period.get("valid_to", period.get("end")))
-    open_start = period.get("open_start") is True
-    open_end = period.get("open_end") is True
     raw_start = period.get("valid_from", period.get("start"))
     raw_end = period.get("valid_to", period.get("end"))
-    if raw_start not in (None, "") and start is None:
+    start = _parse_date(raw_start)
+    end = _parse_date(raw_end)
+    for name, bound, raw in (
+        ("open_start", start, raw_start),
+        ("open_end", end, raw_end),
+    ):
+        if period.get(name, False) is not (raw is None) or (
+            raw is not None and bound is None
+        ):
+            return None
+    if start is not None and end is not None and start >= end:
         return None
-    if raw_end not in (None, "") and end is None:
-        return None
-    if start is None and not open_start:
-        return None
-    if end is None and not open_end:
-        return None
-    if as_of in (None, ""):
-        return None if period else True
+    if preselected and as_of is None:
+        return True
     d = _parse_date(as_of)
     if d is None:
         return None
-    if start is not None and d < start:
-        return False
-    return not (end is not None and d >= end)
+    return (start is None or start <= d) and (end is None or d < end)
 
 
 def validate_tree(rule_set: dict, nodes: list[dict]) -> str:
     """Validate a single requirement tree; returns root node id."""
     by_id = {}
     for n in nodes:
+        if not isinstance(n, dict):
+            raise RuleTreeError("TREE_NODE_SHAPE", "node must be a mapping")
         nid = _node_id(n)
-        if not nid:
+        if (
+            not _reference(nid)
+            or n.get("id", nid) != nid
+            or n.get("node_id", nid) != nid
+        ):
             raise RuleTreeError("TREE_NODE_NO_ID", "node without id")
+        if "ordinal" in n and (type(n["ordinal"]) is not int or n["ordinal"] < 0):
+            raise RuleTreeError("TREE_SIBLING_ORDINAL", f"{nid}: invalid ordinal")
+        if n.get("choice_group") is not None and not _reference(n["choice_group"]):
+            raise RuleTreeError("TREE_NODE_SHAPE", f"{nid}: invalid choice_group")
+        if "is_choice" in n and type(n["is_choice"]) is not bool:
+            raise RuleTreeError("TREE_NODE_SHAPE", f"{nid}: invalid choice flag")
+        if n.keys() & {
+            "children",
+            "constant",
+            "condition",
+            "replacement",
+            "parent_node_refs",
+            "parents",
+        }:
+            raise RuleTreeError("TREE_NODE_SHAPE", f"{nid}: mixed rule syntax")
         if nid in by_id:
             raise RuleTreeError("TREE_DUPLICATE_NODE", f"{nid}")
         by_id[nid] = n
@@ -93,8 +128,8 @@ def validate_tree(rule_set: dict, nodes: list[dict]) -> str:
     roots = []
     for nid, n in by_id.items():
         parent = n.get("parent_node_ref")
-        if parent:
-            if parent not in by_id:
+        if parent is not None:
+            if not _reference(parent) or parent not in by_id:
                 raise RuleTreeError("TREE_UNKNOWN_PARENT", f"{nid} -> {parent}")
             children[parent].append(n)
         else:
@@ -104,7 +139,7 @@ def validate_tree(rule_set: dict, nodes: list[dict]) -> str:
             "TREE_ROOT_COUNT", f"expected 1 root, got {len(roots)}: {roots}"
         )
     root = roots[0]
-    if rule_set.get("root_node_ref") and rule_set["root_node_ref"] != root:
+    if rule_set.get("root_node_ref", root) != root:
         raise RuleTreeError(
             "TREE_ROOT_MISMATCH", f"rule set root {rule_set['root_node_ref']} != {root}"
         )
@@ -118,14 +153,28 @@ def validate_tree(rule_set: dict, nodes: list[dict]) -> str:
             cur = by_id[cur].get("parent_node_ref")
     for nid, n in by_id.items():
         kids = children.get(nid, [])
-        ordinals = [k.get("ordinal") for k in kids if k.get("ordinal") is not None]
+        if any("ordinal" not in k for k in kids):
+            raise RuleTreeError("TREE_SIBLING_ORDINAL", f"missing ordinal under {nid}")
+        ordinals = [k["ordinal"] for k in kids]
         if len(ordinals) != len(set(ordinals)):
             raise RuleTreeError(
                 "TREE_SIBLING_ORDINAL", f"duplicate sibling ordinal under {nid}"
             )
         kind = n.get("node_kind")
+        if kind != "achievement" and n.get("achievement_rule_ref") is not None:
+            raise RuleTreeError("TREE_NODE_SHAPE", f"{nid}: unexpected achievement")
         if kind == "operator":
-            if n.get("operator") not in {"AND", "OR", "AT_LEAST"}:
+            # The published BMSTU tree encodes OR explicitly as one-of.
+            count = n.get("min_count")
+            if (
+                n.get("operator") != "AT_LEAST"
+                and count is not None
+                and not (
+                    n.get("operator") == "OR" and type(count) is int and count == 1
+                )
+            ):
+                raise RuleTreeError("TREE_NODE_SHAPE", f"{nid}: unexpected min_count")
+            if n.get("operator") not in ("AND", "OR", "AT_LEAST"):
                 raise RuleTreeError(
                     "TREE_OPERATOR_KIND", f"{nid}: bad operator {n.get('operator')}"
                 )
@@ -151,8 +200,13 @@ def validate_tree(rule_set: dict, nodes: list[dict]) -> str:
                         f"{nid}: min_count {mc} not in 1..{len(kids)}",
                     )
         elif kind == "exam":
-            if not n.get("exam_ref"):
+            if not _reference(n.get("exam_ref")):
                 raise RuleTreeError("TREE_EXAM_REF", f"{nid}: missing exam_ref")
+            if (
+                n.get("minimum_score") is not None
+                and _score_number(n["minimum_score"]) is None
+            ):
+                raise RuleTreeError("TREE_MINIMUM_SCORE", f"{nid}: invalid minimum")
             if n.get("operator") is not None or n.get("min_count") is not None:
                 raise RuleTreeError(
                     "TREE_NODE_SHAPE", f"{nid}: exam cannot carry operator/min_count"
@@ -162,7 +216,7 @@ def validate_tree(rule_set: dict, nodes: list[dict]) -> str:
                     "TREE_EXAM_CHILDREN", f"{nid}: exam cannot have children"
                 )
         elif kind == "achievement":
-            if not n.get("achievement_rule_ref"):
+            if not _reference(n.get("achievement_rule_ref")):
                 raise RuleTreeError(
                     "TREE_ACHIEVEMENT_REF", f"{nid}: missing achievement_rule_ref"
                 )
@@ -170,6 +224,7 @@ def validate_tree(rule_set: dict, nodes: list[dict]) -> str:
                 n.get("operator") is not None
                 or n.get("min_count") is not None
                 or n.get("exam_ref") is not None
+                or n.get("minimum_score") is not None
             ):
                 raise RuleTreeError(
                     "TREE_NODE_SHAPE",
@@ -185,30 +240,38 @@ def validate_tree(rule_set: dict, nodes: list[dict]) -> str:
     return root
 
 
-def _valid_condition(condition: Any) -> bool:
+def _valid_condition(condition: Any, seen: set[int] | None = None) -> bool:
     """Check the whole expression before OR/AND may hide malformed siblings."""
     if isinstance(condition, bool):
         return True
     if isinstance(condition, str):
-        return bool(condition.strip())
+        return _reference(condition)
     if not isinstance(condition, dict):
         return False
+    if seen is None:
+        seen = set()
+    if id(condition) in seen:
+        return False
+    seen.add(id(condition))
     if "fact" in condition:
         name = condition["fact"]
         return (
-            isinstance(name, str)
-            and bool(name.strip())
+            _reference(name)
             and condition.keys() <= {"fact", "equals"}
+            and (
+                "equals" not in condition
+                or isinstance(condition["equals"], (str, bool, int, float))
+            )
         )
     if len(condition) != 1:
         return False
     if "not" in condition:
-        return _valid_condition(condition["not"])
+        return _valid_condition(condition["not"], seen)
     values = condition.get("all", condition.get("any"))
     return (
         isinstance(values, list)
         and bool(values)
-        and all(_valid_condition(c) for c in values)
+        and all(_valid_condition(c, seen) for c in values)
     )
 
 
@@ -255,7 +318,7 @@ def _condition_met(condition: Any, ctx: dict) -> bool | None:
     return None
 
 
-def _effect_signature(ex: dict) -> dict:
+def _effect_signature(ex: dict, root: str) -> dict:
     kind = ex.get("exception_kind")
     target = ex.get("target_node_ref")
     scope = ex.get("target_scope") or (
@@ -264,10 +327,9 @@ def _effect_signature(ex: dict) -> dict:
     return {
         "id": ex.get("id"),
         "kind": kind,
-        "target": target,
-        "scope": scope,
-        "priority": int(ex.get("priority", 0) or 0),
-        "new_min": ex.get("new_minimum_score", ex.get("minimum_score")),
+        "target": root if scope == "rule_set" else target,
+        "priority": ex.get("priority", 0),
+        "new_min": _score_number(ex.get("new_minimum_score", ex.get("minimum_score"))),
         "replacement": ex.get("replacement"),
         "added_condition": ex.get(
             "added_condition_expression", ex.get("condition_expression")
@@ -275,12 +337,6 @@ def _effect_signature(ex: dict) -> dict:
         if kind == "add_condition"
         else None,
     }
-
-
-def _same_replacement(a: Any, b: Any) -> bool:
-    return json.dumps(a, sort_keys=True, ensure_ascii=False) == json.dumps(
-        b, sort_keys=True, ensure_ascii=False
-    )
 
 
 def _effects_conflict(a: dict, b: dict) -> bool:
@@ -291,49 +347,33 @@ def _effects_conflict(a: dict, b: dict) -> bool:
     """
     if a["kind"] == "add_condition" or b["kind"] == "add_condition":
         return False
-    if a["scope"] == "rule_set" or b["scope"] == "rule_set":
-        # Rule-set level waive/replace addresses the root; compare with
-        # effects on the same root target only.
-        ta = a["target"] or "__RULE_ROOT__"
-        tb = b["target"] or "__RULE_ROOT__"
-        if ta != tb and not (a["scope"] == b["scope"] == "rule_set"):
-            return False
-    else:
-        if a["target"] != b["target"]:
-            return False
+    if a["target"] != b["target"]:
+        return False
     ka, kb = a["kind"], b["kind"]
     if ka == "waive" and kb == "waive":
         return False
     if ka == "lower_minimum" and kb == "lower_minimum":
-        return str(a["new_min"]) != str(b["new_min"])
+        return a["new_min"] != b["new_min"]
     if ka == "replace" and kb == "replace":
-        return not _same_replacement(a["replacement"], b["replacement"])
+        # Typed equality matters in conditions, e.g. True versus 1.
+        return json.dumps(a["replacement"], sort_keys=True, default=str) != json.dumps(
+            b["replacement"], sort_keys=True, default=str
+        )
     # replace/lower/waive mixed on one target are conflicting operations;
     # without an explicit composition basis we refuse to guess.
     return True
 
 
-def _entitlement_check(
-    ex_list: list[dict], ctx: dict, rule_set: dict, as_of: Any
-) -> dict:
+def _entitlement_check(ex_list: list[dict], ctx: dict, as_of: Any) -> dict:
     """Evaluate exception entitlement, applicability and conflicts.
 
     Returns {"ok": bool, "reasons": [...], "effects": [...], "dropped": [...],
              "unknown": [...]}.
     """
-    rs_key = rule_set.get("rule_set_ref") or rule_set.get("id")
     effects: list[dict] = []
     unresolved: list[tuple[dict, str]] = []
     skipped: list[dict] = []
     for ex in ex_list:
-        if not isinstance(ex, dict):
-            continue
-        if ex.get("rule_set_ref") != rs_key:
-            skipped.append({"id": ex.get("id"), "reason": "other_rule_set"})
-            continue
-        if ex.get("status", "accepted") not in {"accepted", "active"}:
-            skipped.append({"id": ex.get("id"), "reason": "not_accepted"})
-            continue
         # Category-specific exceptions: an unknown applicant category cannot be
         # assumed to be outside the target category.
         ex_cat = ex.get("applicant_category_ref")
@@ -348,15 +388,7 @@ def _entitlement_check(
                 continue
         # Validity period of the exception.  Absent period is campaign-local
         # (rule_set_ref already ties it to one campaign).
-        period = ex.get("valid_period")
-        if "valid_from" in ex or "valid_to" in ex:
-            period = {
-                "valid_from": ex.get("valid_from"),
-                "valid_to": ex.get("valid_to"),
-                "open_start": ex.get("open_start"),
-                "open_end": ex.get("open_end"),
-            }
-        pa = _period_active(period, as_of)
+        pa = _period_active(ex, as_of)
         if pa is False:
             skipped.append({"id": ex.get("id"), "reason": "outside_valid_period"})
             continue
@@ -364,23 +396,6 @@ def _entitlement_check(
             unresolved.append((ex, "exception_period_unknown"))
             continue
         kind = ex.get("exception_kind")
-        if kind not in {"waive", "replace", "lower_minimum", "add_condition"}:
-            unresolved.append((ex, f"unknown_exception_kind:{kind}"))
-            continue
-        if kind in {"waive", "replace", "lower_minimum"}:
-            target = ex.get("target_node_ref")
-            scope = ex.get("target_scope") or (
-                "rule_set" if kind in {"waive", "replace"} and not target else "node"
-            )
-            if scope != "rule_set" and not target:
-                unresolved.append((ex, f"{kind}_without_valid_target"))
-                continue
-            if target and target not in ctx["_by_id"]:
-                unresolved.append((ex, f"{kind}_target_not_in_rule_tree"))
-                continue
-            if kind == "lower_minimum" and scope == "rule_set":
-                unresolved.append((ex, "lower_minimum_requires_exam_target"))
-                continue
         # Applicability condition: new explicit field, legacy condition_expression
         # for non-add_condition.  For add_condition the added condition is stored
         # separately; condition_expression is only legacy added-condition syntax.
@@ -404,11 +419,10 @@ def _entitlement_check(
         if cond is False:
             skipped.append({"id": ex.get("id"), "reason": "condition_false"})
             continue
-        effects.append(_effect_signature(ex))
+        effects.append(ctx["_effect_by_id"][ex["id"]])
 
     # Resolve concrete conflict components.  Priority only acts inside a
     # component of mutually conflicting effects; compatible effects coexist.
-    {ex.get("id"): reason for ex, reason in unresolved}
     n = len(effects)
     conflict_adj: list[set[int]] = [set() for _ in range(n)]
     for i in range(n):
@@ -468,20 +482,8 @@ def _entitlement_check(
     # Now inspect unresolved effects.  A lower-priority unresolved exception
     # that conflicts with a definitely applicable higher-priority winner is
     # resolved by priority; any other unresolved effect can change the result.
-    # Note unresolved effects were removed from `effects`, so we reconstruct
-    # their effect shape from exception payloads via ctx["_exceptions_by_id"].
     for ex, reason in unresolved:
-        eff = (
-            ctx["_effect_by_id"].get(ex.get("id")) if ctx.get("_effect_by_id") else None
-        )
-        if eff is None:
-            return {
-                "ok": False,
-                "reasons": [f"{reason}:{ex.get('id')}"],
-                "effects": applied,
-                "dropped": dropped,
-                "unknown": [ex.get("id")],
-            }
+        eff = ctx["_effect_by_id"][ex["id"]]
         winner = None
         for cand in applied:
             if (
@@ -516,6 +518,122 @@ def _entitlement_check(
     }
 
 
+_FACT_STATUSES = ("met", "not_met", "unknown", "not_applicable")
+
+
+def _valid_inputs(ctx: dict, by_id: dict) -> bool:
+    for name in ("exam_scores", "facts", "conditions", "achievements"):
+        values = ctx[name]
+        if not isinstance(values, dict) or not all(_reference(key) for key in values):
+            return False
+    if ctx["category"] is not None and not _reference(ctx["category"]):
+        return False
+    for value in ctx["exam_scores"].values():
+        if value is not None and _score_number(value) is None:
+            return False
+    for value in ctx["achievements"].values():
+        if isinstance(value, dict):
+            if value.get("status") not in _FACT_STATUSES:
+                return False
+            if (
+                value.get("points") is not None
+                and _score_number(value["points"]) is None
+            ):
+                return False
+        elif (
+            value is not None
+            and not isinstance(value, bool)
+            and (type(value) not in (int, float) or _score_number(value) is None)
+        ):
+            return False
+    for nid, fact in ctx["facts"].items():
+        node = by_id.get(nid)
+        if not node or node["node_kind"] != "exam" or not isinstance(fact, dict):
+            return False
+        status = fact.get("status")
+        if status not in _FACT_STATUSES or fact.keys() - {"status", "score"}:
+            return False
+        score = fact.get("score")
+        external = ctx["exam_scores"].get(node["exam_ref"])
+        if score is not None and _score_number(score) is None:
+            return False
+        if status in ("met", "not_met"):
+            if (
+                score is not None
+                and external is not None
+                and _score_number(score) != _score_number(external)
+            ):
+                return False
+            actual = score if score is not None else external
+            if (
+                actual is not None
+                and _compare_score(actual, node.get("minimum_score")) != status
+            ):
+                return False
+    return True
+
+
+def _invalid(reason: str) -> dict:
+    return {
+        "status": "indeterminate",
+        "eligible": None,
+        "base_status": None,
+        "applied_exceptions": [],
+        "trace": [],
+        "reasons": [reason],
+    }
+
+
+def _exception_error(ex: dict, by_id: dict) -> str | None:
+    kind = ex.get("exception_kind")
+    target = ex.get("target_node_ref")
+    scope = ex.get("target_scope")
+    if (
+        kind not in ("waive", "replace", "add_condition", "lower_minimum")
+        or type(ex.get("priority", 0)) is not int
+        or (target is not None and not _reference(target))
+        or scope not in (None, "rule_set", "node", "subtree")
+        or (target is not None and (scope == "rule_set" or target not in by_id))
+        or (target is None and scope in ("node", "subtree"))
+        or (
+            ex.get("applicant_category_ref") is not None
+            and not _reference(ex["applicant_category_ref"])
+        )
+    ):
+        return "invalid_exception"
+    if kind == "replace":
+        if not _valid_replacement(ex.get("replacement")):
+            return "invalid_replacement"
+    elif ex.get("replacement") is not None:
+        return "invalid_exception"
+    if kind == "lower_minimum":
+        if by_id.get(target, {}).get("node_kind") != "exam" or scope in (
+            "rule_set",
+            "subtree",
+        ):
+            return "lower_minimum_requires_exam_target"
+        new = _score_number(ex.get("new_minimum_score", ex.get("minimum_score")))
+        if ("minimum_score" in ex and "new_minimum_score" in ex) or new is None:
+            return "lower_minimum_missing_value"
+        current = _score_number(by_id[target].get("minimum_score"))
+        if current is None or new > current:
+            return "invalid_lower_minimum"
+    elif ex.get("minimum_score") is not None or ex.get("new_minimum_score") is not None:
+        return "invalid_exception"
+    if kind == "add_condition":
+        if (
+            target is not None
+            or scope not in (None, "rule_set")
+            or ("added_condition_expression" in ex and "condition_expression" in ex)
+        ):
+            return "invalid_condition"
+    elif ex.get("added_condition_expression") is not None or (
+        "applicability_condition" in ex and "condition_expression" in ex
+    ):
+        return "invalid_condition"
+    return None
+
+
 def evaluate_rule_set(
     rule_set: dict,
     nodes: list[dict],
@@ -531,33 +649,56 @@ def evaluate_rule_set(
     Returns dict with status eligible|not_eligible|exception_applied|indeterminate,
     eligible bool|None, base_status, applied_exceptions, trace, reasons.
     """
-    exceptions = exceptions or []
-    applicant = applicant or {}
-    as_of = as_of if as_of is not None else applicant.get("as_of")
-    rs_key = rule_set.get("rule_set_ref") or rule_set.get("id")
-    nodes = [
-        n for n in nodes if not n.get("rule_set_ref") or n.get("rule_set_ref") == rs_key
-    ]
-    if rule_set.get("status") not in {"published", "active"}:
-        return {
-            "status": "indeterminate",
-            "eligible": None,
-            "base_status": None,
-            "applied_exceptions": [],
-            "trace": [],
-            "reasons": [f"rule_set_not_published:{rule_set.get('status')}"],
-        }
+    if applicant is None:
+        applicant = {}
+    if not isinstance(rule_set, dict) or not isinstance(applicant, dict):
+        return _invalid("invalid_context")
+    if rule_set.get("status") not in ("published", "active"):
+        return _invalid(f"rule_set_not_published:{rule_set.get('status')}")
+    rs_key = rule_set.get("rule_set_ref", rule_set.get("id"))
+    if not _reference(rs_key) or rule_set.get("id", rs_key) != rs_key:
+        return _invalid("invalid_rule_reference")
+    if "version_label" in rule_set and not _reference(rule_set["version_label"]):
+        return _invalid("invalid_rule_reference")
+    if as_of is None:
+        as_of = applicant.get("as_of")
+    if as_of is not None and (
+        _parse_date(as_of) is None
+        or _parse_date(applicant.get("as_of", as_of)) != _parse_date(as_of)
+    ):
+        return _invalid("invalid_evaluation_date")
+    if _period_active(rule_set, as_of, preselected=True) is not True:
+        return _invalid("invalid_rule_period")
+    if exceptions is None:
+        exceptions = []
+    if isinstance(exceptions, (dict, str, bytes)):
+        return _invalid("invalid_context")
+    try:
+        nodes = list(nodes)
+        exceptions = iter(exceptions)
+    except TypeError:
+        return _invalid("invalid_context")
+    if any(
+        not isinstance(n, dict) or not _reference(n.get("rule_set_ref", rs_key))
+        for n in nodes
+    ):
+        return _invalid("invalid_node_reference")
+    nodes = [n for n in nodes if n.get("rule_set_ref", rs_key) == rs_key]
+    if any(
+        "version_label" in n
+        and (
+            not _reference(n["version_label"])
+            or n["version_label"] != rule_set.get("version_label")
+        )
+        for n in nodes
+    ):
+        return _invalid("invalid_node_version")
+    if any(_period_active(n, as_of, preselected=True) is not True for n in nodes):
+        return _invalid("invalid_node_period")
     try:
         root = validate_tree(rule_set, nodes)
     except RuleTreeError as e:
-        return {
-            "status": "indeterminate",
-            "eligible": None,
-            "base_status": None,
-            "applied_exceptions": [],
-            "trace": [],
-            "reasons": [e.code],
-        }
+        return _invalid(e.code)
 
     ctx = {
         "category": applicant.get("category"),
@@ -567,39 +708,50 @@ def evaluate_rule_set(
         "achievements": applicant.get("achievements", {}),
     }
     by_id = {_node_id(n): n for n in nodes}
+    if not _valid_inputs(ctx, by_id):
+        return _invalid("invalid_applicant")
     ctx["_by_id"] = by_id
-    ctx["_effect_by_id"] = {}
+    signatures = {}
+    ctx["_effect_by_id"] = signatures
+    applicable = []
     for ex in exceptions:
-        if isinstance(ex, dict) and ex.get("id"):
-            kind = ex.get("exception_kind")
-            # Build effect before applicability for unresolved comparison.
-            ctx["_effect_by_id"][ex["id"]] = {
-                "id": ex.get("id"),
-                "kind": kind,
-                "target": ex.get("target_node_ref"),
-                "scope": ex.get("target_scope")
-                or (
-                    "rule_set"
-                    if kind in {"waive", "replace"} and not ex.get("target_node_ref")
-                    else "node"
-                ),
-                "priority": int(ex.get("priority", 0) or 0),
-                "new_min": ex.get("new_minimum_score", ex.get("minimum_score")),
-                "replacement": ex.get("replacement"),
-                "added_condition": ex.get(
-                    "added_condition_expression", ex.get("condition_expression")
+        if not isinstance(ex, dict) or not _reference(ex.get("rule_set_ref")):
+            return _invalid("invalid_exception")
+        if ex["rule_set_ref"] != rs_key or ex.get("status") in (
+            "draft",
+            "rejected",
+            "revoked",
+            "inactive",
+            "withdrawn",
+            "superseded",
+        ):
+            continue
+        if (
+            ex.get("status", "accepted") not in ("accepted", "active")
+            or not _reference(ex.get("id"))
+            or ex["id"] in signatures
+            or (
+                "version_label" in ex
+                and (
+                    not _reference(ex["version_label"])
+                    or ex["version_label"] != rule_set.get("version_label")
                 )
-                if kind == "add_condition"
-                else None,
-            }
+            )
+        ):
+            return _invalid("invalid_exception")
+        error = _exception_error(ex, by_id)
+        if error:
+            return _invalid(error)
+        signatures[ex["id"]] = _effect_signature(ex, root)
+        applicable.append(ex)
     children: dict[str, list[dict]] = {nid: [] for nid in by_id}
     for n in nodes:
         if n.get("parent_node_ref"):
             children[n["parent_node_ref"]].append(n)
     for subnodes in children.values():
-        subnodes.sort(key=lambda x: (x.get("ordinal", 0), _node_id(x)))
+        subnodes.sort(key=lambda x: x["ordinal"])
 
-    ex_res = _entitlement_check(exceptions, ctx, rule_set, as_of)
+    ex_res = _entitlement_check(applicable, ctx, as_of)
     if not ex_res["ok"]:
         return {
             "status": "indeterminate",
@@ -625,49 +777,11 @@ def evaluate_rule_set(
         target = eff["target"]
         notes.append(f"{ex_id}:{kind}")
         if kind == "waive":
-            waived.add(target if eff["scope"] != "rule_set" else root)
+            waived.add(target)
         elif kind == "lower_minimum":
-            if not target or target not in by_id:
-                return {
-                    "status": "indeterminate",
-                    "eligible": None,
-                    "base_status": None,
-                    "applied_exceptions": [ex_id],
-                    "trace": [],
-                    "reasons": ["lower_without_valid_target"],
-                }
-            replacement_minimum = _score_number(eff["new_min"])
-            if replacement_minimum is None:
-                return {
-                    "status": "indeterminate",
-                    "eligible": None,
-                    "base_status": None,
-                    "applied_exceptions": [ex_id],
-                    "trace": [],
-                    "reasons": ["lower_minimum_missing_value"],
-                }
-            min_override[target] = replacement_minimum
+            min_override[target] = eff["new_min"]
         elif kind == "replace":
-            target_node = target if eff["scope"] != "rule_set" else root
-            if not target_node or target_node not in by_id:
-                return {
-                    "status": "indeterminate",
-                    "eligible": None,
-                    "base_status": None,
-                    "applied_exceptions": [ex_id],
-                    "trace": [],
-                    "reasons": ["replace_without_valid_target"],
-                }
-            if not _valid_replacement(eff["replacement"]):
-                return {
-                    "status": "indeterminate",
-                    "eligible": None,
-                    "base_status": None,
-                    "applied_exceptions": [ex_id],
-                    "trace": [],
-                    "reasons": ["invalid_replacement"],
-                }
-            replacements[target_node] = eff["replacement"]
+            replacements[target] = eff["replacement"]
         elif kind == "add_condition":
             added_conditions.append((ex_id, eff["added_condition"]))
 
@@ -705,25 +819,9 @@ def evaluate_rule_set(
         if n.get("node_kind") == "exam":
             if nid in ctx["facts"]:
                 f = ctx["facts"][nid]
-                if isinstance(f, dict) and f.get("status") in {
-                    "met",
-                    "not_met",
-                    "unknown",
-                    "not_applicable",
-                }:
-                    res = (
-                        "unknown"
-                        if f["status"] in {"unknown", "not_applicable"}
-                        else f["status"]
-                    )
-                    if res == "unknown" and f.get("score") is not None:
-                        res = _compare_score(
-                            f["score"], min_override.get(nid, n.get("minimum_score"))
-                        )
-                    trace.append(
-                        {"node": nid, "result": res, "reason": "explicit_fact"}
-                    )
-                    return res
+                res = f["status"] if f["status"] != "not_applicable" else "unknown"
+                trace.append({"node": nid, "result": res, "reason": "explicit_fact"})
+                return res
             exam = n.get("exam_ref")
             scores = ctx["exam_scores"]
             if not isinstance(scores, dict) or exam not in scores:
@@ -823,7 +921,9 @@ def _score_number(value) -> Decimal | None:
     # documented result without a numeric minimum, never a nonnumeric mark.
     if type(value) not in (int, float, str, Decimal):
         return None
-    if isinstance(value, str) and ("_" in value or not value.isascii()):
+    if isinstance(value, str) and (
+        "_" in value or not value.isascii() or not _reference(value)
+    ):
         return None
     try:
         number = Decimal(str(value))
@@ -844,20 +944,16 @@ def _compare_score(score, minimum) -> str:
     return "met" if actual >= threshold else "not_met"
 
 
-def _valid_replacement(rep: Any) -> bool:
+def _valid_replacement(rep: Any, seen: set[int] | None = None) -> bool:
     """A missing exam result is unknown. A malformed rule invalidates the effect."""
     if not isinstance(rep, dict):
         return False
-    shape = rep.keys() & {
-        "constant",
-        "condition",
-        "node_kind",
-        "operator",
-        "children",
-        "min_count",
-        "exam_ref",
-        "minimum_score",
-    }
+    if seen is None:
+        seen = set()
+    if id(rep) in seen:
+        return False
+    seen.add(id(rep))
+    shape = rep.keys()
     if "constant" in rep:
         return shape == {"constant"} and isinstance(rep["constant"], bool)
     if "condition" in rep:
@@ -867,8 +963,7 @@ def _valid_replacement(rep: Any) -> bool:
         minimum = rep.get("minimum_score")
         return (
             shape <= {"node_kind", "exam_ref", "minimum_score"}
-            and isinstance(ref, str)
-            and bool(ref.strip())
+            and _reference(ref)
             and (minimum is None or _score_number(minimum) is not None)
         )
     if rep.get("node_kind") != "operator" or shape - {
@@ -886,9 +981,12 @@ def _valid_replacement(rep: Any) -> bool:
         minimum = rep.get("min_count")
         if type(minimum) is not int or not 1 <= minimum <= len(children):
             return False
+    elif op == "OR" and "min_count" in rep:
+        if type(rep["min_count"]) is not int or rep["min_count"] != 1:
+            return False
     elif op not in ("AND", "OR") or "min_count" in rep:
         return False
-    return all(_valid_replacement(child) for child in children)
+    return all(_valid_replacement(child, seen) for child in children)
 
 
 def _eval_replacement(rep: Any, ctx: dict, trace: list[dict], parent: str) -> str:
@@ -952,20 +1050,10 @@ def select_applicable_rule_sets(
     """
 
     def active(rs: dict) -> bool:
-        if rs.get("status") not in {"published", "active"}:
-            return False
-        if as_of:
-            pa = _period_active(
-                {
-                    "valid_from": rs.get("valid_from"),
-                    "valid_to": rs.get("valid_to"),
-                    "open_start": rs.get("open_start"),
-                    "open_end": rs.get("open_end"),
-                },
-                as_of,
-            )
-            return pa is True
-        return True
+        return (
+            rs.get("status") in ("published", "active")
+            and _period_active(rs, as_of, preselected=True) is True
+        )
 
     cands = []
     for rs in rule_sets:
