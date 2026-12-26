@@ -26,15 +26,84 @@ CREATE TABLE compat.withdrawal (
     withdrawn_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 
+-- The v1 client submits a snapshot, not an attestation of the score. This
+-- immutable registry identifies the implementation compatible with that wire
+-- schema. The one hour bound is only a disposable lab setting.
+CREATE TABLE compat.result_policy (
+    policy_version text PRIMARY KEY,
+    algorithm_version text NOT NULL,
+    ranking_blob text NOT NULL CHECK (ranking_blob ~ '^[0-9a-f]{40}$'),
+    schema_version integer NOT NULL CHECK (schema_version = 1),
+    profile_schema integer NOT NULL CHECK (profile_schema > 0),
+    profile_method text NOT NULL,
+    mapper_version text NOT NULL,
+    retention_seconds integer NOT NULL CHECK (retention_seconds BETWEEN 1 AND 3600),
+    UNIQUE (policy_version,algorithm_version,schema_version,retention_seconds)
+);
+INSERT INTO compat.result_policy VALUES
+    ('lab-opt-in-v1','title-rules-v1+rankPrograms-v1','8dfc5c4fd4a5114b09d759ec4df411eff64ab5c7',
+     1,2,'title-rules-v1','bmstu-2026-bundle-v5+db2-profile-1',3600);
+
 CREATE TABLE compat.result (
     token_sha256 text PRIMARY KEY CHECK (token_sha256 ~ '^[0-9a-f]{64}$'),
+    result_id uuid NOT NULL UNIQUE DEFAULT gen_random_uuid(),
     release_key text NOT NULL REFERENCES compat.publication(release_key),
-    payload jsonb NOT NULL,
-    payload_sha256 text NOT NULL CHECK (payload_sha256 ~ '^[0-9a-f]{64}$'),
-    saved_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-    CHECK ((jsonb_typeof(payload)='object' AND payload->>'releaseKey'=release_key
-        AND payload->'schemaVersion'='1'::jsonb) IS TRUE)
+    policy_version text NOT NULL,
+    algorithm_version text NOT NULL,
+    schema_version integer NOT NULL,
+    retention_seconds integer NOT NULL,
+    FOREIGN KEY (policy_version,algorithm_version,schema_version,retention_seconds)
+        REFERENCES compat.result_policy(policy_version,algorithm_version,schema_version,retention_seconds),
+    saved_at timestamptz NOT NULL,
+    expires_at timestamptz NOT NULL,
+    CHECK (isfinite(saved_at) AND expires_at=saved_at+make_interval(secs=>retention_seconds)),
+    status text NOT NULL DEFAULT 'active' CHECK (status IN ('active','revoked','expired','deleted')),
+    revoked_at timestamptz,
+    payload jsonb,
+    payload_sha256 text,
+    CHECK ((status IN ('revoked','deleted') OR revoked_at IS NULL)
+        AND (status<>'revoked' OR revoked_at IS NOT NULL)),
+    CHECK (CASE WHEN status='active' THEN
+        (jsonb_typeof(payload)='object' AND payload->>'releaseKey'=release_key
+         AND payload->'schemaVersion'=to_jsonb(schema_version)
+         AND payload_sha256=encode(sha256(convert_to(payload::text,'UTF8')),'hex')) IS TRUE
+        ELSE payload IS NULL AND payload_sha256 IS NULL END)
 );
+CREATE INDEX result_due ON compat.result(expires_at) WHERE status='active';
+
+CREATE TABLE compat.result_event (
+    event_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    result_id uuid REFERENCES compat.result(result_id),
+    action text NOT NULL CHECK (action IN
+        ('created','resolved','access_denied','revoked','expired','deleted')),
+    occurred_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    CHECK (result_id IS NOT NULL OR action='access_denied')
+);
+
+-- No payload edits, deadline extensions or token reuse, including after erasure.
+CREATE FUNCTION compat.result_transition() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+    IF TG_OP='UPDATE' THEN
+        PERFORM cur.check(
+            (OLD.status='active' AND NEW.status IN ('revoked','expired','deleted')
+             OR OLD.status IN ('revoked','expired') AND NEW.status='deleted')
+            AND (to_jsonb(OLD)-ARRAY['status','payload','payload_sha256','revoked_at']) =
+                (to_jsonb(NEW)-ARRAY['status','payload','payload_sha256','revoked_at'])
+            AND (NEW.status='revoked' OR OLD.revoked_at IS NOT DISTINCT FROM NEW.revoked_at),
+            'invalid result transition');
+    ELSE
+        PERFORM cur.check(NEW.status='active','invalid initial status');
+    END IF;
+    INSERT INTO compat.result_event(result_id,action)
+        VALUES(NEW.result_id,CASE WHEN TG_OP='INSERT' THEN 'created' ELSE NEW.status END);
+    RETURN NULL;
+END $$;
+CREATE TRIGGER result_transition AFTER INSERT OR UPDATE ON compat.result
+    FOR EACH ROW EXECUTE FUNCTION compat.result_transition();
+CREATE TRIGGER immutable BEFORE DELETE ON compat.result
+    FOR EACH ROW EXECUTE FUNCTION prv.immutable_row();
+ALTER TABLE compat.result ENABLE ROW LEVEL SECURITY;
 
 CREATE FUNCTION compat.install(digest text, projection text)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
@@ -72,7 +141,7 @@ BEGIN
         (SELECT count(*) FROM compat.record WHERE kind='items')=14165 AND
         (SELECT count(*) FROM compat.record WHERE kind='plans')=152 AND
         (SELECT count(*) FROM compat.record WHERE kind='profiles' AND external_key='current'
-            AND body->>'method'='title-rules-v1')=1,'incomplete compatibility projection');
+            AND body->>'method'='title-rules-v1' AND body->'schema_version'='2'::jsonb)=1,'incomplete compatibility projection');
     RETURN to_jsonb(existing)||'{"replayed":false}'::jsonb;
 END $$;
 
@@ -107,7 +176,7 @@ BEGIN
             SELECT external_key, body FROM compat.record
             WHERE (release_key,kind)=(k,kind_arg)
               AND (exact_key IS NULL OR external_key=exact_key)
-              AND (kind_arg<>'items' OR body->>'study_plan_key'=criteria->>'study_plan_key')
+              AND (kind_arg<>'items' OR exact_key IS NOT NULL OR body->>'study_plan_key'=criteria->>'study_plan_key')
               AND body @> criteria
         ), selected AS (
             SELECT * FROM filtered WHERE after_key IS NULL OR external_key>after_key
@@ -118,15 +187,42 @@ BEGIN
     );
 END $$;
 
+CREATE FUNCTION compat.active_result_policy(k text) RETURNS SETOF compat.result_policy
+LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
+    SELECT p.* FROM compat.result_policy p
+    JOIN compat.publication s ON s.mapper_version=p.mapper_version
+    JOIN compat.record r ON r.release_key=s.release_key AND r.kind='profiles' AND r.external_key='current'
+    WHERE s.release_key=k AND p.policy_version='lab-opt-in-v1'
+      AND r.body->>'method'=p.profile_method AND r.body->'schema_version'=to_jsonb(p.profile_schema)
+$$;
+
 CREATE FUNCTION compat.save_result(token_hash text, canonical text, checksum text)
 RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE
     k text := compat.current_release()->>'release_key';
-    doc jsonb := canonical::jsonb;
+    doc jsonb;
+    policy compat.result_policy;
+    prior compat.result;
+    ts timestamptz;
 BEGIN
-    PERFORM cur.check(octet_length(canonical)<=49152 AND
+    PERFORM cur.check(octet_length(canonical)<=49152,'invalid profile size');
+    doc := canonical::jsonb;
+    SELECT * INTO policy FROM compat.active_result_policy(k);
+    IF NOT FOUND OR doc->'schemaVersion' IS DISTINCT FROM to_jsonb(policy.schema_version) THEN
+        RETURN 'stale';
+    END IF;
+    PERFORM cur.check(jsonb_typeof(doc)='object' AND
         encode(sha256(convert_to(canonical,'UTF8')),'hex')=checksum AND
         jsonb_typeof(doc->'answers')='object' AND jsonb_typeof(doc->'preferences')='object' AND
+        (doc->'answers') - ARRAY['interests','activity','avoid','comparisons']='{}'::jsonb AND
+        (doc->'preferences') - ARRAY['interests','activity','avoid']='{}'::jsonb AND
+        jsonb_array_length(doc#>'{answers,interests}')<=5 AND
+        jsonb_array_length(doc#>'{answers,avoid}')<=3 AND
+        jsonb_array_length(doc#>'{answers,comparisons}')<=4 AND
+        jsonb_typeof(doc#>'{answers,activity}')='string' AND
+        jsonb_array_length(doc#>'{preferences,interests}')<=5 AND
+        jsonb_array_length(doc#>'{preferences,avoid}')<=3 AND
+        jsonb_typeof(doc#>'{preferences,activity}') IN ('null','object') AND
         jsonb_array_length(doc->'recommendations')<=5 AND jsonb_array_length(doc->'otherPrograms')<=200 AND
         doc - ARRAY['schemaVersion','releaseKey','answers','preferences','recommendations',
                     'otherPrograms','rankedProgramCount','programCount']='{}'::jsonb,
@@ -145,25 +241,75 @@ BEGIN
                                 WHERE profile->>'program_key'=entry->>'programKey')
           )
     ) THEN RETURN 'stale'; END IF;
-    INSERT INTO compat.result(token_sha256, release_key, payload, payload_sha256)
-        VALUES(token_hash,k,doc,checksum) ON CONFLICT DO NOTHING;
+    ts := clock_timestamp();
+    INSERT INTO compat.result(token_sha256, release_key, policy_version, algorithm_version,
+                              schema_version, retention_seconds, saved_at, expires_at, payload, payload_sha256)
+        VALUES(token_hash,k,policy.policy_version,policy.algorithm_version,policy.schema_version,
+               policy.retention_seconds,ts,ts+make_interval(secs=>policy.retention_seconds),doc,
+               encode(sha256(convert_to(doc::text,'UTF8')),'hex'))
+        ON CONFLICT(token_sha256) DO NOTHING;
     IF FOUND THEN RETURN 'created'; END IF;
-    IF EXISTS (SELECT FROM compat.result WHERE token_sha256=token_hash AND
-            payload_sha256=checksum AND payload=doc AND release_key=k) THEN RETURN 'existing'; END IF;
+    SELECT * INTO prior FROM compat.result WHERE token_sha256=token_hash FOR SHARE;
+    IF prior.status='active' AND prior.expires_at>clock_timestamp() AND prior.payload=doc
+        AND prior.release_key=k AND prior.policy_version=policy.policy_version THEN
+        RETURN 'existing';
+    END IF;
     RETURN 'conflict';
 END $$;
 
 CREATE FUNCTION compat.resolve_result(token_hash text) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
-DECLARE k text := compat.current_release()->>'release_key';
+DECLARE
+    k text := compat.current_release()->>'release_key';
+    saved compat.result;
+    answer jsonb;
 BEGIN
-    RETURN (SELECT payload FROM compat.result WHERE token_sha256=token_hash AND release_key=k);
+    SELECT * INTO saved FROM compat.result WHERE token_sha256=token_hash FOR SHARE;
+    IF saved.status='active' AND saved.release_key=k AND saved.expires_at>clock_timestamp()
+       AND EXISTS (SELECT FROM compat.active_result_policy(k) p
+                   WHERE p.policy_version=saved.policy_version
+                     AND p.algorithm_version=saved.algorithm_version) THEN
+        answer := saved.payload;
+    END IF;
+    INSERT INTO compat.result_event(result_id,action)
+        VALUES(saved.result_id,CASE WHEN answer IS NULL THEN 'access_denied' ELSE 'resolved' END);
+    RETURN answer;
+END $$;
+
+-- Editor operations remain available after withdrawal. Only the scheduled
+-- expiry job may clear more than one row and it cannot choose the clock.
+CREATE FUNCTION compat.erase_result(token_hash text, target text) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+    PERFORM cur.check(target IN ('revoked','deleted') AND token_hash ~ '^[0-9a-f]{64}$',
+                      'invalid result command');
+    UPDATE compat.result SET status=target,payload=NULL,payload_sha256=NULL,
+        revoked_at=CASE WHEN target='revoked' THEN clock_timestamp() ELSE revoked_at END
+    WHERE token_sha256=token_hash AND (status='active' OR target='deleted' AND status<>'deleted');
+    RETURN FOUND;
+END $$;
+
+CREATE FUNCTION compat.expire_results(batch_size integer) RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE
+    deadline timestamptz := clock_timestamp();
+    n integer;
+BEGIN
+    PERFORM cur.check(batch_size BETWEEN 1 AND 100,'invalid expiry batch size');
+    WITH due AS (
+        SELECT result_id FROM compat.result WHERE status='active' AND expires_at<=deadline
+        ORDER BY expires_at,result_id LIMIT batch_size FOR UPDATE SKIP LOCKED
+    )
+    UPDATE compat.result r SET status='expired',payload=NULL,payload_sha256=NULL
+    FROM due WHERE r.result_id=due.result_id;
+    GET DIAGNOSTICS n = ROW_COUNT;
+    RETURN n;
 END $$;
 
 DO $$
 DECLARE t text;
 BEGIN
-    FOREACH t IN ARRAY ARRAY['publication','record','withdrawal','result'] LOOP
+    FOREACH t IN ARRAY ARRAY['publication','record','withdrawal','result_policy','result_event'] LOOP
         EXECUTE format('ALTER TABLE compat.%I ENABLE ROW LEVEL SECURITY', t);
         EXECUTE format('CREATE TRIGGER immutable BEFORE UPDATE OR DELETE ON compat.%I
                        FOR EACH ROW EXECUTE FUNCTION prv.immutable_row()',t);
@@ -173,6 +319,7 @@ REVOKE ALL ON ALL TABLES IN SCHEMA compat FROM PUBLIC;
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA compat FROM PUBLIC;
 GRANT USAGE ON SCHEMA compat TO andromeda_db2_reader,andromeda_db2_importer,andromeda_db2_editor;
 GRANT EXECUTE ON FUNCTION compat.install(text,text) TO andromeda_db2_importer;
-GRANT EXECUTE ON FUNCTION compat.withdraw(text) TO andromeda_db2_editor;
+GRANT EXECUTE ON FUNCTION compat.withdraw(text), compat.erase_result(text,text),
+    compat.expire_results(integer) TO andromeda_db2_editor;
 GRANT EXECUTE ON FUNCTION compat.current_release(), compat.read_records(text,jsonb,text,text,integer),
     compat.save_result(text,text,text), compat.resolve_result(text) TO andromeda_db2_reader;

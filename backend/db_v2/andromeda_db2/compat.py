@@ -71,6 +71,10 @@ class Snapshot:
         self._conn = conn
         self.metadata = conn.execute("SELECT compat.current_release()").fetchone()[0]
 
+    def results(self) -> SnapshotResults:
+        """Hold release and result locks until the snapshot context exits."""
+        return SnapshotResults(self._conn)
+
     def read(
         self, kind: str, criteria: dict, key: str | None, after: str | None, limit: int
     ):
@@ -116,3 +120,41 @@ class ResultStore:
 
     def resolve(self, *, token_sha256: str) -> dict | None:
         return self._invoke("SELECT compat.resolve_result(%s)", (token_sha256,))
+
+
+class SnapshotResults:
+    """Resolve on the request transaction. Saves require an independent commit."""
+
+    def __init__(self, conn: psycopg.Connection):
+        self._conn = conn
+
+    def resolve(self, *, token_sha256: str) -> dict | None:
+        try:
+            return self._conn.execute(
+                "SELECT compat.resolve_result(%s)", (token_sha256,)
+            ).fetchone()[0]
+        except psycopg.Error as error:
+            raise CompatibilityUnavailable(type(error).__name__) from None
+
+
+def _erase(dsn: str | LocalPool, token_sha256: str, action: str) -> bool:
+    with _connect(dsn, ROLE_EDITOR) as conn:
+        return conn.execute(
+            "SELECT compat.erase_result(%s,%s)", (token_sha256, action)
+        ).fetchone()[0]
+
+
+def revoke_result(dsn: str | LocalPool, *, token_sha256: str) -> bool:
+    """Invalidate one link and clear its content. Return whether it changed."""
+    return _erase(dsn, token_sha256, "revoked")
+
+
+def delete_result(dsn: str | LocalPool, *, token_sha256: str) -> bool:
+    """Remove one snapshot, retaining a tombstone against token reuse."""
+    return _erase(dsn, token_sha256, "deleted")
+
+
+def expire_results(dsn: str | LocalPool, limit: int = 100) -> int:
+    """Clear at most 100 due snapshots, skipping rows locked by active readers."""
+    with _connect(dsn, ROLE_EDITOR) as conn:
+        return conn.execute("SELECT compat.expire_results(%s)", (limit,)).fetchone()[0]
