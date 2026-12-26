@@ -1312,3 +1312,25 @@ def test_a_cohort_with_two_temporal_slices_requires_resolution(db):
             rebind(lab, proposed)
         assert ambiguous.value.receipt["issue"] == "academic_scope"
     assert lab.reader.program(lab.id) == lab.editor.history(lab.id, initial) == old
+
+
+@pytest.mark.parametrize("fully_replaced", [True, False])
+def test_undated_outline_accepts_only_unambiguous_replacement(db, fully_replaced):
+    row = dict(sample("outline"), cohort=None, coverage="outline", admission=[])
+    lab = Lab(db, rows=[row])
+    initial = lab.install()
+    old = lab.reader.program(lab.id)
+    changes, expected = change_direction(
+        lab, supersedes=True, period=(None, None) if fully_replaced else (2026, 2027)
+    )
+    with pytest.raises(QuarantinedExtract):
+        rebind(lab, lab.rows)
+    if fully_replaced:
+        lab.bound = rebind(lab, changes)
+        assert lab.bound[0]["direction_version_id"] == expected
+        lab.install(initial)
+        assert lab.reader.program(lab.id)["direction"] == changes[0]["direction"]
+    else:
+        with pytest.raises(QuarantinedExtract):
+            rebind(lab, changes)
+    assert lab.editor.history(lab.id, initial) == old

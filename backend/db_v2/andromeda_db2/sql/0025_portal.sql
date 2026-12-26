@@ -232,9 +232,10 @@ BEGIN
       WHERE v.kind=k AND v.entity_id=subject AND v.organization_id=owner_id
         AND portal.applies(v.valid_from,v.valid_to,yr);
     IF coalesce(cardinality(hits),0)<=1 THEN RETURN hits[1]; END IF;
-    IF yr IS NULL THEN RETURN NULL; END IF;
-    lo:=make_date(yr,1,1);
-    hi:=make_date(yr+1,1,1);
+    -- For an undated outline the replacement must be unambiguous over
+    -- the whole timeline, including the interval before the first date.
+    lo:=coalesce(make_date(yr,1,1),'-infinity'::date);
+    hi:=coalesce(make_date(yr+1,1,1),'infinity'::date);
     WITH boundaries(day) AS (
         SELECT lo UNION
         SELECT edge FROM prv.academic_version_catalog v,
