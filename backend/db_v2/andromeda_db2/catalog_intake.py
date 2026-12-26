@@ -105,10 +105,6 @@ class AcademicBinder:
         return observation, decision
 
     def bind(self, cards, *, existing_owner=False):
-        directions = {}
-        programs = {}
-        bound = []
-        token = self.tokens["editor"]
         o = self.owner
         # On an upgrade the old schema deliberately has no portal lookup.
         # New observations must not change the idempotency digest of an older
@@ -118,6 +114,23 @@ class AcademicBinder:
             0
         ]
 
+        # Keep accepted academic creations together, even though source
+        # observations and their decisions have separate authenticated writers.
+        # Concurrent binders for the same owner re-read committed predecessors.
+        with self.editor.transaction():
+            if resolvable:
+                self.editor.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended('portal:bind:' || %s::text,0))",
+                    (o,),
+                )
+            return self._prepare(cards, existing_owner, resolvable)
+
+    def _prepare(self, cards, existing_owner, resolvable):
+        directions = {}
+        programs = {}
+        bound = []
+        token = self.tokens["editor"]
+        o = self.owner
         if resolvable:
             checked = self.importer.execute(
                 "SELECT portal.check_input(%s,%s,%s)",
@@ -140,11 +153,12 @@ class AcademicBinder:
                 "SELECT portal.academic_binding(%s,%s,%s,%s)", (token, o, kind, key)
             ).fetchone()[0]
 
+        ordered = sorted(cards, key=lambda x: x["id"])
+        evidence = [self.evidence(card) for card in ordered]
         if not existing_owner:
             known = prior("organization", "rc:org:" + o)
             existing_owner = known is not None
-        for card in sorted(cards, key=lambda x: x["id"]):
-            anchor = self.evidence(card)
+        for card, anchor in zip(ordered, evidence, strict=True):
             if not existing_owner:
                 url = urlsplit(card["source"]["url"])
                 self.editor.execute(

@@ -706,8 +706,16 @@ def test_like_named_programs_bind_to_the_exact_entities(db):
         assert (
             lab.importer.stage(lab.org, uuid4(), [wrong])["issue"] == "academic_scope"
         )
-    renamed = rebind(lab, [dict(rows[0], university="Other university")])
-    assert lab.importer.stage(lab.org, uuid4(), renamed)["issue"] == "owner_conflict"
+    renamed = dict(rows[0], university="Other university")
+    with pytest.raises(QuarantinedExtract) as failed:
+        rebind(lab, [renamed])
+    assert failed.value.receipt["issue"] == "owner_conflict"
+    assert (
+        lab.importer.stage(
+            lab.org, uuid4(), [dict(a, university=renamed["university"])]
+        )["issue"]
+        == "owner_conflict"
+    )
     assert lab.reader.program(a["id"])["release_id"] == base
     assert lab.reader.program(a["id"])["program_version_id"] == a["program_version_id"]
     changed = lab.editor.revoke(lab.id, base, uuid4())["release_id"]
@@ -795,10 +803,10 @@ def test_admission_period_must_intersect_intake_year(db):
            p_observation_id=>%s,p_decision_id=>%s,p_idempotency_key=>'rc:cohort:expired')""",
             (tokens["editor"], lab.org, pid, *anchor),
         )
-    assert (
-        lab.importer.stage(lab.org, uuid4(), rebind(lab, [row]))["issue"]
-        == "academic_scope"
-    )
+    with pytest.raises(QuarantinedExtract) as expired:
+        rebind(lab, [row])
+    assert expired.value.receipt["issue"] == "academic_scope"
+    assert lab.importer.stage(lab.org, uuid4(), [row])["issue"] == "academic_scope"
     with db.admin() as root:
         assert root.execute("""SELECT portal.applies(NULL,NULL,2026),
             portal.applies(NULL,'2026-01-01',2026),portal.applies('2027-01-01',NULL,2026),
@@ -838,10 +846,10 @@ def test_typed_routes_share_only_an_explicit_parent_programme(db):
     ]
     changed = deepcopy(rows)
     changed[0]["route"]["duration_months"] = 50
-    assert (
-        lab.importer.stage(lab.org, uuid4(), rebind(lab, changed))["issue"]
-        == "academic_scope"
-    )
+    with pytest.raises(QuarantinedExtract) as wrong:
+        rebind(lab, changed)
+    assert wrong.value.receipt["issue"] == "academic_scope"
+    assert lab.importer.stage(lab.org, uuid4(), changed)["issue"] == "academic_scope"
 
 
 def test_same_instant_means_one_source_version_throughout_owner(db):
@@ -931,10 +939,10 @@ def test_route_cannot_change_direction_identity(db):
     # A legitimate direction cannot be grafted onto an existing card key,
     # even if it is in the same discipline and year.
     existing = dict(lab.rows[0], route=row["route"])
-    assert (
-        lab.importer.stage(lab.org, uuid4(), rebind(lab, [existing]))["issue"]
-        == "academic_scope"
-    )
+    with pytest.raises(QuarantinedExtract) as wrong:
+        rebind(lab, [existing])
+    assert wrong.value.receipt["issue"] == "academic_scope"
+    assert lab.importer.stage(lab.org, uuid4(), [existing])["issue"] == "academic_scope"
 
 
 def test_rejected_draft_does_not_reserve_an_observation(db):
@@ -1128,15 +1136,15 @@ def test_programme_and_direction_cannot_share_a_parent_identifier(db):
         rows.append(
             dict(
                 row,
-                route=dict(
-                    scope=scope,
-                    program="parent",
-                    name=row["direction"],
-                    code=row["code"],
-                    study_form="очная",
-                    duration_months=48,
-                    delivery_mode=None,
-                ),
+                route={
+                    "scope": scope,
+                    "program": "parent",
+                    "name": row["direction"],
+                    "code": row["code"],
+                    "study_form": "очная",
+                    "duration_months": 48,
+                    "delivery_mode": None,
+                },
             )
         )
     for order in [rows, rows[::-1]]:
