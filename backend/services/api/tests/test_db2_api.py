@@ -118,6 +118,7 @@ def test_openapi_switch_is_reversible(monkeypatch):
     previous = create_app().openapi()["paths"]
     assert {k: v for k, v in current.items() if k.startswith("/api/v1/")} == previous
     assert set(current) - set(previous) == {
+        "/api/v2/admissions/seats",
         "/api/v2/programs",
         "/api/v2/programs/{id}",
         "/api/v2/programs/{id}/evaluate",

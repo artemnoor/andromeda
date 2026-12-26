@@ -500,6 +500,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/admissions/seats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Seats
+         * @description Evaluate one seat question. Raw pools are source assertions only.
+         *
+         *     Request one funding and quota category per capacity question. The BMSTU
+         *     publication has no independent completeness proof for an exact aggregate.
+         */
+        post: operations["seats_api_v2_admissions_seats_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/prof-test/profiles": {
         parameters: {
             query?: never;
@@ -771,6 +794,13 @@ export interface components {
              * @enum {string}
              */
             study_form: "очная" | "очно-заочная" | "заочная" | "дистанционная" | "other";
+        };
+        /** AllocationReason */
+        AllocationReason: {
+            /** Id */
+            id: string;
+            /** Reason */
+            reason: string;
         };
         /** ApiError */
         ApiError: {
@@ -1850,6 +1880,19 @@ export interface components {
             /** Value */
             value: number | null;
         };
+        /** RawPool */
+        RawPool: {
+            /** Evidence Refs */
+            evidence_refs: string[];
+            /** Funding Type */
+            funding_type: string | null;
+            /** Pool Capacity */
+            pool_capacity: number | null;
+            /** Pool Key */
+            pool_key: string;
+            /** Quota Type */
+            quota_type: string | null;
+        };
         /** ReleaseMetadataRecord */
         ReleaseMetadataRecord: {
             /**
@@ -1992,6 +2035,109 @@ export interface components {
              * @enum {string}
              */
             status: "created" | "existing";
+        };
+        /** SeatAnswer */
+        SeatAnswer: {
+            /**
+             * Aggregation Status
+             * @enum {string}
+             */
+            aggregation_status: "unknown" | "indeterminate" | "partial_lower_bound" | "conflict" | "not_applicable" | "invalid_context";
+            /** Completeness */
+            completeness: string;
+            /**
+             * Computed At
+             * Format: date-time
+             */
+            computed_at: string;
+            context: components["schemas"]["SeatContext"];
+            /** Corpus Checksum */
+            corpus_checksum: string;
+            /** Coverage Completeness */
+            coverage_completeness: string;
+            /** Covered Targets */
+            covered_targets: string[];
+            /** Excluded Allocations */
+            excluded_allocations: components["schemas"]["AllocationReason"][];
+            /** Included Allocations */
+            included_allocations: string[];
+            /** Lower Bound */
+            lower_bound: number | null;
+            /** Missing Targets */
+            missing_targets: string[];
+            /**
+             * Query Kind
+             * @enum {string}
+             */
+            query_kind: "pool_capacity" | "accessible_competition_capacity" | "dedicated_allocation" | "sum_dedicated_allocations" | "aggregate_capacity";
+            /** Query Scope */
+            query_scope: string;
+            /** Query Targets */
+            query_targets: string[];
+            /** Raw Pools */
+            raw_pools: components["schemas"]["RawPool"][];
+            /** Reasons */
+            reasons: string[];
+            /** Release Key */
+            release_key: string;
+            /**
+             * Rule Version
+             * @constant
+             */
+            rule_version: "seat-aggregation-v3";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "unknown" | "indeterminate" | "partial_lower_bound" | "conflict" | "not_applicable" | "invalid_context";
+            /** Uncertain Scope */
+            uncertain_scope: components["schemas"]["AllocationReason"][];
+            /** Union Completeness */
+            union_completeness: string;
+            /** Upper Bound */
+            upper_bound: number | null;
+            /** Value */
+            value: null;
+        };
+        /** SeatContext */
+        SeatContext: {
+            /**
+             * As Of
+             * Format: date
+             */
+            as_of: string;
+            /** Campaign Ref */
+            campaign_ref: string;
+            /** Funding Type Ref */
+            funding_type_ref?: ("budget" | "paid") | null;
+            /** Quota Type Ref */
+            quota_type_ref?: ("general_competition" | "special" | "separate" | "targeted") | null;
+        };
+        /** SeatRequest */
+        SeatRequest: {
+            /**
+             * As Of
+             * Format: date
+             */
+            as_of: string;
+            /** Campaign Ref */
+            campaign_ref: string;
+            /** Expected Release Key */
+            expected_release_key: string;
+            /** Funding Type Ref */
+            funding_type_ref?: ("budget" | "paid") | null;
+            /**
+             * Query Kind
+             * @enum {string}
+             */
+            query_kind: "pool_capacity" | "accessible_competition_capacity" | "dedicated_allocation" | "sum_dedicated_allocations" | "aggregate_capacity";
+            /** Quota Type Ref */
+            quota_type_ref?: ("general_competition" | "special" | "separate" | "targeted") | null;
+            /**
+             * Target Ids
+             * @description Unique v1 pool keys for pool_capacity, v1 offering keys otherwise.
+             */
+            target_ids: string[];
         };
         /** Source */
         Source: {
@@ -3312,6 +3458,74 @@ export interface operations {
             };
         };
     };
+    seats_api_v2_admissions_seats_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SeatRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    /** @description db2 */
+                    "X-DB-Mode"?: string;
+                    /** @description Catalog UUID or BMSTU compatibility release key */
+                    "X-Release-Id"?: string;
+                    /** @description Request correlation identifier */
+                    "X-Request-Id"?: string;
+                    /** @description SHA-256 of the catalog manifest, card source, or BMSTU bundle */
+                    "X-Source-Id"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeatAnswer"];
+                };
+            };
+            /** @description Campaign or target unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorEnvelope"];
+                };
+            };
+            /** @description Stale BMSTU publication */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorEnvelope"];
+                };
+            };
+            /** @description Invalid request or ambiguous seat context */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorEnvelope"];
+                };
+            };
+            /** @description Publication or database unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorEnvelope"];
+                };
+            };
+        };
+    };
     profiles_api_v2_prof_test_profiles_get: {
         parameters: {
             query?: never;
@@ -3326,11 +3540,11 @@ export interface operations {
                 headers: {
                     /** @description db2 */
                     "X-DB-Mode"?: string;
-                    /** @description Catalog UUID or BMSTU compatibility release key for profiles */
+                    /** @description Catalog UUID or BMSTU compatibility release key */
                     "X-Release-Id"?: string;
                     /** @description Request correlation identifier */
                     "X-Request-Id"?: string;
-                    /** @description SHA-256 of the catalog manifest, card source, or profile bundle */
+                    /** @description SHA-256 of the catalog manifest, card source, or BMSTU bundle */
                     "X-Source-Id"?: string;
                     [name: string]: unknown;
                 };
@@ -3370,11 +3584,11 @@ export interface operations {
                 headers: {
                     /** @description db2 */
                     "X-DB-Mode"?: string;
-                    /** @description Catalog UUID or BMSTU compatibility release key for profiles */
+                    /** @description Catalog UUID or BMSTU compatibility release key */
                     "X-Release-Id"?: string;
                     /** @description Request correlation identifier */
                     "X-Request-Id"?: string;
-                    /** @description SHA-256 of the catalog manifest, card source, or profile bundle */
+                    /** @description SHA-256 of the catalog manifest, card source, or BMSTU bundle */
                     "X-Source-Id"?: string;
                     [name: string]: unknown;
                 };
@@ -3454,11 +3668,11 @@ export interface operations {
                 headers: {
                     /** @description db2 */
                     "X-DB-Mode"?: string;
-                    /** @description Catalog UUID or BMSTU compatibility release key for profiles */
+                    /** @description Catalog UUID or BMSTU compatibility release key */
                     "X-Release-Id"?: string;
                     /** @description Request correlation identifier */
                     "X-Request-Id"?: string;
-                    /** @description SHA-256 of the catalog manifest, card source, or profile bundle */
+                    /** @description SHA-256 of the catalog manifest, card source, or BMSTU bundle */
                     "X-Source-Id"?: string;
                     [name: string]: unknown;
                 };
@@ -3542,11 +3756,11 @@ export interface operations {
                 headers: {
                     /** @description db2 */
                     "X-DB-Mode"?: string;
-                    /** @description Catalog UUID or BMSTU compatibility release key for profiles */
+                    /** @description Catalog UUID or BMSTU compatibility release key */
                     "X-Release-Id"?: string;
                     /** @description Request correlation identifier */
                     "X-Request-Id"?: string;
-                    /** @description SHA-256 of the catalog manifest, card source, or profile bundle */
+                    /** @description SHA-256 of the catalog manifest, card source, or BMSTU bundle */
                     "X-Source-Id"?: string;
                     [name: string]: unknown;
                 };
@@ -3627,11 +3841,11 @@ export interface operations {
                 headers: {
                     /** @description db2 */
                     "X-DB-Mode"?: string;
-                    /** @description Catalog UUID or BMSTU compatibility release key for profiles */
+                    /** @description Catalog UUID or BMSTU compatibility release key */
                     "X-Release-Id"?: string;
                     /** @description Request correlation identifier */
                     "X-Request-Id"?: string;
-                    /** @description SHA-256 of the catalog manifest, card source, or profile bundle */
+                    /** @description SHA-256 of the catalog manifest, card source, or BMSTU bundle */
                     "X-Source-Id"?: string;
                     [name: string]: unknown;
                 };
@@ -3716,11 +3930,11 @@ export interface operations {
                 headers: {
                     /** @description db2 */
                     "X-DB-Mode"?: string;
-                    /** @description Catalog UUID or BMSTU compatibility release key for profiles */
+                    /** @description Catalog UUID or BMSTU compatibility release key */
                     "X-Release-Id"?: string;
                     /** @description Request correlation identifier */
                     "X-Request-Id"?: string;
-                    /** @description SHA-256 of the catalog manifest, card source, or profile bundle */
+                    /** @description SHA-256 of the catalog manifest, card source, or BMSTU bundle */
                     "X-Source-Id"?: string;
                     [name: string]: unknown;
                 };
@@ -3804,11 +4018,11 @@ export interface operations {
                 headers: {
                     /** @description db2 */
                     "X-DB-Mode"?: string;
-                    /** @description Catalog UUID or BMSTU compatibility release key for profiles */
+                    /** @description Catalog UUID or BMSTU compatibility release key */
                     "X-Release-Id"?: string;
                     /** @description Request correlation identifier */
                     "X-Request-Id"?: string;
-                    /** @description SHA-256 of the catalog manifest, card source, or profile bundle */
+                    /** @description SHA-256 of the catalog manifest, card source, or BMSTU bundle */
                     "X-Source-Id"?: string;
                     [name: string]: unknown;
                 };
@@ -3892,11 +4106,11 @@ export interface operations {
                 headers: {
                     /** @description db2 */
                     "X-DB-Mode"?: string;
-                    /** @description Catalog UUID or BMSTU compatibility release key for profiles */
+                    /** @description Catalog UUID or BMSTU compatibility release key */
                     "X-Release-Id"?: string;
                     /** @description Request correlation identifier */
                     "X-Request-Id"?: string;
-                    /** @description SHA-256 of the catalog manifest, card source, or profile bundle */
+                    /** @description SHA-256 of the catalog manifest, card source, or BMSTU bundle */
                     "X-Source-Id"?: string;
                     [name: string]: unknown;
                 };

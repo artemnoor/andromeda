@@ -450,6 +450,24 @@
         "title": "AdmissionRoute",
         "type": "object"
       },
+      "AllocationReason": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "reason"
+        ],
+        "title": "AllocationReason",
+        "type": "object"
+      },
       "ApiError": {
         "additionalProperties": false,
         "properties": {
@@ -4274,6 +4292,63 @@
         "title": "Quantity",
         "type": "object"
       },
+      "RawPool": {
+        "properties": {
+          "evidence_refs": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Evidence Refs",
+            "type": "array"
+          },
+          "funding_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Funding Type"
+          },
+          "pool_capacity": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pool Capacity"
+          },
+          "pool_key": {
+            "title": "Pool Key",
+            "type": "string"
+          },
+          "quota_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quota Type"
+          }
+        },
+        "required": [
+          "pool_key",
+          "pool_capacity",
+          "funding_type",
+          "quota_type",
+          "evidence_refs"
+        ],
+        "title": "RawPool",
+        "type": "object"
+      },
       "ReleaseMetadataRecord": {
         "additionalProperties": false,
         "properties": {
@@ -4725,6 +4800,335 @@
           "status"
         ],
         "title": "SaveResultResponse",
+        "type": "object"
+      },
+      "SeatAnswer": {
+        "properties": {
+          "aggregation_status": {
+            "enum": [
+              "unknown",
+              "indeterminate",
+              "partial_lower_bound",
+              "conflict",
+              "not_applicable",
+              "invalid_context"
+            ],
+            "title": "Aggregation Status",
+            "type": "string"
+          },
+          "completeness": {
+            "title": "Completeness",
+            "type": "string"
+          },
+          "computed_at": {
+            "format": "date-time",
+            "title": "Computed At",
+            "type": "string"
+          },
+          "context": {
+            "$ref": "#/components/schemas/SeatContext"
+          },
+          "corpus_checksum": {
+            "title": "Corpus Checksum",
+            "type": "string"
+          },
+          "coverage_completeness": {
+            "title": "Coverage Completeness",
+            "type": "string"
+          },
+          "covered_targets": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Covered Targets",
+            "type": "array"
+          },
+          "excluded_allocations": {
+            "items": {
+              "$ref": "#/components/schemas/AllocationReason"
+            },
+            "title": "Excluded Allocations",
+            "type": "array"
+          },
+          "included_allocations": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Included Allocations",
+            "type": "array"
+          },
+          "lower_bound": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lower Bound"
+          },
+          "missing_targets": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Missing Targets",
+            "type": "array"
+          },
+          "query_kind": {
+            "enum": [
+              "pool_capacity",
+              "accessible_competition_capacity",
+              "dedicated_allocation",
+              "sum_dedicated_allocations",
+              "aggregate_capacity"
+            ],
+            "title": "Query Kind",
+            "type": "string"
+          },
+          "query_scope": {
+            "title": "Query Scope",
+            "type": "string"
+          },
+          "query_targets": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Query Targets",
+            "type": "array"
+          },
+          "raw_pools": {
+            "items": {
+              "$ref": "#/components/schemas/RawPool"
+            },
+            "title": "Raw Pools",
+            "type": "array"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
+          },
+          "release_key": {
+            "title": "Release Key",
+            "type": "string"
+          },
+          "rule_version": {
+            "const": "seat-aggregation-v3",
+            "title": "Rule Version",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "unknown",
+              "indeterminate",
+              "partial_lower_bound",
+              "conflict",
+              "not_applicable",
+              "invalid_context"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "uncertain_scope": {
+            "items": {
+              "$ref": "#/components/schemas/AllocationReason"
+            },
+            "title": "Uncertain Scope",
+            "type": "array"
+          },
+          "union_completeness": {
+            "title": "Union Completeness",
+            "type": "string"
+          },
+          "upper_bound": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upper Bound"
+          },
+          "value": {
+            "title": "Value",
+            "type": "null"
+          }
+        },
+        "required": [
+          "release_key",
+          "corpus_checksum",
+          "rule_version",
+          "computed_at",
+          "query_kind",
+          "query_scope",
+          "query_targets",
+          "context",
+          "status",
+          "aggregation_status",
+          "value",
+          "lower_bound",
+          "upper_bound",
+          "completeness",
+          "coverage_completeness",
+          "union_completeness",
+          "included_allocations",
+          "excluded_allocations",
+          "uncertain_scope",
+          "covered_targets",
+          "missing_targets",
+          "reasons",
+          "raw_pools"
+        ],
+        "title": "SeatAnswer",
+        "type": "object"
+      },
+      "SeatContext": {
+        "additionalProperties": false,
+        "properties": {
+          "as_of": {
+            "format": "date",
+            "title": "As Of",
+            "type": "string"
+          },
+          "campaign_ref": {
+            "maxLength": 256,
+            "minLength": 1,
+            "pattern": "^[^\\s\\x00-\\x1f]+$",
+            "title": "Campaign Ref",
+            "type": "string"
+          },
+          "funding_type_ref": {
+            "anyOf": [
+              {
+                "enum": [
+                  "budget",
+                  "paid"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Funding Type Ref"
+          },
+          "quota_type_ref": {
+            "anyOf": [
+              {
+                "enum": [
+                  "general_competition",
+                  "special",
+                  "separate",
+                  "targeted"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quota Type Ref"
+          }
+        },
+        "required": [
+          "campaign_ref",
+          "as_of"
+        ],
+        "title": "SeatContext",
+        "type": "object"
+      },
+      "SeatRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "as_of": {
+            "format": "date",
+            "title": "As Of",
+            "type": "string"
+          },
+          "campaign_ref": {
+            "maxLength": 256,
+            "minLength": 1,
+            "pattern": "^[^\\s\\x00-\\x1f]+$",
+            "title": "Campaign Ref",
+            "type": "string"
+          },
+          "expected_release_key": {
+            "maxLength": 256,
+            "minLength": 1,
+            "pattern": "^[^\\s\\x00-\\x1f]+$",
+            "title": "Expected Release Key",
+            "type": "string"
+          },
+          "funding_type_ref": {
+            "anyOf": [
+              {
+                "enum": [
+                  "budget",
+                  "paid"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Funding Type Ref"
+          },
+          "query_kind": {
+            "enum": [
+              "pool_capacity",
+              "accessible_competition_capacity",
+              "dedicated_allocation",
+              "sum_dedicated_allocations",
+              "aggregate_capacity"
+            ],
+            "title": "Query Kind",
+            "type": "string"
+          },
+          "quota_type_ref": {
+            "anyOf": [
+              {
+                "enum": [
+                  "general_competition",
+                  "special",
+                  "separate",
+                  "targeted"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quota Type Ref"
+          },
+          "target_ids": {
+            "description": "Unique v1 pool keys for pool_capacity, v1 offering keys otherwise.",
+            "items": {
+              "maxLength": 256,
+              "minLength": 1,
+              "pattern": "^[^\\s\\x00-\\x1f]+$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Target Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "campaign_ref",
+          "as_of",
+          "query_kind",
+          "target_ids",
+          "expected_release_key"
+        ],
+        "title": "SeatRequest",
         "type": "object"
       },
       "Source": {
@@ -8013,6 +8417,104 @@
         "summary": "Tuition"
       }
     },
+    "/api/v2/admissions/seats": {
+      "post": {
+        "description": "Evaluate one seat question. Raw pools are source assertions only.\n\nRequest one funding and quota category per capacity question. The BMSTU\npublication has no independent completeness proof for an exact aggregate.",
+        "operationId": "seats_api_v2_admissions_seats_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SeatRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeatAnswer"
+                }
+              }
+            },
+            "description": "Successful Response",
+            "headers": {
+              "X-DB-Mode": {
+                "description": "db2",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Release-Id": {
+                "description": "Catalog UUID or BMSTU compatibility release key",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "Request correlation identifier",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Source-Id": {
+                "description": "SHA-256 of the catalog manifest, card source, or BMSTU bundle",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Campaign or target unavailable"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Stale BMSTU publication"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid request or ambiguous seat context"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Publication or database unavailable"
+          }
+        },
+        "summary": "Seats",
+        "tags": [
+          "DB 2.0"
+        ]
+      }
+    },
     "/api/v2/prof-test/profiles": {
       "get": {
         "description": "Read provisional title-based profiles for the active v1 BMSTU release.",
@@ -8035,7 +8537,7 @@
                 }
               },
               "X-Release-Id": {
-                "description": "Catalog UUID or BMSTU compatibility release key for profiles",
+                "description": "Catalog UUID or BMSTU compatibility release key",
                 "schema": {
                   "type": "string"
                 }
@@ -8047,7 +8549,7 @@
                 }
               },
               "X-Source-Id": {
-                "description": "SHA-256 of the catalog manifest, card source, or profile bundle",
+                "description": "SHA-256 of the catalog manifest, card source, or BMSTU bundle",
                 "schema": {
                   "type": "string"
                 }
@@ -8199,7 +8701,7 @@
                 }
               },
               "X-Release-Id": {
-                "description": "Catalog UUID or BMSTU compatibility release key for profiles",
+                "description": "Catalog UUID or BMSTU compatibility release key",
                 "schema": {
                   "type": "string"
                 }
@@ -8211,7 +8713,7 @@
                 }
               },
               "X-Source-Id": {
-                "description": "SHA-256 of the catalog manifest, card source, or profile bundle",
+                "description": "SHA-256 of the catalog manifest, card source, or BMSTU bundle",
                 "schema": {
                   "type": "string"
                 }
@@ -8317,7 +8819,7 @@
                 }
               },
               "X-Release-Id": {
-                "description": "Catalog UUID or BMSTU compatibility release key for profiles",
+                "description": "Catalog UUID or BMSTU compatibility release key",
                 "schema": {
                   "type": "string"
                 }
@@ -8329,7 +8831,7 @@
                 }
               },
               "X-Source-Id": {
-                "description": "SHA-256 of the catalog manifest, card source, or profile bundle",
+                "description": "SHA-256 of the catalog manifest, card source, or BMSTU bundle",
                 "schema": {
                   "type": "string"
                 }
@@ -8445,7 +8947,7 @@
                 }
               },
               "X-Release-Id": {
-                "description": "Catalog UUID or BMSTU compatibility release key for profiles",
+                "description": "Catalog UUID or BMSTU compatibility release key",
                 "schema": {
                   "type": "string"
                 }
@@ -8457,7 +8959,7 @@
                 }
               },
               "X-Source-Id": {
-                "description": "SHA-256 of the catalog manifest, card source, or profile bundle",
+                "description": "SHA-256 of the catalog manifest, card source, or BMSTU bundle",
                 "schema": {
                   "type": "string"
                 }
@@ -8574,7 +9076,7 @@
                 }
               },
               "X-Release-Id": {
-                "description": "Catalog UUID or BMSTU compatibility release key for profiles",
+                "description": "Catalog UUID or BMSTU compatibility release key",
                 "schema": {
                   "type": "string"
                 }
@@ -8586,7 +9088,7 @@
                 }
               },
               "X-Source-Id": {
-                "description": "SHA-256 of the catalog manifest, card source, or profile bundle",
+                "description": "SHA-256 of the catalog manifest, card source, or BMSTU bundle",
                 "schema": {
                   "type": "string"
                 }
@@ -8717,7 +9219,7 @@
                 }
               },
               "X-Release-Id": {
-                "description": "Catalog UUID or BMSTU compatibility release key for profiles",
+                "description": "Catalog UUID or BMSTU compatibility release key",
                 "schema": {
                   "type": "string"
                 }
@@ -8729,7 +9231,7 @@
                 }
               },
               "X-Source-Id": {
-                "description": "SHA-256 of the catalog manifest, card source, or profile bundle",
+                "description": "SHA-256 of the catalog manifest, card source, or BMSTU bundle",
                 "schema": {
                   "type": "string"
                 }
@@ -8851,7 +9353,7 @@
                 }
               },
               "X-Release-Id": {
-                "description": "Catalog UUID or BMSTU compatibility release key for profiles",
+                "description": "Catalog UUID or BMSTU compatibility release key",
                 "schema": {
                   "type": "string"
                 }
@@ -8863,7 +9365,7 @@
                 }
               },
               "X-Source-Id": {
-                "description": "SHA-256 of the catalog manifest, card source, or profile bundle",
+                "description": "SHA-256 of the catalog manifest, card source, or BMSTU bundle",
                 "schema": {
                   "type": "string"
                 }
@@ -8984,7 +9486,7 @@
                 }
               },
               "X-Release-Id": {
-                "description": "Catalog UUID or BMSTU compatibility release key for profiles",
+                "description": "Catalog UUID or BMSTU compatibility release key",
                 "schema": {
                   "type": "string"
                 }
@@ -8996,7 +9498,7 @@
                 }
               },
               "X-Source-Id": {
-                "description": "SHA-256 of the catalog manifest, card source, or profile bundle",
+                "description": "SHA-256 of the catalog manifest, card source, or BMSTU bundle",
                 "schema": {
                   "type": "string"
                 }

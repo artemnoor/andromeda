@@ -4,6 +4,7 @@ import { safeExternalUrl } from "./model";
 import { minimumLabel, requirementApplicantCategory, requirementIdentity, scopedRequirements } from "./admission-requirement-scope";
 import { admissionCampaign } from "./admission-campaign";
 import { db2 } from "@/shared/api/mode";
+import type { SeatReview } from "./seat-review";
 
 type CampaignDto = ApiSchemas["AdmissionCampaignRecord"];
 type OfferingDto = ApiSchemas["AdmissionOfferingRecord"];
@@ -18,6 +19,7 @@ type TuitionDto = ApiSchemas["TuitionRecord"];
 const OFFICIAL_ORDER_LIST_URL = "https://priem.bmstu.ru/list/orders";
 
 export interface ProgramAdmissionData {
+  readonly seatReviews?: Partial<Record<"budget" | "paid", SeatReview>>;
   readonly releaseKey: string;
   readonly campaigns: readonly CampaignDto[];
   readonly offerings: readonly OfferingDto[];
@@ -31,6 +33,7 @@ export interface ProgramAdmissionData {
 }
 
 export interface AdmissionMetric {
+  readonly review?: SeatReview;
   readonly label: string;
   readonly value: string;
   readonly note: string | null;
@@ -299,7 +302,7 @@ function relatedUnresolvedOfferings(
   ));
 }
 
-function selectRelatedPools(
+export function selectRelatedPools(
   program: CatalogProgram,
   pools: readonly PoolDto[],
   offerings: readonly OfferingDto[],
@@ -579,6 +582,7 @@ export function buildAdmissionSummary(program: CatalogProgram, data: ProgramAdmi
       label: db2 ? fundingLabel(funding) + " · общий конкурс" : label,
       value: metric.value,
       note: metric.note,
+      ...(db2 && data.seatReviews?.[funding] && { review: data.seatReviews[funding] }),
       sourceUrl: db2 && sources.size > 1 ? null : [...sources].find(Boolean) ?? null,
       numericValue: metric.numericValue ?? null,
     };

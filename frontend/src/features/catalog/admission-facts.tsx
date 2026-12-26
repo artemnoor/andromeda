@@ -6,6 +6,7 @@ import { ProgramIdentity, programIdentityText } from "./program-identity";
 import { DepartmentCode } from "@/shared/ui/department-badge";
 import { subjectLabel, type AdmissionSummary } from "./admission-model";
 import { db2 } from "@/shared/api/mode";
+import type { SeatReview } from "./seat-review";
 import { directionScopeNote, minimumLabel, multipleConditions } from "./admission-requirement-scope";
 import { ENROLLMENT_ROWS, SCORE_ROWS, enrollmentCell, scoreCell } from "./admission-table-model";
 import styles from "./admission-facts.module.css";
@@ -80,6 +81,18 @@ export function RelatedAdmissionPlaces({ summary }: { summary: AdmissionSummary 
   </aside>;
 }
 
+function SeatExplanation({ review }: { review: SeatReview }) {
+  const [year, month, day] = review.asOf.split("-");
+  return <details className={styles.review}>
+    <summary>Как проверены места</summary>
+    <p>Последняя сверка с источником {day}.{month}.{year}. Число пулов в проверке — {review.poolCount}.</p>
+    <p>{review.scope === "undated" ? "Срок действия сведений не указан. Вместимость приведена по исходной строке."
+      : "Данных недостаточно для подтверждения общей вместимости."}</p>
+    <p>{review.distribution === "not-stated" ? "Отдельного распределения по программам в источнике нет."
+      : "Общую вместимость конкурса нельзя приписать одной программе."}</p>
+  </details>;
+}
+
 export function AdmissionPlacesTable({ columns, year }: { columns: readonly AdmissionColumn[]; year: number }) {
   const matchesYear = (column: AdmissionColumn) => !db2 || !column.summary || column.summary.year === year;
   return <section className={styles.section} aria-label={`План мест приёма · ${year}`}>
@@ -94,6 +107,7 @@ export function AdmissionPlacesTable({ columns, year }: { columns: readonly Admi
           <strong>{!column.summary ? "Не удалось загрузить" : fact?.value === "—" || !fact ? "Не подтверждено" : fact.value}</strong>
           <span>{column.summary?.seatScope}</span>
           {fact?.note ? <span>{fact.note}</span> : null}
+          {db2 && fact?.review ? <SeatExplanation review={fact.review} /> : null}
           {fact?.sourceUrl ? <Source href={fact.sourceUrl} /> : null}
         </div></td>;
       })}</tr>)}</tbody>

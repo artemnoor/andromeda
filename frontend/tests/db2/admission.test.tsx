@@ -11,18 +11,18 @@ import { RecommendationCard } from "@/features/prof-test/prof-test-page";
 import type { RankedCareerProfile } from "@/features/prof-test/model";
 import type { RequirementDto } from "@/shared/api/client";
 
-const api = vi.hoisted(() => ({ campaigns: vi.fn(), requirements: vi.fn() }));
+const api = vi.hoisted(() => ({ campaigns: vi.fn(), requirements: vi.fn(), active: vi.fn() }));
 vi.mock("@/shared/api/client", async importOriginal => {
   const empty = async () => ({ items: [] });
   return {
     ...await importOriginal<typeof import("@/shared/api/client")>(),
-    assertSingleRelease: vi.fn(), getCampaigns: api.campaigns, getRequirements: api.requirements,
+    assertSingleRelease: vi.fn(), getActiveRelease: api.active, getCampaigns: api.campaigns, getRequirements: api.requirements,
     getCampaignCalendar: empty, getCampaignOfferings: empty, getPlaceQuotas: empty,
     getCompetitionPools: empty, getStatistics: empty, getTuition: empty,
   };
 });
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.clearAllMocks(); });
 const campaign = (year: number, external_key = String(year)) => ({ campaign_kind: "admission", year, external_key });
 const appendix = "0d1820ede1e3ceaaab7109f3cb32ac723c9b5e3634d68100d74c87e514ed1afd";
 function rule(page: number, minimum: string | null, campaign_key = "2027") {
@@ -34,6 +34,7 @@ function rule(page: number, minimum: string | null, campaign_key = "2027") {
 }
 
 async function show(releaseKey: string, campaigns: ReturnType<typeof campaign>[], rules: RequirementDto[], verified = true) {
+  api.active.mockResolvedValue({ release_key: releaseKey });
   api.campaigns.mockResolvedValue({ items: campaigns, releaseKey });
   api.requirements.mockResolvedValue({ items: rules, releaseKey });
   const program = {
@@ -128,4 +129,16 @@ it("treats identical conditions with separate citations as a single set in both 
   expect(summary.requirements).toHaveLength(1);
   expect(summary.requirements[0]?.sourceRecordCount).toBe(2);
   expect(article).toHaveTextContent("минимумы пройдены");
+});
+
+it("rechecks the publication on a fulfilled admission cache hit", async () => {
+  const request = { expectedReleaseKey: "withdrawal-check" };
+  const program = { external_key: "cached" } as CatalogProgram;
+  api.campaigns.mockResolvedValue({ items: [], releaseKey: request.expectedReleaseKey });
+  api.active.mockResolvedValueOnce({ release_key: request.expectedReleaseKey });
+  await expect(getProgramAdmission(program, request)).resolves.toMatchObject({ releaseKey: request.expectedReleaseKey });
+  api.active.mockRejectedValueOnce(new Error("Publication withdrawn"));
+  await expect(getProgramAdmission(program, request)).rejects.toThrow("Publication withdrawn");
+  expect(api.campaigns).toHaveBeenCalledTimes(1);
+  expect(api.active).toHaveBeenCalledTimes(2);
 });

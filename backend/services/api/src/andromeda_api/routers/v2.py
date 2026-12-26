@@ -11,6 +11,11 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from andromeda_api.application.queries import ApiReadError
+from andromeda_api.application.seat_aggregation import (
+    SeatAnswer,
+    SeatRequest,
+    answer_seats,
+)
 from andromeda_api.dependencies.db2 import compat_reader, emission, portal, trace
 
 trace_headers = {
@@ -18,8 +23,8 @@ trace_headers = {
     for name, description in {
         "X-DB-Mode": "db2",
         "X-Request-Id": "Request correlation identifier",
-        "X-Release-Id": "Catalog UUID or BMSTU compatibility release key for profiles",
-        "X-Source-Id": "SHA-256 of the catalog manifest, card source, or profile bundle",
+        "X-Release-Id": "Catalog UUID or BMSTU compatibility release key",
+        "X-Source-Id": "SHA-256 of the catalog manifest, card source, or BMSTU bundle",
     }.items()
 }
 router = APIRouter(
@@ -379,3 +384,26 @@ router.include_router(programs)
 def profiles(reader: Annotated[object, Depends(compat_reader)]) -> ProfileSnapshot:
     """Read provisional title-based profiles for the active v1 BMSTU release."""
     return {**reader.get("profiles", "current"), "release": reader.metadata}
+
+
+@router.post(
+    "/admissions/seats",
+    response_model_exclude_unset=True,
+    responses={
+        status: {"model": ApiErrorEnvelope, "description": description}
+        for status, description in {
+            404: "Campaign or target unavailable",
+            409: "Stale BMSTU publication",
+            422: "Invalid request or ambiguous seat context",
+        }.items()
+    },
+)
+def seats(
+    data: SeatRequest, reader: Annotated[object, Depends(compat_reader)]
+) -> SeatAnswer:
+    """Evaluate one seat question. Raw pools are source assertions only.
+
+    Request one funding and quota category per capacity question. The BMSTU
+    publication has no independent completeness proof for an exact aggregate.
+    """
+    return answer_seats(reader, data)
