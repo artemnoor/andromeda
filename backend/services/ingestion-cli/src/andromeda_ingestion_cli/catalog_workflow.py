@@ -28,6 +28,7 @@ class _Parser(argparse.ArgumentParser):
 def _arguments(argv):
     parser = _Parser(prog="andromeda-bmstu db2-catalog", allow_abbrev=False)
     actions = parser.add_subparsers(dest="action", required=True)
+    actions.add_parser("head", allow_abbrev=False)
     for action in ("stage", "diff", "review", "commit"):
         sub = actions.add_parser(action, allow_abbrev=False)
         if action == "commit":
@@ -153,6 +154,9 @@ def _compare(reader, proposed, release):
     try:
         current = reader.program(key)
     except PortalError as error:
+        if error.status_code == 409 and error.code == "stale_release":
+            # The base is locked. The plan, not the catalogue cursor, is stale.
+            return {"id": key, "status": "stale_curriculum", "changed_fields": None}
         if error.status_code != 404:
             raise
         return {"id": key, "status": "not_visible", "changed_fields": None}
@@ -172,6 +176,10 @@ def _compare(reader, proposed, release):
 
 
 def _run(args):
+    if args.action == "head":
+        dsn, group, token = _credentials("reader")
+        with transaction(dsn, group) as db:
+            return Portal(db, token).publication_base()
     if args.action == "commit":
         dsn, group, token = _credentials("editor")
         with transaction(dsn, group) as db:
@@ -199,7 +207,7 @@ def _run(args):
         if digest != args.sha256:
             raise _Rejected("digest_mismatch")
         reader = Portal(db, token)
-        base = reader.catalog(limit=1, expected_release_id=args.expected)
+        base = reader.publication_base(expected_release_id=args.expected)
         if base["release_id"] != str(args.expected):
             raise _Rejected("stale_release")
         result = {"release_id": base["release_id"], "sha256": digest}

@@ -125,6 +125,15 @@ class Portal:
         except psycopg.Error as error:
             raise _translate(error) from None
 
+    def publication_base(self, expected_release_id=None):
+        """Read only the latest publication ID, including during catalog repair."""
+        expected = (
+            _identifier(expected_release_id)
+            if expected_release_id is not None
+            else None
+        )
+        return self._read_call("SELECT portal.publication_base(%s,%s)", expected)
+
     def catalog(
         self,
         q=None,

@@ -94,7 +94,7 @@ The lab has separate logins for each role. Never print the values.
 | Action | DSN variable | Token variable | Lab session |
 |---|---|---|---|
 | stage | `ANDROMEDA_DB2_IMPORTER_DSN` | `ANDROMEDA_DB2_IMPORTER_TOKEN` | importer |
-| diff and base check for review | `ANDROMEDA_DB2_DSN` | `ANDROMEDA_DB2_PUBLIC_TOKEN` | public with the reader login |
+| head, diff and base check for review | `ANDROMEDA_DB2_DSN` | `ANDROMEDA_DB2_PUBLIC_TOKEN` | public with the reader login |
 | review decision | `ANDROMEDA_DB2_REVIEWER_DSN` | `ANDROMEDA_DB2_REVIEWER_TOKEN` | reviewer |
 | commit | `ANDROMEDA_DB2_EDITOR_DSN` | `ANDROMEDA_DB2_EDITOR_TOKEN` | editor |
 
@@ -114,6 +114,9 @@ It excludes envelope IDs and file formatting.
 
 As reader, set `$sha` from that receipt and `$expected` to the active catalogue
 `release_id` from `GET /api/v2/programs` on this lab. Keep that UUID for all steps.
+If a plan changed and the catalogue returns 503, read just the release UUID
+under the same reader grants with `& $tool db2-catalog head`. A successful head
+check says nothing about availability of any card or list.
 
 ```powershell
 & $tool db2-catalog diff --packet $packet --sha256 $sha --expected $expected
@@ -124,6 +127,10 @@ locators, editorial corrections and linked plan versions. Equivalent source
 timestamps compare equal. `unchanged` applies only to these visible fields.
 Private observation and decision IDs remain covered by the packet digest.
 `not_visible` (404) can include withdrawn cards and does not establish absence.
+When a curriculum has changed, `stale_curriculum` means the current card
+cannot be compared. Ask the authorized auditor to verify the historical card
+against the source. Publish the new curriculum and include all affected cards
+in the reviewed delivery. No stale card is returned by this command.
 The comparison alone cannot establish that the database accepted the packet.
 
 ### Review and commit

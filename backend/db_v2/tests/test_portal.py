@@ -985,7 +985,7 @@ def test_rejected_draft_does_not_reserve_an_observation(db):
     assert exc.value.receipt["issue"] == "ambiguous_source"
 
 
-def test_published_curriculum_belongs_to_a_typed_program_route(db):
+def _published_plan(db):
     import json
     from datetime import datetime
     from hashlib import sha256
@@ -1077,7 +1077,15 @@ def test_published_curriculum_belongs_to_a_typed_program_route(db):
     card.update(
         edition_id=receipt["editions"][0]["id"], curriculum_release=published["release"]
     )
-    release = lab.install()
+    lab.initial = lab.install()
+    return lab, source
+
+
+def test_published_curriculum_belongs_to_a_typed_program_route(db):
+    lab, _ = _published_plan(db)
+    row = lab.rows[0]
+    doc = row["source"]
+    release = lab.initial
     answer = lab.reader.program(lab.id)
     assert answer == lab.editor.history(lab.id, release)
     assert answer["route"] == row["route"]
@@ -1089,6 +1097,87 @@ def test_published_curriculum_belongs_to_a_typed_program_route(db):
     with pytest.raises(QuarantinedExtract) as mismatch:
         rebind(lab, [invalid])
     assert mismatch.value.receipt["issue"] == "invalid_route"
+
+
+@pytest.mark.parametrize("restricted", [False, True])
+def test_catalog_never_silently_drops_a_plan_from_issued_pages(db, restricted):
+    from dataclasses import replace
+    from hashlib import sha256
+
+    from andromeda_db2.curriculum import CurriculumClient
+
+    lab, source = _published_plan(db)
+    other = Lab(db, "before")
+    prior = other.install(lab.initial)
+    if restricted:
+        Lab(db, "hidden")
+    with db.admin() as root:
+        insert_grant(
+            root,
+            organization_id=other.org,
+            actor_id=lab.keys["reader"]["actor_id"],
+            module_scope="explicit:portal",
+            release_scope="unrestricted",
+            data_status_scope="explicit:public",
+        )
+    complete = lab.reader.catalog()
+    assert [r["id"] for r in complete["items"]] == ["before-a", "before-b", lab.id]
+    first = lab.reader.catalog(limit=2)
+    cursor = {"after": first["next_after"], "expected_release_id": prior, "limit": 2}
+    assert [r["id"] for r in lab.reader.catalog(**cursor)["items"]] == [lab.id]
+    unaffected = other.reader.catalog()
+    original = lab.reader.program(lab.id)
+    data = b"New evidence awaiting review"
+    document = replace(
+        source,
+        source_key="evidence",
+        payload=data,
+        expected_sha256=sha256(data).hexdigest(),
+    )
+    with db.connect("importer", autocommit=True) as conn:
+        intake = CurriculumClient(conn, lab.keys["importer"]["token"], lab.org)
+        with ExitStack() as stack:
+            portal = Portal(
+                db.role_dsns["reader"], lab.keys["reader"]["token"], read_lifetime=stack
+            )
+            assert portal.catalog(**cursor)["release_id"] == prior
+            conn.execute("SET lock_timeout='250ms'")
+            with pytest.raises(psycopg.errors.LockNotAvailable):
+                intake.deliver("evidence", document)
+        assert intake.deliver("evidence", document)["status"] == "accepted"
+    # No stale rows or partial facets may masquerade as the original release.
+    for params in (cursor, {}, {"organization": "before"}, {"q": "absent"}):
+        error(503, lab.reader.catalog, **params)
+    error(409, lab.reader.program, lab.id)
+    error(409, lab.reader.catalog, expected_release_id=uuid4())
+    assert lab.editor.history(lab.id, prior) == original
+    assert other.reader.catalog() == unaffected
+    assert lab.reader.publication_base(prior)["release_id"] == prior
+    error(409, lab.reader.publication_base, uuid4())
+    with db.connect("editor", autocommit=True) as conn:
+        next_plan = CurriculumClient(
+            conn, lab.keys["editor"]["token"], lab.org
+        ).publish(2)
+    assert next_plan["status"] == "published"
+    error(503, lab.reader.catalog, **cursor)
+    lab.bound[0]["curriculum_release"] = next_plan["release"]
+    current = lab.install(prior)
+    assert lab.reader.catalog()["release_id"] == current
+    assert [r["id"] for r in lab.reader.catalog()["items"]] == [
+        "before-a",
+        "before-b",
+        lab.id,
+    ]
+    assert (
+        lab.reader.program(lab.id)["plan"]["elements"] == original["plan"]["elements"]
+    )
+    assert lab.editor.history(lab.id, prior) == original
+    error(409, lab.reader.catalog, **cursor)
+    revoked = lab.editor.revoke(lab.id, current, uuid4())["release_id"]
+    assert lab.reader.catalog()["release_id"] == revoked
+    assert [r["id"] for r in lab.reader.catalog()["items"]] == ["before-a", "before-b"]
+    error(404, lab.reader.program, lab.id)
+    assert lab.editor.history(lab.id, prior) == original
 
 
 @pytest.mark.parametrize("reason", ["invalid_exam", "unknown_education_level"])

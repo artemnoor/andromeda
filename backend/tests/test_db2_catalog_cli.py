@@ -88,7 +88,7 @@ def lab(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(workflow, "transaction", transaction)
     monkeypatch.setattr(workflow, "Portal", portal)
     reader = portals[workflow.ROLE_READER]
-    reader.catalog.return_value = {"release_id": str(release)}
+    reader.publication_base.return_value = {"release_id": str(release)}
     reviewer = portals[workflow.ROLE_REVIEWER]
     reviewer.review.return_value = str(decision)
 
@@ -103,9 +103,9 @@ def lab(tmp_path, monkeypatch, capsys):
                 "--command",
                 str(command),
             ]
-        else:
+        elif action != "head":
             args += ["--packet", str(packet)]
-        if action != "stage":
+        if action not in ("stage", "head"):
             args += ["--expected", str(release)]
         if action in ("diff", "review"):
             args += ["--sha256", digest]
@@ -165,13 +165,29 @@ def test_commit_uses_exact_precondition_and_command(lab):
     ]
 
 
+def test_head_only_returns_an_id_and_does_not_read_an_incoherent_catalog(lab):
+    assert lab.invoke("head") == {"release_id": str(lab.release)}
+    lab.reader.publication_base.assert_called_once_with()
+    lab.reader.program.assert_not_called()
+    lab.reader.catalog.assert_not_called()
+
+
+def test_stale_plan_is_not_comparable_and_never_reported_as_absent(lab):
+    lab.reader.program.side_effect = workflow.PortalError(409, "stale_release")
+    assert lab.invoke("diff")["items"] == [
+        {"id": "one", "status": "stale_curriculum", "changed_fields": None}
+    ]
+    lab.reader.program.side_effect = workflow.PortalError(403, "permission_denied")
+    assert lab.invoke("diff", code=1) == {"error": "permission_denied"}
+
+
 def test_reader_remains_open_through_independent_review(lab):
     assert lab.invoke("review") == {
         "release_id": str(lab.release),
         "sha256": lab.digest,
         "decision_id": str(lab.decision),
     }
-    lab.reader.catalog.assert_called_once_with(limit=1, expected_release_id=lab.release)
+    lab.reader.publication_base.assert_called_once_with(expected_release_id=lab.release)
     lab.reviewer.review.assert_called_once_with(
         lab.org, lab.delivery, lab.digest, "Checked source"
     )
@@ -249,13 +265,13 @@ def test_wrong_digest_aborts_transaction(lab, action):
     lab.connections[workflow.ROLE_READER].digest = "a" * 64
     assert lab.invoke(action, code=2) == {"error": "digest_mismatch"}
     assert lab.events[-1][0] == "rollback"
-    lab.reader.catalog.assert_not_called()
+    lab.reader.publication_base.assert_not_called()
     lab.reviewer.review.assert_not_called()
 
 
 @pytest.mark.parametrize("action", ["review", "diff"])
 def test_head_change_rejected_before_review(lab, action):
-    lab.reader.catalog.side_effect = workflow.PortalError(409, "stale_release")
+    lab.reader.publication_base.side_effect = workflow.PortalError(409, "stale_release")
     assert lab.invoke(action, code=1) == {"error": "stale_release"}
     lab.reviewer.review.assert_not_called()
 

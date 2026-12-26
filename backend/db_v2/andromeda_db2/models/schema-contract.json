@@ -29,7 +29,8 @@
     "0025_portal",
     "0026_compat",
     "0027_review",
-    "0028_offer_identity"
+    "0028_offer_identity",
+    "0029_catalog_coherence"
   ],
   "create_all_policy": "forbidden_for_deployment",
   "orm_scope": [

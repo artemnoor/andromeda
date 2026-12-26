@@ -1,6 +1,6 @@
 # Andromeda DB 2.0 — isolated physical implementation
 
-## Integration RC · 0.4.0rc2 · 0028_offer_identity
+## Integration RC · 0.4.0rc3 · 0029_catalog_coherence
 
 [Install the application, run acceptance and restore a local backup](INTEGRATION.ru.md).
 The SDK and four additional migrations provide the reviewed university catalogue,
