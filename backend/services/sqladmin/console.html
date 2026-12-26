@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% if login %}Вход{% else %}{{ title }}{% endif %} · Андромеда SQLAdmin</title>
+  <style>
+    * {box-sizing:border-box}
+    body {margin:0; color:#172947; background:#f4f6fb; font:1rem/1.5 system-ui,sans-serif}
+    main,header {padding:1.2rem clamp(1rem,4vw,4rem)}
+    header {background:#132849; color:white; justify-content:space-between}
+    header,nav,form,.pages {display:flex; align-items:center; flex-wrap:wrap; gap:.6rem}
+    a {color:#174a96; text-underline-offset:.2em}
+    nav a,button,input {padding:.45rem .8rem; border-radius:.35rem; font:inherit}
+    nav a[aria-current],button {background:#1758aa; color:white; text-decoration:none}
+    button {border:1px solid #96b1d6; cursor:pointer}
+    input {border:1px solid #738398; max-width:100%}
+    .sign-in {max-width:23rem; margin:8vh auto}
+    .sign-in label,.sign-in input {width:100%}
+    code {overflow-wrap:anywhere}
+    .grid {overflow:auto; background:white; max-height:60vh}
+    table {border-collapse:collapse; width:100%; text-align:left}
+    td,th {min-width:9rem; padding:.7rem; border-bottom:1px solid #d5dce9; vertical-align:top}
+    th {background:#e5edf8; position:sticky; top:0}
+    td:first-child {min-width:15rem; overflow-wrap:anywhere; font: .9rem/1.5 monospace}
+    tr:hover {background:#f1f7ff}
+    [role=alert] {color:#942622}
+  </style>
+</head>
+<body>
+<header>
+  <strong>Андромеда · SQLAdmin</strong>
+  {% if not login %}<form action="/console/logout" method="post"><button>Выйти</button></form>{% endif %}
+</header>
+<main>
+{% if login %}
+  <section class="sign-in">
+    <h1>Вход в консоль</h1>
+    {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+    <form method="post" action="/console/login">
+      <label>Имя пользователя<input name="username" autocomplete="username" required></label>
+      <label>Пароль<input name="password" type="password" autocomplete="current-password" maxlength="256" required></label>
+      <button>Войти</button>
+    </form>
+  </section>
+{% else %}
+  <nav aria-label="Разделы">
+  {% for path, entry in menu.items() %}
+    <a href="/console/{{ path }}/list"{% if path == slug %} aria-current="page"{% endif %}>{{ entry[1] }}</a>
+  {% endfor %}
+  </nav>
+  <h1>{{ title }}</h1>
+  <p>МГТУ · DB 2.0 · Проекция v1 · Только чтение</p>
+  {% if error %}
+    <p role="alert">{{ error }}</p>
+  {% else %}
+    <p>Выпуск <code>{{ release }}</code></p>
+    {% if not table %}
+      <p>Закрытый реестр исходных артефактов недоступен в проекции v1.</p>
+    {% else %}
+      <form method="get" role="search">
+        <label>Поиск по таблице <input name="search" type="search" value="{{ table.search }}" maxlength="200"></label>
+        <input type="hidden" name="sortBy" value="{{ table.sort }}">
+        <input type="hidden" name="sort" value="{{ table.direction }}">
+        <button>Найти</button>
+        <a href="/console/{{ slug }}/list">Сбросить</a>
+      </form>
+      <p class="pages">Найдено {{ table.total }} · Страница {{ table.page }}
+        {% if table.previous %}<a href="{{ table.previous }}">Назад</a>{% endif %}
+        {% if table.following %}<a href="{{ table.following }}">Далее</a>{% endif %}
+      </p>
+      <div class="grid" tabindex="0" role="region" aria-label="{{ title }}">
+        <table aria-label="{{ title }}">
+          <thead><tr>
+          {% for field in table.columns %}
+            {% set active = field == table.sort %}
+            <th scope="col"{% if active %} aria-sort="{{ 'ascending' if table.direction == 'asc' else 'descending' }}"{% endif %}>
+              <a href="{{ table.link(field, 'desc' if active and table.direction == 'asc' else 'asc') }}">{{ table.labels[field] }}{% if active %} {{ '↑' if table.direction == 'asc' else '↓' }}{% endif %}</a>
+            </th>
+          {% endfor %}
+          </tr></thead>
+          <tbody>
+          {% for row in table.rows %}
+            <tr>{% for field in table.columns %}<td>{{ row[field] if row[field] is not none else 'Нет данных' }}</td>{% endfor %}</tr>
+          {% else %}
+            <tr><td colspan="{{ table.columns|length }}">Записей нет</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% endif %}
+  {% endif %}
+{% endif %}
+</main>
+</body>
+</html>

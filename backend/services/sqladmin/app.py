@@ -128,8 +128,12 @@ class AdminLogin(AuthenticationBackend):
 
 
 def create_app() -> Starlette:
-    if os.getenv("ANDROMEDA_DATA_MODE", "db1") != "db1":
-        raise RuntimeError("academic_read is a DB 1.0 view. Use the DB 2.0 catalog and history API.")
+    mode = os.getenv("ANDROMEDA_DATA_MODE", "db1")
+    dsn = os.getenv("ANDROMEDA_DB2_DSN", "").strip()
+    if mode != "db1" and not (mode == "db2" and dsn):
+        raise RuntimeError(
+            "academic_read is a DB 1.0 view. Use the DB 2.0 catalog and history API."
+        )
     credentials = Path(os.environ["CREDENTIALS_DIRECTORY"])
     app = Starlette(
         middleware=[
@@ -140,6 +144,22 @@ def create_app() -> Starlette:
             )
         ]
     )
+
+    def authentication():
+        key = (credentials / "session-key").read_text().strip()
+        if mode == "db2" and not key:
+            raise RuntimeError("Empty SQLAdmin session key")
+        return AdminLogin(key, (credentials / "password-verifier").read_text().strip())
+
+    if mode == "db2":
+        if __package__:
+            from .db2_console import mount_console
+        else:
+            from db2_console import mount_console
+
+        mount_console(app, authentication(), dsn, VIEWS)
+        return app
+
     engine = create_engine(
         URL.create(
             "postgresql+psycopg",
@@ -159,10 +179,7 @@ def create_app() -> Starlette:
         engine,
         base_url="/console",
         title="Андромеда · Академические данные",
-        authentication_backend=AdminLogin(
-            (credentials / "session-key").read_text().strip(),
-            (credentials / "password-verifier").read_text().strip(),
-        ),
+        authentication_backend=authentication(),
     )
     mapper = registry()
     metadata = MetaData(schema="academic_read")
