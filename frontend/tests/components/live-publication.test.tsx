@@ -1,7 +1,7 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, render, screen, act } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { verify, PortalError, type Card } from "@/features/cohorts/api";
+import { catalog, firstPage, pageParams, verify, PortalError, type Card } from "@/features/cohorts/api";
 import { Coverage } from "@/features/cohorts/common";
 import { EntranceExams } from "@/features/cohorts/entrance-exams";
 import { Subjects } from "@/features/cohorts/plan";
@@ -18,6 +18,21 @@ function response(releaseId = release, source = digest, mode = "db2") {
 afterEach(cleanup);
 
 describe("published DB2 browser contract", () => {
+  it("preserves filters and resets both continuation parameters together", () => {
+    const filters = new URLSearchParams({ q: "09.03.04", organization: "nn", year: "2025" });
+    const next = pageParams(filters, "key", release);
+    expect(next.get("after")).toBe("key");
+    expect(next.get("expected_release_id")).toBe(release);
+    expect(firstPage(next).toString()).toBe(filters.toString());
+    expect(filters.has("after")).toBe(false);
+  });
+
+  it.each(["after=key", "expected_release_id=release", "after=&expected_release_id=release"])(
+    "rejects an incomplete continuation before network access (%s)", async search => {
+      await expect(catalog(new URLSearchParams(search), new AbortController().signal)).rejects.toMatchObject({ status: 422 });
+    },
+  );
+
   it("binds the body to its release and source", () => {
     expect(verify({ response: response(), data }, release)).toBe(data);
     expect(() => verify({ response: response(), data }, "other")).toThrow(PortalError);

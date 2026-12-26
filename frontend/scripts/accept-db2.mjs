@@ -106,6 +106,15 @@ async function edit() {
   await visible(admin.getByRole("alert"));
   assert.ok(evidence.requests.some(r => r.path === "/api/v2/programs/" + target + "/publish" && r.status === 403));
   finish();
+  const continuation = env.DB2_FULL === "1" ? await context.newPage() : null;
+  if (continuation) {
+    step = "open-continuation";
+    await go("/programs", continuation);
+    await continuation.getByRole("link", { name: "Следующая страница" }).click();
+    await visible(continuation.getByRole("link", { name: "К началу списка" }));
+    assert.equal(new URL(continuation.url()).searchParams.get("expected_release_id"), previous);
+    finish();
+  }
   step = "editor-publication";
   await token.fill(editor);
   await button("Опубликовать уточнение", admin).click();
@@ -117,6 +126,17 @@ async function edit() {
   evidence.previous = previous;
   evidence.published = published;
   finish();
+  if (continuation) {
+    step = "stale-continuation";
+    await visible(continuation.getByRole("alert").filter({ hasText: "Не удалось продолжить список" }));
+    await expect(continuation.locator("[data-cohort]")).toHaveCount(0);
+    assert.ok(evidence.requests.some(r => r.path === "/api/v2/programs" && r.status === 409));
+    await continuation.getByRole("link", { name: "К началу списка" }).click();
+    await visible(continuation.getByText(published, { exact: true }));
+    await expect(continuation.locator("[data-cohort]")).toHaveCount(20);
+    await continuation.close();
+    finish();
+  }
   step = "privileged-history";
   await token.fill(reviewer);
   await button("Открыть историю", admin).click();
@@ -198,8 +218,14 @@ async function polytechnic() {
   step = "polytechnic-search";
   await page.setViewportSize({ width: 390, height: 844 });
   await go("/programs");
-  await visible(cohort("spb-se-2026"));
+  await visible(page.locator("[data-cohort]").first());
+  if (env.DB2_FULL === "1") {
+    await page.getByRole("link", { name: "Следующая страница" }).press("Enter");
+    await visible(page.getByRole("link", { name: "К началу списка" }));
+  }
   await page.locator("select").nth(0).selectOption("spb");
+  await expect.poll(() => new URL(page.url()).searchParams.get("organization")).toBe("spb");
+  for (const key of ["after", "expected_release_id"]) assert.ok(!new URL(page.url()).searchParams.has(key));
   await visible(cohort("spb-se-2026"));
   await page.locator("select").nth(1).selectOption("2026");
   await visible(cohort("spb-se-2026"));
@@ -281,9 +307,51 @@ async function verifyExams(card) {
 async function mobileCatalog() {
   evidence.examRows = 0;
   step = "all-organizations";
-  const request = page.waitForResponse(r => r.url() === origin + "/api/v2/programs" && r.ok());
+  const waitPage = after => page.waitForResponse(r => {
+    const url = new URL(r.url());
+    return url.pathname === "/api/v2/programs" && url.searchParams.get("limit") === "20"
+      && url.searchParams.get("after") === after && r.ok();
+  });
+  const request = waitPage(null);
   await go("/programs");
-  const { items, facets, release_id: release } = await (await request).json();
+  let batch = await (await request).json();
+  const { facets, release_id: release } = batch;
+  assert.equal(batch.items.length, 20);
+  assert.ok(batch.next_after);
+  const items = [];
+  const next = page.getByRole("link", { name: "Следующая страница" });
+  const first = page.getByRole("link", { name: "К началу списка" });
+  for (;;) {
+    assert.equal(batch.release_id, release);
+    await visible(cohort(batch.items[0].id));
+    await expect(page.locator("[data-cohort]")).toHaveCount(batch.items.length);
+    assert.deepEqual(await page.locator("[data-cohort]").evaluateAll(rows => rows.map(row => row.dataset.cohort)),
+      batch.items.map(item => item.id));
+    items.push(...batch.items);
+    assert.equal(new Set(items.map(item => item.id)).size, items.length);
+    if (!batch.next_after) break;
+    assert.equal(batch.next_after, items.at(-1).id);
+    const response = waitPage(batch.next_after);
+    await next.press("Enter");
+    const result = await response;
+    assert.equal(new URL(result.url()).searchParams.get("expected_release_id"), release);
+    batch = await result.json();
+  }
+  await expect(next).toHaveCount(0);
+  await visible(first);
+  finish();
+  step = "catalog-navigation";
+  await page.goBack();
+  await visible(cohort(items[0].id));
+  await page.goForward();
+  await visible(cohort(batch.items[0].id));
+  await first.press("Enter");
+  await visible(cohort(items[0].id));
+  await next.click();
+  await visible(first);
+  await page.getByPlaceholder("Название или код").pressSequentially("09.03.04");
+  await expect.poll(() => new URL(page.url()).searchParams.get("q")).toBe("09.03.04");
+  for (const key of ["after", "expected_release_id"]) assert.ok(!new URL(page.url()).searchParams.has(key));
   assert.ok(items.length >= (after ? 35 : 36));
   assert.equal(items.some(item => item.id === revoked), !after);
   assert.deepEqual(new Set(items.map(item => item.organization)), new Set(facets.organizations.map(item => item.organization)));
@@ -314,7 +382,7 @@ async function university() {
   step = "home";
   await go("/");
   await page.locator("main").getByRole("link", { name: /каталог программ/i }).first().click();
-  await visible(cohort(target));
+  await visible(page.locator("[data-cohort]").first());
   finish();
   step = "search";
   const search = page.getByPlaceholder("Название или код");
@@ -376,8 +444,12 @@ async function university() {
     finish();
   } else {
     step = "comparison";
-    await go("/programs");
+    await go("/programs?organization=nn");
     await cohort(revoked).getByRole("button", { name: "Добавить в сравнение" }).click();
+    await go("/programs");
+    await visible(page.locator("[data-cohort]").first());
+    const next = page.getByRole("link", { name: "Следующая страница" });
+    if (await next.isVisible()) await next.click();
     await cohort("spb-se-2026").getByRole("button", { name: "Добавить в сравнение" }).click();
     await page.getByRole("link", { name: /К сравнению/ }).click();
     await visible(page.getByRole("heading", { name: "Сравнение программ", exact: true }));
@@ -413,6 +485,10 @@ try {
   for (const r of evidence.requests) {
     assert.ok(r.mode === "db2" && r.request && r.noStore);
     if (r.status < 300) assert.ok(r.release && r.source);
+    else if (r.status === 409) {
+      assert.equal(r.path, "/api/v2/programs");
+      assert.ok(evidence.checks.includes("stale-continuation"));
+    }
     else if (r.status === 403) assert.equal(r.path, "/api/v2/programs/" + target + "/publish");
     else {
       assert.equal(r.status, 404);

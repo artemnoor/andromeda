@@ -3552,6 +3552,17 @@
             "title": "Manifest Sha256",
             "type": "string"
           },
+          "next_after": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next After"
+          },
           "release_id": {
             "format": "uuid",
             "title": "Release Id",
@@ -3562,7 +3573,8 @@
           "release_id",
           "manifest_sha256",
           "items",
-          "facets"
+          "facets",
+          "next_after"
         ],
         "title": "PortalCatalog",
         "type": "object"
@@ -8015,6 +8027,40 @@
                 }
               ],
               "title": "Limit"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[a-zA-Z0-9_-]{1,160}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "After"
+            }
+          },
+          {
+            "in": "query",
+            "name": "expected_release_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expected Release Id"
             }
           }
         ],

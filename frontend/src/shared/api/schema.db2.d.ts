@@ -1630,6 +1630,8 @@ export interface components {
             items: components["schemas"]["Summary"][];
             /** Manifest Sha256 */
             manifest_sha256: string;
+            /** Next After */
+            next_after: string | null;
             /**
              * Release Id
              * Format: uuid
@@ -3325,6 +3327,8 @@ export interface operations {
                 organization?: string | null;
                 year?: number | null;
                 limit?: number | null;
+                after?: string | null;
+                expected_release_id?: string | null;
             };
             header?: never;
             path?: never;

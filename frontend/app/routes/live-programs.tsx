@@ -3,7 +3,7 @@ import { Link, useLocation, useSearchParams, type ClientLoaderFunctionArgs, type
 import ProgramsRoute, { clientLoader as academicLoader } from "./programs";
 import { useComparisonSelection } from "@/shared/browser-state/hooks";
 import { useLive } from "@/features/cohorts/use-live";
-import { catalog } from "@/features/cohorts/api";
+import { catalog, firstPage, pageParams } from "@/features/cohorts/api";
 import { AcademicGuard, CompareButton, details, Frame, Identity, State } from "@/features/cohorts/common";
 import styles from "@/features/catalog/programs.module.css";
 import ui from "@/features/cohorts/cohorts.module.css";
@@ -53,7 +53,7 @@ function Cohorts() {
   useEffect(() => {
     if (!pending) return;
     const timeout = window.setTimeout(() => {
-      const next = new URLSearchParams(params);
+      const next = firstPage(params);
       if (search) next.set("q", search);
       else next.delete("q");
       setParams(next, { replace: true, preventScrollReset: true, state: { searchOrigin: location } });
@@ -61,8 +61,12 @@ function Cohorts() {
     return () => window.clearTimeout(timeout);
   }, [location, params, pending, search, setParams]);
   const page = pending ? undefined : data?.value;
+  const after = params.get("after");
+  const continuation = params.has("after") || params.has("expected_release_id");
+  const history: string[] = state?.previousPages ?? [];
+  const start = "?" + firstPage(params).toString();
   const set = (key: string, value: string) => {
-    const next = new URLSearchParams(params);
+    const next = firstPage(params);
     if (value) next.set(key, value);
     else next.delete(key);
     if (search) next.set("q", search);
@@ -77,16 +81,18 @@ function Cohorts() {
         onChange={event => setDraft({ location, value: event.target.value })}/></label>
       <label>Вуз<select value={params.get("organization") ?? ""} onChange={event => set("organization", event.target.value)}>
         <option value="">Все вузы</option>
+        {!data?.value && params.has("organization") && <option value={params.get("organization")!}>{params.get("organization")}</option>}
         {data?.value?.facets.organizations.map(org => <option value={org.organization} key={org.organization}>{org.university}</option>)}
       </select></label>
       <label>Год набора<select value={params.get("year") ?? ""} onChange={event => set("year", event.target.value)}>
         <option value="">Все годы</option>
+        {!data?.value && params.has("year") && <option>{params.get("year")}</option>}
         {data?.value?.facets.years.map(year => <option key={year}>{year}</option>)}
       </select></label>
       <Link className={ui.button} to="/programs">Сбросить</Link>
     </div>
     {page ? <>
-      <div className={ui.row}><p role="status">Найдено · {page.items.length}</p>
+      <div className={ui.row}><p role="status">На этой странице · {page.items.length}</p>
         <small>Выпуск <code>{page.release_id}</code></small></div>
       {!page.items.length && <p>Совпадений нет. Измени запрос или выбери другой год.</p>}
       <div className={styles.grid}>
@@ -101,7 +107,19 @@ function Cohorts() {
           </div>
         </article>)}
       </div>
-    </> : <State error={pending ? undefined : data?.error}/>}
+      {(continuation || page.next_after) && <nav aria-label="Страницы каталога" className={ui.row}>
+        {continuation && <Link className={ui.button} to={start}>К началу списка</Link>}
+        {history.length > 0 && <Link className={ui.button}
+          to={"?" + pageParams(params, history[history.length - 1]!, page.release_id)}
+          state={{ previousPages: history.slice(0, -1) }}>Предыдущая страница</Link>}
+        {page.next_after && <Link className={ui.button}
+          to={"?" + pageParams(params, page.next_after, page.release_id)}
+          state={{ previousPages: after ? [...history, after] : [] }}>Следующая страница</Link>}
+      </nav>}
+    </> : !pending && data?.error && continuation ? <div role="alert" className={ui.section}>
+      <p>Не удалось продолжить список в том же выпуске. Начни с первой страницы, чтобы проверить актуальные данные.</p>
+      <Link className={ui.button} to={start}>К началу списка</Link>
+    </div> : <State error={pending ? undefined : data?.error}/>}
     {keys.length > 0 && <aside className="ux-dock"><Link to="/compare">К сравнению · {keys.length}/3 →</Link></aside>}
   </Frame>;
 }

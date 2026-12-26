@@ -43,12 +43,34 @@ export function verify<T extends { release_id: string }>(result: { response: Res
   return data;
 }
 
-export async function catalog(params: URLSearchParams, signal: AbortSignal, limit?: number): Promise<Catalog> {
+export function firstPage(params: URLSearchParams) {
+  const clean = new URLSearchParams(params);
+  clean.delete("after");
+  clean.delete("expected_release_id");
+  return clean;
+}
+
+export function pageParams(params: URLSearchParams, after: string, release: string) {
+  const next = firstPage(params);
+  next.set("after", after);
+  next.set("expected_release_id", release);
+  return next;
+}
+
+export async function catalog(params: URLSearchParams, signal: AbortSignal, limit = 20): Promise<Catalog> {
   const q = params.get("q")?.trim();
   const organization = params.get("organization");
   const year = params.get("year");
-  const query = { ...(limit && { limit }), ...(q && { q }), ...(organization && { organization }), ...(year && { year: Number(year) }) };
-  const page = verify(await client.GET("/api/v2/programs", { params: { query }, signal }));
+  const after = params.get("after");
+  const expected = params.get("expected_release_id");
+  if ((after !== null || expected !== null) && (!after || !expected)) throw new PortalError(422);
+  const query = { limit, ...(after && expected && { after, expected_release_id: expected }), ...(q && { q }), ...(organization && { organization }), ...(year && { year: Number(year) }) };
+  const page = verify(await client.GET("/api/v2/programs", { params: { query }, signal }), expected ?? undefined);
+  const ids = new Set(page.items.map(item => item.id));
+  if (page.items.length > limit || ids.size !== page.items.length || (after && ids.has(after))
+    || (page.next_after !== null && (!page.next_after || page.next_after !== page.items.at(-1)?.id))) {
+    throw new PortalError(502);
+  }
   if (page.items.some(item => item.release_id !== page.release_id)) throw new PortalError(409);
   return page;
 }
