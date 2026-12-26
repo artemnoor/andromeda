@@ -5,16 +5,18 @@ type Result<T> = { value: T; error?: never } | { error: string; value?: never };
 
 /** No stale reads after URL/selection changes, tab restore or a local publication.
  * Recheck visible documents every 30 seconds. A failed refresh replaces the view. */
-export function useLive<T>(load: (signal: AbortSignal) => Promise<T>, followPortal = true) {
+export function useLive<T>(load: ((signal: AbortSignal) => Promise<T>) | null, followPortal = true) {
   const [result, setResult] = useState<{ load: typeof load; response: Result<T> }>();
   useEffect(() => {
+    if (!load) return;
+    const requestData = load;
     let active: AbortController | undefined;
     function refresh() {
       active?.abort();
       const request = new AbortController();
       active = request;
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(20000)]);
-      load(signal).then(value => {
+      requestData(signal).then(value => {
         if (!request.signal.aborted) setResult({ load, response: { value } });
       }).catch(error => {
         if (!request.signal.aborted) setResult({ load, response: { error: message(error) } });

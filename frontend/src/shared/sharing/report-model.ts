@@ -8,7 +8,7 @@ export interface PdfSection { title: string; columns: string[]; rows: string[][]
 export interface PdfProgram { code: string; name: string; department: string; color: string; status: string; hours: number | null; credits: number | null; subjects: number | null }
 export interface PdfCategory { name: string; color: string; values: (number | null)[] }
 export interface PdfSemester { label: string; values: (number | null)[] }
-export interface PdfResult { preferences: string[][]; recommendations: { code: string; name: string; score: number }[] }
+export interface PdfResult { method?: string; preferences: string[][]; recommendations: { code: string; name: string; score: number }[] }
 export interface PdfReport {
   title: string; description: string; link: string; releaseKey: string; sections: PdfSection[]; filename: string;
   programs: PdfProgram[]; categories: PdfCategory[]; semesters: PdfSemester[]; result?: PdfResult;

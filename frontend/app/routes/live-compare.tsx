@@ -4,6 +4,7 @@ import Compare from "./compare";
 import { useComparisonSelection, comparisonSelection } from "@/shared/browser-state/hooks";
 import { compare } from "@/features/cohorts/api";
 import { AcademicGuard, Admission, Evidence, Frame, Identity, prefix, State } from "@/features/cohorts/common";
+import { subjectLabel } from "@/features/cohorts/plan";
 import { useLive } from "@/features/cohorts/use-live";
 import styles from "@/features/catalog/programs.module.css";
 import ui from "@/features/cohorts/cohorts.module.css";
@@ -37,7 +38,7 @@ function Columns({ keys }: { keys: readonly string[] }) {
       {item.plan ? <>
         <p>Позиций · {item.plan.elements.length} · Групп выбора · {item.plan.choice_groups.length}</p>
         <details><summary>Посмотреть состав</summary>
-          <ul>{item.plan.elements.map(e => <li key={e.locator}>{e.title} {e.group_key && "· на выбор"}</li>)}</ul>
+          <ul>{item.plan.elements.map(e => <li key={e.locator}>{subjectLabel(e)}</li>)}</ul>
         </details>
       </> : <p>{item.coverage === "outline" ? "Только схема" : "План не подтверждён"}</p>}
       <Evidence item={item}/>

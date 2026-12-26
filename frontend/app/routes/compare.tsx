@@ -199,7 +199,7 @@ function CategoryComparison({ data }: { data: LoadedProgramComparison }) {
         <header className={styles.categoryHead}>
           <div>
             <h2 className={styles.categoryTitle} id="category-title">Куда уходит учебное время</h2>
-            <p className={styles.categoryCopy}>Категории определены автоматически; часть назначений требует проверки. Доли рассчитаны по часам основной программы.</p>
+            <p className={styles.categoryCopy}>{import.meta.env.VITE_ANDROMEDA_DB2 === "1" ? "Доли рассчитаны по известным часам основной программы. Профтест учитывает только часы дисциплин, распознанных по названию (title-rules-v1)." : "Категории определены автоматически; часть назначений требует проверки. Доли рассчитаны по часам основной программы."}</p>
           </div>
         </header>
         {data.taxonomyUnavailable ? <p className={styles.warning}>Для этих классификаций не удалось подтвердить одну версию таксономии. Дисциплины сохранены в таблице, но сравнимые категории не рассчитываются.</p> : null}

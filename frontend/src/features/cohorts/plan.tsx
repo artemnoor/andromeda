@@ -18,6 +18,19 @@ const labels: Record<string, string> = {
   academic_hours: "ак. ч.", clock_hour: "астр. ч.", unverified: "не подтверждено",
 };
 
+const scopeLabels = new Map([
+  ["mandatory", "обязательная часть"],
+  ["plan_required", "обязательно по плану"],
+  ["choice", "по выбору"],
+  ["optional", "факультатив"],
+  ["unknown", "обязательность не указана"],
+]);
+
+export function subjectLabel(element: Plan["elements"][number]) {
+  const scope = scopeLabels.get(element.scope) ?? "обязательность не указана";
+  return element.title + " · " + scope + (element.group_key ? " · группа выбора " + element.group_key : "");
+}
+
 export function Subjects({ plan }: { plan: Plan }) {
   const [query, setQuery] = useState("");
   const [semester, setSemester] = useState("");
@@ -35,7 +48,7 @@ export function Subjects({ plan }: { plan: Plan }) {
     </div>
     <p role="status">Позиций в плане · {elements.length}</p>
     {elements.map(e => <details key={e.locator}>
-      <summary>{e.title} {e.group_key && "· по выбору"} <small>{e.locator}</small></summary>
+      <summary>{subjectLabel(e)} <small>{e.locator}</small></summary>
       {!e.terms.length && <p>Распределение по семестрам не указано.</p>}
       {e.terms.filter(t => !semester || String(t.semester) === semester).map((term, i) =>
         <div key={i} className={ui.term}>

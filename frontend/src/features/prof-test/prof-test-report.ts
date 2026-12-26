@@ -2,7 +2,7 @@ import { loadProgramComparison } from "@/features/comparison/api";
 import { comparisonReport } from "@/shared/sharing/report-model";
 import { ACTIVITY_OPTIONS, NO_AVOID, UNKNOWN_INTEREST, type CareerTestAnswers, type RankedCareerProfile } from "./model";
 import type { ProfTestData } from "./api";
-import { categoryPresentation } from "./presentation";
+import { categoryPresentation, profileMethod } from "./presentation";
 
 export async function profTestReport(data: ProfTestData, answers: CareerTestAnswers, ranked: readonly RankedCareerProfile[], link: string) {
   const comparison = await loadProgramComparison(ranked.slice(0, 3).map(r => r.profile.program.external_key), new AbortController().signal);
@@ -16,6 +16,7 @@ export async function profTestReport(data: ProfTestData, answers: CareerTestAnsw
     ? "Предварительный результат по части предметов МГТУ" : "Результат профориентационного теста";
   report.filename = "andromeda-prof-test.pdf";
   report.result = {
+    ...(import.meta.env.VITE_ANDROMEDA_DB2 === "1" && { method: profileMethod }),
     preferences: [
       ["Что интересно", names(answers.interests.filter(c => c !== UNKNOWN_INTEREST)) || "Интересы уточнялись в сравнениях"],
       ["Как учиться", ACTIVITY_OPTIONS.find(o => o.key === answers.activity)?.title || "Без предпочтения"],

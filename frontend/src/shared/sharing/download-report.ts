@@ -84,7 +84,8 @@ export async function downloadReport(report: PdfReport): Promise<void> {
 
   if (report.result) {
     page("Твой результат", "ПРОФОРИЕНТАЦИОННЫЙ ТЕСТ", true);
-    let y = table({ title: "", columns: ["Предпочтение", "Твой выбор"], rows: report.result.preferences }, 61);
+    const start = report.result.method ? paragraph(report.result.method, 16, 61, 178, 9) + 3 : 61;
+    let y = table({ title: "", columns: ["Предпочтение", "Твой выбор"], rows: report.result.preferences }, start);
     text("Три основных варианта", 16, y + 1, 13, true); y += 9;
     for (const [index, recommendation] of report.result.recommendations.slice(0, 3).entries()) {
       const name = lines(recommendation.name, 132, 10, true);
@@ -140,7 +141,9 @@ export async function downloadReport(report: PdfReport): Promise<void> {
   }
 
   page("Что ты будешь изучать", "СОДЕРЖАНИЕ ПРОГРАММ");
-  paragraph("Одинаковый цвет — одна предметная категория во всех программах.", 16, 46, 178, 9);
+  paragraph(report.result?.method
+    ? "Здесь показаны известные часы основной программы, включая дисциплины, которые не вошли в подбор."
+    : "Одинаковый цвет — одна предметная категория во всех программах.", 16, 46, 178, 9);
   const activeCategories = report.categories.filter(category => category.values.some(value => value !== null && value > 0));
   const columnWidth = 178 / Math.max(1, report.programs.length);
   for (const [i, program] of report.programs.entries()) {

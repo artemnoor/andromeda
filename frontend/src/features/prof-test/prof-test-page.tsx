@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { trackEvent } from "@/shared/analytics/analytics";
+import { db2 } from "@/shared/api/mode";
 import { Link, useSearchParams } from "react-router";
 import { comparisonPath } from "@/shared/sharing/links";
 import { readSharedResult } from "./shared-result";
@@ -45,7 +46,7 @@ import {
 import type { ProfTestData, ProfTestLoadProgress } from "./api";
 import { savedDraft, persistDraft, readProfTestSession, saveProfTestSession, type FlowSnapshot, type FlowState } from "./session";
 import styles from "./prof-test.module.css";
-import { categoryPresentation } from "./presentation";
+import { activityBasis, categoryPresentation, profileMethod } from "./presentation";
 import { PreferencesView } from "./preferences-view";
 import { ResultSharePanel, type ResultShareStatus } from "./result-share-panel";
 import { SavedResultView } from "./saved-result-view";
@@ -151,7 +152,7 @@ function phaseNumber(flow: FlowState): number {
 
 function activeProfileSource(profile: ProfTestData): string {
   const key = profile.releaseKey;
-  if (import.meta.env.VITE_ANDROMEDA_DB2 === "1") return key;
+  if (db2) return key;
   return key.length > 32 ? `${key.slice(0, 16)}…${key.slice(-8)}` : key;
 }
 
@@ -677,7 +678,7 @@ export function ProfTestPage() {
           </div>
         </section>
 
-        {import.meta.env.VITE_ANDROMEDA_DB2 === "1" && <p>Профили МГТУ предварительные. Категории определены по названиям дисциплин и требуют проверки. В рейтинг вошли только распознанные предметы{data ? ` (${data.assignedRows} из ${data.totalCurriculumRows} строк планов)` : ""}.</p>}
+        {db2 && saved.status === "none" && <p>Профили МГТУ предварительные. {profileMethod}{data ? ` Учтено ${formatCount(data.assignedRows)} из ${formatCount(data.totalCurriculumRows)} строк планов.` : ""}</p>}
 
         {loadState.status === "loading" && saved.status === "none" ? (
           <section className={styles.shell} aria-label="Загрузка проф-теста" aria-busy="true">
@@ -938,13 +939,13 @@ export function ProfTestPage() {
             />}
             {comparisonFeedback ? <p className={styles.actionFeedback} role="status" aria-live="polite">{comparisonFeedback}</p> : null}
             <details className={styles.resultsDataNote}><summary>Как устроен подбор и какие данные учтены</summary>
-              <p>Индекс сравнивает содержание доступных учебных планов с выбранными интересами относительно других программ. Это не вероятность успеха или поступления и не профессиональная диагностика. Часть предметных категорий определена автоматически и требует проверки.</p>
+              <p>Индекс сравнивает содержание доступных учебных планов с выбранными интересами относительно других программ. Это не вероятность успеха или поступления и не профессиональная диагностика. {db2 ? profileMethod : "Часть предметных категорий определена автоматически и требует проверки."}</p>
               {data.programs.length > ranked.length ? <p>Для {formatCount(data.programs.length - ranked.length)} программ индекс не рассчитан из-за недостатка данных. Они доступны в полном списке предпочтений без оценки.</p> : null}
               <p>
-                Активный академический выпуск: {activeProfileSource(data)}. Индекс учитывает доли часов по интересам, формат занятий и небольшой штраф за нежелательные области. Назначения, помеченные для проверки, участвуют в расчёте.
-                Учтено {formatCount(ranked.length)} из {formatCount(data.programs.length)} программ. В {formatCount(data.totalCurriculumRows)} строках учебных планов назначена категория для {formatCount(data.assignedRows)} строк; {import.meta.env.VITE_ANDROMEDA_DB2 === "1" ? "правила по названиям дали" : "Jev пометил"} {formatCount(data.reviewRows)} {russianPlural(data.reviewRows, ["назначение для проверки", "назначения для проверки", "назначений для проверки"])}.
+                Активный академический выпуск: {activeProfileSource(data)}. Индекс учитывает доли {db2 && "учтённых "}часов по интересам, формат занятий и небольшой штраф за нежелательные области. Назначения, помеченные для проверки, участвуют в расчёте.
+                Учтено {formatCount(ranked.length)} из {formatCount(data.programs.length)} программ. В {formatCount(data.totalCurriculumRows)} строках учебных планов назначена категория для {formatCount(data.assignedRows)} строк; {db2 ? "правила по названиям дали" : "Jev пометил"} {formatCount(data.reviewRows)} {russianPlural(data.reviewRows, ["назначение для проверки", "назначения для проверки", "назначений для проверки"])}.
                 {data.unmappedRows !== undefined
-                  ? ` Не удалось классифицировать ${formatCount(data.unmappedRows)} строк. Исключено по правилам профиля ещё ${formatCount(data.totalCurriculumRows - data.assignedRows - data.unmappedRows)}.`
+                  ? ` Для ${formatCount(data.unmappedRows)} строк не удалось определить категорию по названию или найти положительное значение часов. Исключено по правилам профиля ещё ${formatCount(data.totalCurriculumRows - data.assignedRows - data.unmappedRows)}.`
                   : data.assignedRows < data.totalCurriculumRows ? ` Ещё ${formatCount(data.totalCurriculumRows - data.assignedRows)} строк не участвуют в профессиональном профиле: дополнительные и общие дисциплины учитываются отдельно.` : ""}
                 {data.unavailableProgramCount > 0 ? ` Для ${formatCount(data.unavailableProgramCount)} программ актуальный подтверждённый план недоступен.` : ""}
               </p>
@@ -1021,7 +1022,7 @@ function PairSide({ category, label }: { readonly category: SubjectCategory | un
   );
 }
 
-function RecommendationCard({
+export function RecommendationCard({
   item,
   rank,
   alternative = false,
@@ -1056,7 +1057,10 @@ function RecommendationCard({
     .filter((avoid) => avoid.share > 0)
     .sort((left, right) => right.share - left.share)
     .slice(0, 2);
-  const coverage = profile.totalHours > 0 ? Math.min(1, profile.assignedHours / profile.totalHours) : 0;
+  const matchNote = db2
+    ? "Доли тем рассчитаны по часам, учтённым в подборе."
+    : "В учебном плане есть выбранные тобой темы. Выше указана их доля в часах.";
+  const coverage = !db2 && profile.totalHours > 0 ? Math.min(1, profile.assignedHours / profile.totalHours) : 0;
   const sourceUrl = safeExternalUrl(profile.plan.document_url ?? profile.plan.study_plan_url ?? profile.plan.download_url);
   const activity = ACTIVITY_OPTIONS.find((option) => option.key === answers.activity);
   const requirements = admissionState.status === "ready"
@@ -1102,13 +1106,19 @@ function RecommendationCard({
       <h3>{program.name || "Образовательная программа"}</h3>
       <p className={styles.recommendationDirection}><DepartmentList departments={programDepartments(program)} fallback={program.directionName ? "Кафедра не подтверждена" : "Направление не указано"} className={styles.recommendationDepartment} />{program.directionName ? <><span className={styles.recommendationDirectionDivider}> · </span>{program.directionName}</> : null}</p>
       <div className={styles.fitIndex}>
-        <div className={styles.fitIndexTop}><span>Индекс по учебному плану</span><strong>{Math.round(score)}<small> / 100</small></strong></div>
+        <div className={styles.fitIndexTop}><span>{db2 ? "Индекс по учтённым дисциплинам" : "Индекс по учебному плану"}</span><strong>{Math.round(score)}<small> / 100</small></strong></div>
         <div className={styles.fitIndexTrack} aria-hidden="true"><span style={{ width: `${Math.max(0, Math.min(100, score))}%` }} /></div>
       </div>
-      {profile.reviewRows > 0 ? <p className={styles.resultsMethodNote}>Категории для {formatCount(profile.reviewRows)} {russianPlural(profile.reviewRows, ["строки требуют", "строк требуют", "строк требуют"])} проверки.</p> : null}
+      {db2 ? (
+        <p className={styles.resultsMethodNote}>
+          В подборе учтено <strong>{formatCount(profile.assignedHours)} ч</strong> · {formatCount(profile.assignedRows)}
+          {profile.plan.item_count != null && ` из ${formatCount(profile.plan.item_count)}`} строк плана.
+          Категории определены по названиям (title-rules-v1) и требуют проверки.
+        </p>
+      ) : profile.reviewRows > 0 ? <p className={styles.resultsMethodNote}>Категории для {formatCount(profile.reviewRows)} {russianPlural(profile.reviewRows, ["строки требуют", "строк требуют", "строк требуют"])} проверки.</p> : null}
       {matches.length > 0 ? (
         <section className={styles.recommendationReasons}>
-          <h4>Интересы · доля часов</h4>
+          <h4>{db2 ? "Интересы · доля учтённых часов" : "Интересы · доля часов"}</h4>
           <div className={styles.reasonBars}>
             {matches.map((match) => (
                 <div className={styles.reasonBar} key={match.code}><div><span>{categories.has(match.code) ? categoryPresentation(categories.get(match.code)!).title : `Категория ${match.code}`}</span><strong>{percent(match.share)}</strong></div><span className={styles.reasonTrack} aria-hidden="true"><span style={{ width: `${Math.min(100, match.share * 100)}%` }} /></span></div>
@@ -1118,11 +1128,11 @@ function RecommendationCard({
       ) : null}
       <details className={styles.recommendationData}>
         <summary>Почему мне подходит программа?</summary>
-        <p>{matches.length ? "В учебном плане есть выбранные тобой темы. Выше указана их доля в часах." : "Прямых совпадений по интересам мало. Сравни содержание учебного плана со своими целями."}
-          {activity && activityFit !== null && " На формат «"+activity.title+"» приходится "+percent(profile.activityShares[activity.key])+" распределённых часов."}</p>
+        <p>{matches.length ? matchNote : "Прямых совпадений по интересам мало. Сравни содержание учебного плана со своими целями."}
+          {activity && activityFit !== null && " На формат «"+activity.title+"» приходится "+percent(profile.activityShares[activity.key])+" "+(db2 ? activityBasis : "распределённых часов")+"."}</p>
       {avoids.length > 0 ? (
         <section className={styles.recommendationReasons}>
-          <h4>Проверь нежелательные темы</h4>
+          <h4>{db2 ? "Нежелательные темы · доля учтённых часов" : "Проверь нежелательные темы"}</h4>
           <div className={styles.reasonChipList}>
             {avoids.map((avoid) => (
               <span className={`${styles.reasonChip} ${styles.avoidChip}`} key={avoid.code}>{categories.get(avoid.code)?.name ?? `Категория ${avoid.code}`} <strong>{percent(avoid.share)}</strong></span>
@@ -1131,13 +1141,13 @@ function RecommendationCard({
         </section>
       ) : null}
 
-        <p>
-        <strong>{formatCount(profile.totalHours)} ч</strong> в учебном плане · категория назначена для <strong>{percent(coverage)}</strong> указанных часов
-        {activityFit !== null && activity ? <><br />{activity.title}: {percent(profile.activityShares[activity.key])} распределённых часов</> : null}
-        {profile.reviewRows > 0 ? <><br />Jev пометил для проверки {formatCount(profile.reviewRows)} {russianPlural(profile.reviewRows, ["строку", "строки", "строк"])}; в индексе использовано опубликованное назначение.</> : null}
-        {profile.reviewRows === 0 && profile.assignedRows > 0 ? <><br />Все назначенные категории этого плана отмечены как классифицированные.</> : null}
-        {sourceUrl ? <><br /><a className={styles.sourceLink} href={sourceUrl} target="_blank" rel="noopener noreferrer">Оригинал учебного плана ↗</a></> : null}
-        </p>
+        {!db2 && <p>
+          <strong>{formatCount(profile.totalHours)} ч</strong> в учебном плане · категория назначена для <strong>{percent(coverage)}</strong> указанных часов
+          {activityFit !== null && activity ? <><br />{activity.title}: {percent(profile.activityShares[activity.key])} распределённых часов</> : null}
+          {profile.reviewRows > 0 ? <><br />Jev пометил для проверки {formatCount(profile.reviewRows)} {russianPlural(profile.reviewRows, ["строку", "строки", "строк"])}; в индексе использовано опубликованное назначение.</> : null}
+          {profile.reviewRows === 0 && profile.assignedRows > 0 ? <><br />Все назначенные категории этого плана отмечены как классифицированные.</> : null}
+        </p>}
+        {sourceUrl && <p><a className={styles.sourceLink} href={sourceUrl} target="_blank" rel="noopener noreferrer">Оригинал учебного плана ↗</a></p>}
         <div><strong>{admissionStatus}</strong><p>{admissionNote}</p>
         <Link viewTransition to={`/programs?direction=${encodeURIComponent(program.directionCode ?? "")}`}>Все условия направления ↗</Link>
         </div>
