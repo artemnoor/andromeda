@@ -8,6 +8,7 @@ import psycopg
 import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.runtime.migration import MigrationContext
+from extension_approvals import approve_types
 from psycopg.types.json import Jsonb
 from remediation_helpers import make_org
 from sqlalchemy import create_engine
@@ -90,6 +91,7 @@ def test_installation_refuses_unusable_contracts(db):
 def test_typed_replay_and_strict_inputs(db):
     _install(db, RULE)
     org = make_org(db, "reservations")
+    approve_types(db, org, RULE)
     oid = org["org_id"]
     et, it, _rt, reader = _roles(org)
     start = "2026-03-01T04:30:00+03:00"
@@ -224,6 +226,7 @@ def test_failed_second_phase_preserves_exact_versions_and_resume(db):
 
     _install(db, ASSET)
     org = make_org(db, "resume")
+    approve_types(db, org, ASSET)
     other = make_org(db, "wrong-import")
     oid = org["org_id"]
     et, it, _rt, _ = _roles(org)
@@ -287,6 +290,7 @@ def test_decimal_bounds_survive_json_toml_and_installed_descriptor(db, tmp_path)
     schema = parse_json(target.read_text(encoding="utf-8"))
     assert schema["properties"]["amount"]["oneOf"][0]["minimum"] == lower
     _install(db, contract)
+    approve_types(db, org, contract)
     with db.connect("editor", autocommit=True) as e:
         oid = org["org_id"]
         token = org["roles"]["editor"]["token"]
@@ -319,6 +323,7 @@ def test_writer_rejects_mismatched_declaration_before_persisting(db):
     installed = Contract(spec)
     _install(db, installed)
     org = make_org(db, "wrong-evidence")
+    approve_types(db, org, installed)
     et, it, _, _ = _roles(org)
     wrong = _forever(org, ASSET, "asset", {"name": "item"})
     correct = _forever(org, installed, "asset-2", {"name": "item"})
@@ -353,6 +358,7 @@ def test_wide_decimal_schema_import_and_exact_publication(db):
     }
     contract = Contract(spec)
     _install(db, contract)
+    approve_types(db, org, contract)
     et, it, _, reader = _roles(org)
     with (
         db.connect("editor", autocommit=True) as e,

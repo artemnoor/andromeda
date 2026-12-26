@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
+from extension_approvals import approve_types
 from remediation_helpers import make_org
 from test_0513_extensions import _roles
 
@@ -96,6 +97,7 @@ def test_atomic_install_and_mixed_file_import(db, tmp_path):
         assert c.execute("SELECT count(*) FROM ext.contract").fetchone() == (0,)
         assert bundle.install(c) == bundle.install(c)
     org = make_org(db, "batch")
+    approve_types(db, org, *bundle.contracts)
     et, it, _, _ = _roles(org)
     source = tmp_path / "records.jsonl"
     records = []

@@ -2,6 +2,7 @@
 
 import psycopg
 import pytest
+from extension_approvals import approve_types
 from remediation_helpers import make_org
 from test_0512_isolation import _decision
 from test_0513_stale_snapshot import _snapshot
@@ -89,6 +90,7 @@ def test_registered_kind_codes_and_matches_follow_its_own_channel(db):
 
     _install(db, ASSET)
     org = make_org(db, "equipment")
+    approve_types(db, org, ASSET)
     oid = org["org_id"]
     kind = ASSET.kind
     token = _limited(db, oid, ASSET.channel, "editor", "edit")

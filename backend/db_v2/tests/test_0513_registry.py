@@ -3,6 +3,7 @@
 from datetime import date
 from pathlib import Path
 
+from extension_approvals import approve_types
 from helpers import run_migrations
 from remediation_helpers import make_org
 from test_0512_legacy import _upgrade
@@ -25,7 +26,7 @@ def sample(n):
     )
 
 
-def _published(db):
+def _published(db, *, legacy=False):
     org = make_org(db, "registry")
     et, it, _, rd = _roles(org)
     with db.admin() as c:
@@ -37,6 +38,8 @@ def _published(db):
         db.connect("reviewer", autocommit=True) as r,
     ):
         kind = sample(11)
+        if not legacy:
+            approve_types(db, org, kind)
         row = _forever(org, kind, "input-a", {"value": 93})
         written = Writer(org["org_id"], e, et, i, it).write([row])["input-a"]
         release = _publish(e, r, org, kind, "first", date(2026, 1, 1))
@@ -79,7 +82,7 @@ def test_long_reader_does_not_block_installing_an_unrelated_type(db):
 
 def test_registry_upgrade_preserves_storage_and_stops_on_incomplete_load(legacy):
     _upgrade(legacy.migrator_dsn, legacy.database, "0012_extension")
-    token, rid, vid = _published(legacy)
+    token, rid, vid = _published(legacy, legacy=True)
     with legacy.connect("reader") as reader:
         before = pub.read_release(reader, token, rid)
     with legacy.admin() as c:
@@ -143,6 +146,7 @@ def test_history_reads_only_the_fields_bound_to_its_entries(db):
         db.connect("reviewer", autocommit=True) as r,
         db.connect("reader", autocommit=True) as reader,
     ):
+        approve_types(db, org, *(sample(n) for n in range(12)))
         writer = Writer(org["org_id"], e, et, i, it)
         rows = [_forever(org, sample(n), f"input-{n}", {"value": n}) for n in range(12)]
         writer.write(rows[:1])

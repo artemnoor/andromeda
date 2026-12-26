@@ -67,7 +67,7 @@ class Registry:
         reason: str,
         command_id: UUID,
     ) -> dict:
-        """Enroll a schema. New writes then require a current approval for each owner."""
+        """Review an installed schema. New uses require approval for every owner."""
         return self._call(
             "SELECT ext.review_definition(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
             kind,

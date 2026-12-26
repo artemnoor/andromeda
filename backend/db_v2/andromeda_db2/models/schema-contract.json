@@ -30,7 +30,8 @@
     "0026_compat",
     "0027_review",
     "0028_offer_identity",
-    "0029_catalog_coherence"
+    "0029_catalog_coherence",
+    "0030_registry_gate"
   ],
   "create_all_policy": "forbidden_for_deployment",
   "orm_scope": [

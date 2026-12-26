@@ -4,6 +4,7 @@ from datetime import date
 
 import psycopg
 import pytest
+from extension_approvals import approve_types
 from test_0512_legacy import _upgrade
 from test_0512_legacy import legacy as legacy  # noqa: PLC0414 - pytest fixture
 from test_0513_extensions import _forever, _install, _publish, _roles
@@ -27,6 +28,7 @@ def test_short_field_names_in_import_reuse_and_publication(db, names):
         }
     )
     _install(db, kind)
+    approve_types(db, job.org, kind)
     item = _forever(job.org, kind, "point", fields)
     et, it, _, rd = _roles(job.org)
     with (

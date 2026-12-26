@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 import psycopg
 import pytest
 from auth_helpers import seed_provenance
+from extension_approvals import approve_types
 from remediation_helpers import add_full_dataset, make_org, publish_release
 from test_0512_legacy import _upgrade
 from test_0512_legacy import legacy as legacy  # noqa: PLC0414
@@ -170,8 +171,15 @@ class Lab:
         self.db = db
         with db.admin() as c:
             c.execute("set role andromeda_db2_owner")
-            contracts().install(c)
+            bundle = contracts()
+            bundle.install(c)
+            # Upgrade tests also seed releases before the 0027 registry exists.
+            has_registry = c.execute(
+                "SELECT to_regclass('ext.extension_definition') IS NOT NULL"
+            ).fetchone()[0]
         self.org = org or make_org(db, "university")
+        if has_registry:
+            approve_types(db, self.org, *bundle.contracts)
         self.owner = self.org["org_id"]
         roles = self.org["roles"]
         for role in ("editor", "importer", "reviewer", "reader"):

@@ -1,4 +1,4 @@
-"""Source and schema versions for optional, scoped extension governance."""
+"""Source and schema versions for owner-specific extension governance."""
 
 from contextlib import ExitStack
 from types import SimpleNamespace
@@ -8,6 +8,8 @@ import psycopg
 import pytest
 from psycopg.rows import dict_row
 from remediation_helpers import make_org
+from test_0512_legacy import _upgrade
+from test_0512_legacy import legacy as legacy  # noqa: PLC0414
 from test_0513_extensions import ASSET, _install, _roles
 
 from andromeda_db2.extensions import put_revision
@@ -216,3 +218,114 @@ def test_foreign_vocabulary_and_invalid_field_are_rejected(registry, db):
             uuid4(),
         )
     assert r.reader.history(ASSET.kind) == []
+
+
+def test_new_contract_requires_the_first_decision_for_every_owner(registry, db):
+    r = registry
+    assert r.reader.history(ASSET.kind) == []
+    with pytest.raises(psycopg.Error, match="definition_not_approved"):
+        r.write("first")
+    r.approve(None)
+    recorded = r.write("first")
+    other = make_org(db, "no-schema-approval")
+    with (
+        db.connect("editor", autocommit=True) as conn,
+        pytest.raises(psycopg.Error, match="definition_not_approved"),
+    ):
+        put_revision(
+            conn,
+            next(iter(_roles(other))),
+            other["org_id"],
+            ASSET.kind,
+            {"name": "other"},
+            observation_id=other["prov"]["observation_id"],
+            decision_id=other["prov"]["decision_id"],
+            schema_version=1,
+            key="other",
+            valid_from_open=True,
+            valid_to_open=True,
+        )
+    assert r.write("first") == recorded
+    with db.admin() as c:
+        assert c.execute("SELECT count(*) FROM ext.definition_binding").fetchone() == (
+            1,
+        )
+        assert c.execute("SELECT count(*) FROM ext.revision").fetchone() == (1,)
+
+
+def test_archive_requires_an_active_version_and_cannot_reopen_it(registry):
+    r = registry
+    with pytest.raises(psycopg.Error, match="invalid_definition_transition"):
+        r.approve(None, state="archived")
+    r.approve(None, state="rejected")
+    with pytest.raises(psycopg.Error, match="invalid_definition_transition"):
+        r.approve(None, 1, "archived")
+    r.approve(None, 1)
+    old = r.write("a")
+    command = uuid4()
+    receipt = r.approve(None, 2, "archived", command)
+    assert r.approve(None, 2, "archived", command) == receipt
+    with pytest.raises(psycopg.Error, match="invalid_definition_transition"):
+        r.approve(None, 3)
+    with pytest.raises(psycopg.Error, match="definition_not_approved"):
+        r.write("new")
+    assert r.write("a") == old
+    assert [row["status"] for row in r.reader.history(ASSET.kind)] == [
+        "rejected",
+        "approved",
+        "archived",
+    ]
+
+
+def test_pre_registry_use_is_limited_to_the_previous_owner_and_contract(legacy):
+    _upgrade(legacy.migrator_dsn, legacy.database, "0029_catalog_coherence")
+    org = make_org(legacy, "prior-owner")
+    other = make_org(legacy, "new-owner")
+    _install(legacy, ASSET)
+
+    def save(owner, key):
+        with legacy.connect("editor", autocommit=True) as conn:
+            return put_revision(
+                conn,
+                owner["roles"]["editor"]["token"],
+                owner["org_id"],
+                ASSET.kind,
+                {"name": key},
+                observation_id=owner["prov"]["observation_id"],
+                decision_id=owner["prov"]["decision_id"],
+                schema_version=1,
+                key=key,
+                valid_from_open=True,
+                valid_to_open=True,
+            )
+
+    original = save(org, "historic")
+    save(org, "historic-2")
+    _upgrade(legacy.migrator_dsn, legacy.database, "head")
+    _upgrade(legacy.migrator_dsn, legacy.database, "head")
+    with legacy.admin() as conn:
+        assert conn.execute(
+            "SELECT kind, schema_version FROM ext.pre_registry_usage"
+        ).fetchall() == [(ASSET.kind, 1)]
+    assert save(org, "historic") == original
+    assert save(org, "compatible") != original
+    with pytest.raises(psycopg.Error, match="definition_not_approved"):
+        save(other, "unreviewed")
+    with legacy.connect("reviewer", autocommit=True) as conn:
+        registry = Registry(
+            conn, org["roles"]["reviewer"]["token"], UUID(str(org["org_id"]))
+        )
+        registry.review(
+            ASSET.kind,
+            1,
+            0,
+            "entity_type",
+            "Equipment",
+            "rejected",
+            {},
+            "Owner review",
+            uuid4(),
+        )
+    with pytest.raises(psycopg.Error, match="definition_not_approved"):
+        save(org, "after-decision")
+    assert save(org, "historic") == original

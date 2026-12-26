@@ -3,6 +3,7 @@
 import psycopg
 import pytest
 from auth_helpers import seed_provenance
+from extension_approvals import approve_types
 from psycopg.types.json import Jsonb
 from test_0513_ingest import Intake
 from test_0513_intake import campus
@@ -39,6 +40,7 @@ def test_typed_payload_never_supplies_the_ingestion_scope(db):
     with db.admin(autocommit=True) as c:
         c.execute("set role andromeda_db2_owner")
         c.execute("select ext.install(%s)", (Jsonb(spec),))
+    approve_types(db, job.org, spec["kind"])
 
     def insert(writer, source):
         return writer.execute(

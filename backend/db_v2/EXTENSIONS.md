@@ -1,5 +1,7 @@
 # Adding a type to Andromeda DB 2.0
 
+On 0030 and later, [obtain a review for every owner](EVIDENCE_REVIEW.md#registry) after installing the schema and before the first write. This also applies to a new schema version. Offline previews do not write data.
+
 For file-level evidence use [managed delivery](DELIVERY.ru.md) with
 [versioned bindings](JOURNAL.ru.md) and [shared ownership](JOINT.ru.md).
 

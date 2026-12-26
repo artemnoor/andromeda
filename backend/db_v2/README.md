@@ -1,9 +1,9 @@
 # Andromeda DB 2.0 — isolated physical implementation
 
-## Integration RC · 0.4.0rc3 · 0029_catalog_coherence
+## Integration RC · 0.4.0rc4 · 0030_registry_gate
 
 [Install the application, run acceptance and restore a local backup](INTEGRATION.ru.md).
-The SDK and four additional migrations provide the reviewed university catalogue,
+The SDK and six additional migrations provide the reviewed university catalogue,
 its [offer keys](INTEGRATION.ru.md#offer-keys), evidence, and application compatibility projection. The opt-in mode also changes API
 and frontend consumers. The sections below document historical stages and their
 respective heads. For new typed datasets see the [extension guide](EXTENSIONS.md)
@@ -439,6 +439,8 @@ and comparison with 0012 on dated joint programs.
   the environment marker, run the guarded upgrade twice and check a single
   head. Keep the pre-upgrade backup and test a restore under the same roles.
   Roll back by restoring to a separate marked cluster. Downgrade is unsupported.
+* From 0030 on, [register the type for each owner](EVIDENCE_REVIEW.md#registry)
+  after schema installation and before any data is written.
 * New typed modules use `ext.install` under the owner and `extensions.Writer`
   under ordinary application roles. An installed kind needs no new SQL API,
   Academic changes or global view edits. The reviewed SQL adapter below

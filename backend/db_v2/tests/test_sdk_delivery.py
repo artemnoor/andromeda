@@ -5,6 +5,7 @@ from datetime import UTC, date, datetime
 from uuid import uuid4
 
 import pytest
+from extension_approvals import approve_types
 from remediation_helpers import make_org
 
 from andromeda_db2 import operations_publication as pub
@@ -46,7 +47,9 @@ def test_managed_delivery_recovery(db, tmp_path, monkeypatch):
     oid = org["org_id"]
     with db.admin() as owner:
         owner.execute("SET LOCAL ROLE andromeda_db2_owner")
-        Bundle.load(folder / "contracts").install(owner)
+        bundle = Bundle.load(folder / "contracts")
+        bundle.install(owner)
+    approve_types(db, org, *bundle.contracts)
 
     @contextmanager
     def open_sdk(name="db.sqlite", revision="v1", recovery_dir=None):

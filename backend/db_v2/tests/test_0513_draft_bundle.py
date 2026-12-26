@@ -7,6 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from extension_approvals import approve_types
 from remediation_helpers import make_org
 from test_0513_extensions import _publish, _roles
 
@@ -193,6 +194,7 @@ def test_bundle_preserves_both_links_and_exact_receipt_membership(db, tmp_path):
     with db.admin() as owner:
         owner.execute("SET LOCAL ROLE andromeda_db2_owner")
         assert len(bundle.install(owner)) == 3
+    approve_types(db, org, *bundle.contracts)
     with (
         db.connect("editor", autocommit=True) as e,
         db.connect("importer", autocommit=True) as i,

@@ -37,6 +37,20 @@ class Contract(Base):
     schema_digest = Column(Text, nullable=False)
 
 
+class PreRegistryUsage(Base):
+    __tablename__ = "pre_registry_usage"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["version_id", "kind", "schema_version"],
+            ["ext.revision.version_id", "ext.revision.kind", "ext.revision.schema_version"],
+        ),
+        {"schema": "ext"},
+    )
+    kind = Column(Text, primary_key=True)
+    schema_version = Column(Integer, primary_key=True)
+    version_id = Column(UUID(as_uuid=True), primary_key=True)
+
+
 class StructuralField(Base):
     __tablename__ = "structural_field"
     __table_args__: ClassVar[dict] = {"schema": "ext"}

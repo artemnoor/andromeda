@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import psycopg
 import pytest
+from extension_approvals import approve_types
 from remediation_helpers import make_org
 from test_0513_extensions import ASSET, _forever, _install, _roles
 from test_remediation_publication import _grant_all
@@ -39,8 +40,11 @@ PART = Contract(
 def test_joint_edit_scope_and_inheritance(db):
     org = make_org(db, "joint-lead")
     oid = org["org_id"]
-    partner = make_org(db, "joint-partner")["org_id"]
+    owner = make_org(db, "joint-partner")
+    partner = owner["org_id"]
     _install(db, ASSET, PART)
+    approve_types(db, org, ASSET, PART)
+    approve_types(db, owner, ASSET, PART)
     bundle = Bundle([ASSET, PART])
     et, it, rt, rd = _roles(org)
     first = _forever(org, ASSET, "one", {"name": "asset"}, partners=(partner,))
