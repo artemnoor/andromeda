@@ -252,7 +252,7 @@ export async function downloadReport(report: PdfReport): Promise<void> {
   for (let i = 1; i <= total; i++) {
     doc.setPage(i).setDrawColor("#dce2eb").setLineWidth(.2).line(16, 280, 194, 280);
     text("Андромеда · МГТУ имени Баумана", 16, 287, 7, false, MUTED);
-    doc.setFont("NotoSans", "normal").setFontSize(7).setTextColor("#6c4e99").textWithLink("Открыть на сайте", 107, 287, { url: report.link });
+    if (report.link) doc.setFont("NotoSans", "normal").setFontSize(7).setTextColor("#6c4e99").textWithLink("Открыть на сайте", 107, 287, { url: report.link });
     doc.setTextColor(MUTED).text(`${i} / ${total}`, 194, 287, { align: "right" });
   }
   // Use a download attachment rather than the PDF MIME type: embedded browsers

@@ -56,6 +56,7 @@ import {
   ResultShareError,
   buildResultSnapshot,
   canCreateResultLink,
+  createResultToken,
   getOrCreateResultToken,
   readResultFragment,
   resetResultToken,
@@ -196,6 +197,7 @@ export function ProfTestPage() {
   const [shareState, setShareState] = useState<ResultShareStatus | { readonly status: "idle" }>({ status: "idle" });
   const pendingShare = useRef<{ readonly token: string; readonly snapshot: ResultSnapshot } | null>(null);
   const attemptedShare = useRef<string | null>(null);
+  const [sharedInput, setSharedInput] = useState("");
 
   useEffect(() => {
     let cancelled = false;
@@ -420,11 +422,12 @@ export function ProfTestPage() {
     }
   }, []);
 
-  useEffect(() => {
+  const shareSignature = resultSnapshot && data ? `${data.releaseKey}:${JSON.stringify(flow.answers)}` : "";
+  const visibleShare = db2 && sharedInput !== shareSignature ? { status: "idle" } as const : shareState;
+  const startShare = useCallback(() => {
     if (!data || flow.phase !== "results" || !resultSnapshot || savedMode.current.kind !== "none") return;
-    const signature = `${data.releaseKey}:${JSON.stringify(flow.answers)}`;
-    if (attemptedShare.current === signature) return;
-    attemptedShare.current = signature;
+    if (attemptedShare.current === shareSignature) return;
+    attemptedShare.current = shareSignature;
     void (async () => {
       if (!canCreateResultLink()) {
         setShareState({
@@ -434,11 +437,15 @@ export function ProfTestPage() {
         });
         return;
       }
-      const token = getOrCreateResultToken(data.releaseKey, flow.answers);
+      const token = db2 ? createResultToken() : getOrCreateResultToken(data.releaseKey, flow.answers);
       pendingShare.current = { token, snapshot: resultSnapshot };
       await persistShare(token, resultSnapshot);
     })();
-  }, [data, flow.phase, resultSnapshot, flow.answers, persistShare]);
+  }, [data, flow.phase, resultSnapshot, flow.answers, persistShare, shareSignature]);
+
+  useEffect(() => {
+    if (!db2) startShare();
+  }, [startShare]);
 
   const retryShare = useCallback(() => {
     const pending = pendingShare.current;
@@ -449,6 +456,7 @@ export function ProfTestPage() {
     resetResultToken();
     pendingShare.current = null;
     attemptedShare.current = null;
+    setSharedInput("");
     setShareState({ status: "idle" });
   }
 
@@ -932,12 +940,13 @@ export function ProfTestPage() {
                 />
               ))}
             </div> : null}
-            {shareState.status !== "idle" && <ResultSharePanel
-              state={shareState}
+            {(db2 || visibleShare.status !== "idle") && <ResultSharePanel
+              state={visibleShare}
+              onCreate={() => { setSharedInput(shareSignature); startShare(); }}
               onRetry={retryShare}
               getReport={async () => {
                 const { profTestReport } = await import("./prof-test-report");
-                return profTestReport(data, flow.answers, ranked, shareState.status === "ready" ? shareState.link : "");
+                return profTestReport(data, flow.answers, ranked, visibleShare.status === "ready" ? visibleShare.link : "");
               }}
             />}
             {comparisonFeedback ? <p className={styles.actionFeedback} role="status" aria-live="polite">{comparisonFeedback}</p> : null}

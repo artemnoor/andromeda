@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
+import { db2 } from "@/shared/api/mode";
 import type { PdfReport } from "@/shared/sharing/report-model";
 import styles from "./result-share.module.css";
 
@@ -10,10 +11,12 @@ export type ResultShareStatus =
 
 export function ResultSharePanel({
   state,
+  onCreate,
   onRetry,
   getReport,
 }: {
-  readonly state: ResultShareStatus;
+  readonly state: ResultShareStatus | { readonly status: "idle" };
+  readonly onCreate: () => void;
   readonly onRetry: () => void;
   readonly getReport: () => Promise<PdfReport>;
 }) {
@@ -92,11 +95,13 @@ export function ResultSharePanel({
   return (
     <section className={styles.panel} aria-labelledby="result-share-title" data-qa="result-share">
       <header className={styles.head}>
-        <p className={styles.kicker}>ССЫЛКА НА РЕЗУЛЬТАТ</p>
+        <p className={styles.kicker}>{db2 ? "PDF И ССЫЛКА" : "ССЫЛКА НА РЕЗУЛЬТАТ"}</p>
         <h2 className={styles.heading} id="result-share-title">Сохранить результат</h2>
         <p className={styles.description}>
-          Короткая ссылка откроет сохранённые рекомендации на другом устройстве без входа в аккаунт.
-          Имя, email и баллы не сохраняются.
+          {db2 ? state.status === "ready"
+            ? "Ссылка действует один час с момента создания. Ответы и рекомендации видны всем, у кого она есть."
+            : "PDF можно скачать без ссылки. Если создать ссылку, на сервере сохранятся ответы, предпочтения и рекомендации. Ссылка будет действовать один час. Результат увидит любой, у кого она есть."
+            : "Короткая ссылка откроет сохранённые рекомендации на другом устройстве без входа в аккаунт. Имя, email и баллы не сохраняются."}
         </p>
       </header>
 
@@ -146,6 +151,8 @@ export function ResultSharePanel({
       ) : null}
 
       <div className={styles.actions}>
+        {db2 && state.status === "idle" &&
+          <button className={styles.buttonPrimary} type="button" onClick={onCreate}>Создать ссылку на час</button>}
         <button className={styles.button} type="button" onClick={() => void downloadPdf()} disabled={pdfBusy} aria-busy={pdfBusy}>
           {pdfBusy ? "Готовим PDF…" : "Скачать PDF"}
         </button>

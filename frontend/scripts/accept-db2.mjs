@@ -1,7 +1,7 @@
 // Exercise a disposable, populated integration cluster. No mocks or production traffic.
 import { chromium, expect } from "@playwright/test";
 import assert from "node:assert/strict";
-import { writeFile } from "node:fs/promises";
+import { stat, writeFile } from "node:fs/promises";
 
 const env = process.env;
 const origin = env.WEB_ORIGIN || "http://127.0.0.1:4181";
@@ -27,6 +27,10 @@ await context.route("**/*", route => {
     return route.abort();
   }
   return route.continue();
+});
+let saves = 0;
+context.on("request", request => {
+  if (new URL(request.url()).pathname === "/api/v1/prof-test/results" && request.method() === "POST") saves++;
 });
 context.on("response", response => {
   const url = new URL(response.url());
@@ -72,8 +76,29 @@ async function profile() {
     await page.getByRole("button", { name: /Продолжить|Показать результат/ }).click();
   }
   finish();
+  step = "profile-opt-in";
+  await visible(page.locator("#results-title"));
+  await expect(page.getByRole("button", { name: "Создать ссылку на час" }).or(page.locator("#result-share-link"))).toBeVisible();
+  assert.equal(saves, 0, "Test answers were posted without consent");
+  await expect(page.locator("#result-share-link")).toHaveCount(0);
+  await visible(page.getByText(/Ссылка будет действовать один час/));
+  if (env.DB2_TEST_PDF) {
+    step = "profile-pdf-local";
+    const pending = page.waitForEvent("download");
+    await button("Скачать PDF").first().click();
+    const local = await pending;
+    assert.equal(await local.failure(), null);
+    assert.ok((await stat(await local.path())).size > 10000);
+    await local.delete();
+    assert.equal(saves, 0, "Downloading a local PDF must not save answers");
+    finish();
+    step = "profile-opt-in";
+  }
+  await button("Создать ссылку на час").click();
+  finish();
   step = "profile-save";
   await visible(page.locator("#result-share-link"));
+  assert.equal(saves, 1);
   const link = await page.locator("#result-share-link").inputValue();
   if (new URL(link).origin !== origin) throw Error("Unexpected result origin");
   finish();
