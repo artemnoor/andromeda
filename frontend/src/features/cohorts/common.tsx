@@ -1,6 +1,6 @@
 import { getActiveRelease } from "@/shared/api/client";
 import { EntranceExams } from "./entrance-exams";
-import { useLive } from "./use-live";
+import { useLiveView } from "./use-live";
 import { Link } from "react-router";
 import { useState, type ReactNode } from "react";
 import { AndromedaHeader } from "@/widgets/andromeda-navigation/andromeda-header";
@@ -33,11 +33,19 @@ export function State({ error }: { error: string | undefined }) {
   </div> : <p role="status">Загружаем данные…</p>;
 }
 
+/** Keep input state while a fresh response is pending. */
+export function CheckedView({ checking, children }: { checking: boolean; children: ReactNode }) {
+  return <>
+    {checking && <p role="status">Проверяем актуальность данных…</p>}
+    <div hidden={checking} style={{ display: checking ? "none" : "contents" }}>{children}</div>
+  </>;
+}
+
 /** An open BMSTU view must recheck the separate v1 release too. */
 export function AcademicGuard({ children }: { children: ReactNode }) {
-  const snapshot = useLive(getActiveRelease, false);
-  if (!snapshot?.value) return <Frame><State error={snapshot?.error}/></Frame>;
-  return <>{children}</>;
+  const snapshot = useLiveView(getActiveRelease, false);
+  if (!snapshot?.response.value) return <Frame><State error={snapshot?.response.error}/></Frame>;
+  return <CheckedView checking={!!snapshot.checking}>{children}</CheckedView>;
 }
 
 export function CompareButton({ item }: { item: Summary }) {

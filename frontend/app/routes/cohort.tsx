@@ -1,9 +1,9 @@
 import { useCallback } from "react";
 import { Link, useLocation, useParams } from "react-router";
 import { card } from "@/features/cohorts/api";
-import { Admission, CompareButton, Coverage, Evidence, Frame, State } from "@/features/cohorts/common";
+import { Admission, CheckedView, CompareButton, Coverage, Evidence, Frame, State } from "@/features/cohorts/common";
 import { Choice, Subjects } from "@/features/cohorts/plan";
-import { useLive } from "@/features/cohorts/use-live";
+import { useLiveView } from "@/features/cohorts/use-live";
 import styles from "@/features/catalog/programs.module.css";
 import ui from "@/features/cohorts/cohorts.module.css";
 
@@ -11,10 +11,10 @@ export default function Cohort() {
   const { id } = useParams();
   const location = useLocation();
   const load = useCallback((signal: AbortSignal) => card(id ?? "", signal), [id]);
-  const result = useLive(load);
-  const item = result?.value;
-  if (!item) return <Frame><State error={result?.error}/></Frame>;
-  return <Frame>
+  const result = useLiveView(load);
+  const item = result?.response.value;
+  if (!item) return <Frame><State error={result?.response.error}/></Frame>;
+  return <Frame><CheckedView checking={!!result?.checking}>
     <Link className={ui.button} to={"/programs?" + (location.state?.from ?? "")}>← К результатам</Link>
     <div className={ui.row}>
       <p className={ui.label}>{item.university} · {item.cohort == null ? "Год не указан" : "Набор " + item.cohort}</p>
@@ -30,5 +30,5 @@ export default function Cohort() {
       <Subjects plan={item.plan}/>
     </div> : <p>{item.coverage === "outline" ? "Опубликована только схема." : "Полный учебный план не подтверждён."}</p>}
     <Link className={ui.button} to={"/editor?id=" + encodeURIComponent(item.id)}>Редактирование и история</Link>
-  </Frame>;
+  </CheckedView></Frame>;
 }

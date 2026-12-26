@@ -70,12 +70,28 @@ const states: Record<string, string> = {
   invalid_scope: "Выбор относится к другой редакции",
 };
 
+function groundLabel({ extent, state, applicability }: Evaluation["career"][number]["grounds"][number]) {
+  const applies = applicability === "independent" || applicability === "selected_local";
+  // A conditional state describes applicability. It does not change the
+  // direction of the evidence recorded for the discipline.
+  if (extent === "contradiction" || state === "contradiction") {
+    return applies && state === "contradiction" ? "Противоречие" : "Противоречие · применимость не подтверждена";
+  }
+  if (extent === "partial") {
+    if (state === "reasoned" && applies) return "Частичное соответствие";
+    if (state === "conditional" && (applicability === "undetermined" || applicability === "selected_unverified")) {
+      return "Условная связь";
+    }
+  }
+  return "Связь не подтверждена";
+}
+
 export function Careers({ career }: { career: Evaluation["career"] }) {
   const shown = career.filter(item => item.grounds.length > 0);
   const missing = career.filter(item => !item.grounds.length);
   return <section className={ui.section}>
     <h2>Карьерные связи</h2>
-    <p>Учебные материалы подтверждают только связь с отдельными задачами профессии. По ним нельзя судить об освоении навыка или гарантировать трудоустройство.</p>
+    <p>Здесь сопоставлены учебные материалы и отдельные задачи профессии. По ним нельзя судить об освоении навыка или гарантировать трудоустройство.</p>
     {!shown.length && <p>Для этого варианта нет подтверждённых оснований.</p>}
     {shown.map(({ requirement: r, grounds }, index) => <article key={index}>
       <h3>{roles[r.role_key] ?? r.role_key} · {r.function_code}</h3>
@@ -83,7 +99,7 @@ export function Careers({ career }: { career: Evaluation["career"] }) {
       <small>Редакция {r.document_edition} · решение №{r.sequence}</small>
       <Citation id={r.source_key} url={r.origin} locator={r.locator} sha256={r.sha256}/>
       {grounds.map((g, i) => <div key={i} className={ui.evidence} data-ground={g.plan_locator}>
-        <strong>{g.state === "contradiction" ? "Противоречие" : g.state === "conditional" ? "Условная связь" : "Частичное соответствие"} · {g.plan_locator}</strong>
+        <strong>{groundLabel(g)} · {g.plan_locator}</strong>
         <p>{g.outcome}</p>
         <p>{reviews[g.review] ?? g.review}</p>
         <small>Редакция {g.document_edition} · решение №{g.sequence}</small>

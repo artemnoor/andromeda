@@ -1,8 +1,8 @@
 import { useCallback, useMemo, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router";
 import { card, change, history, message, PortalError, type Receipt } from "@/features/cohorts/api";
-import { Admission, details, Evidence, Frame, Identity } from "@/features/cohorts/common";
-import { useLive } from "@/features/cohorts/use-live";
+import { Admission, CheckedView, details, Evidence, Frame, Identity } from "@/features/cohorts/common";
+import { useLive, useLiveView } from "@/features/cohorts/use-live";
 import { Choice, Subjects } from "@/features/cohorts/plan";
 import ui from "@/features/cohorts/cohorts.module.css";
 import styles from "@/features/catalog/programs.module.css";
@@ -139,14 +139,14 @@ export default function Editor() {
 
 function HistoryPanel({ query, token }: { query: { id: string; release: string }; token: string }) {
   const load = useCallback((signal: AbortSignal) => history(query.id, query.release, token, signal), [query, token]);
-  const result = useLive(load, false);
-  const previous = result?.value;
-  if (!previous) return result?.error ? <p role="alert">{result.error}</p> : <p role="status">Открываем историю…</p>;
-  return <section aria-label="История" className={ui.section}>
+  const result = useLiveView(load, false);
+  const previous = result?.response.value;
+  if (!previous) return result?.response.error ? <p role="alert">{result.response.error}</p> : <p role="status">Открываем историю…</p>;
+  return <CheckedView checking={!!result?.checking}><section aria-label="История" className={ui.section}>
       <h2>Исторический выпуск</h2>
       <Identity item={previous}/>
       <Evidence item={previous}/>
       <Admission item={previous}/>
       {previous.plan && <><Subjects plan={previous.plan}/><Choice item={previous} plan={previous.plan} historical={token}/></>}
-    </section>;
+    </section></CheckedView>;
 }
