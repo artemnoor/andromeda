@@ -380,11 +380,14 @@ def test_commit_is_idempotent_and_failed_activation_rolls_back(tmp_path: Path) -
         assert counts_before["curriculum_evidence"] == 14_165
         assert counts_before["admission_requirement_sets"] == 81
         assert counts_before["admission_requirement_nodes"] == 405
-        assert counts_before["admission_statistics"] == 311
-        assert counts_before["historical_admission_statistics"] == 783
-        assert counts_before["source_artifacts"] == 498
-        assert counts_before["source_evidence"] == 19_153
-        assert counts_before["source_observations"] == 23_020
+        # bmstu-2026 includes the extra 7 current and 106 historical statistics
+        # checked in test_bmstu_ingestion.py. Each adds evidence and an observation.
+        # The 53 additional source artifacts also have their own observations.
+        assert counts_before["admission_statistics"] == 318
+        assert counts_before["historical_admission_statistics"] == 889
+        assert counts_before["source_artifacts"] == 551
+        assert counts_before["source_evidence"] == 19_266
+        assert counts_before["source_observations"] == 23_186
         assert counts_before["source_relationships"] == 3_478
         assert counts_before["manual_review_items"] == 560
 
