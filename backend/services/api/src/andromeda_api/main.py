@@ -84,12 +84,20 @@ class _RequestContext:
                         headers[name] = value
             await send(message)
 
-        if (self.mode == "db2" and request.method == "POST"
-                and not request.app.state.result_quota.allows(path)):
-            response = _error_response(request, 429, "result_quota", "Please retry later.")
-            response.headers["Retry-After"] = "60"
-            await response(scope, receive, traced)
-            return
+        if self.mode == "db2" and request.method == "POST":
+            allowed = await request.app.state.result_quota.allows(path)
+            if allowed is not True:
+                if allowed is None:
+                    response = _error_response(
+                        request, 503, "database_unavailable", "DB 2.0 is unavailable."
+                    )
+                else:
+                    response = _error_response(
+                        request, 429, "result_quota", "Please retry later."
+                    )
+                    response.headers["Retry-After"] = "60"
+                await response(scope, receive, traced)
+                return
         await self.app(scope, receive, traced)
 
 

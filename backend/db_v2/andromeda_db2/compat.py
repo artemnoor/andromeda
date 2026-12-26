@@ -43,6 +43,16 @@ def _connect(dsn: str | LocalPool, role: str) -> Iterator[psycopg.Connection]:
         raise CompatibilityUnavailable(type(error).__name__) from None
 
 
+def take_result_slot(dsn: str | LocalPool, endpoint: str) -> bool:
+    """Commit a reservation before parsing the anonymous HTTP request."""
+    if endpoint not in {"save", "resolve"}:
+        raise ValueError("Unknown profile endpoint")
+    with _connect(dsn, ROLE_READER) as conn:
+        return conn.execute(
+            "SELECT compat.take_result_slot(%s)", (endpoint,)
+        ).fetchone()[0]
+
+
 def canonical(value: Any) -> str:
     return json.dumps(
         value,

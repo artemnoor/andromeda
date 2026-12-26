@@ -119,6 +119,15 @@ compat_result_policy = Table(
     ),
     schema="compat",
 )
+compat_result_window = Table(
+    "result_window",
+    Base.metadata,
+    Column("endpoint", Text, nullable=False),
+    Column("slot", Integer, nullable=False),
+    Column("used_at", DateTime(timezone=True), nullable=True),
+    PrimaryKeyConstraint(*["endpoint", "slot"], name="result_window_pkey"),
+    schema="compat",
+)
 compat_withdrawal = Table(
     "withdrawal",
     Base.metadata,

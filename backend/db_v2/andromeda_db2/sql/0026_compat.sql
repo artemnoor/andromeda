@@ -26,6 +26,33 @@ CREATE TABLE compat.withdrawal (
     withdrawn_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 
+-- Shared anonymous HTTP budgets per isolated database, including invalid
+-- request bodies. One last-use timestamp per reusable slot, no client IDs.
+-- Checking before parsing also means a rejected body consumes a slot.
+CREATE TABLE compat.result_window (
+    endpoint text NOT NULL CHECK (endpoint IN ('save','resolve')),
+    slot integer NOT NULL CHECK (slot BETWEEN 1 AND CASE WHEN endpoint='save' THEN 60 ELSE 180 END),
+    used_at timestamptz,
+    PRIMARY KEY (endpoint,slot)
+);
+INSERT INTO compat.result_window(endpoint,slot)
+    SELECT 'save',n FROM generate_series(1,60) n UNION ALL
+    SELECT 'resolve',n FROM generate_series(1,180) n;
+ALTER TABLE compat.result_window ENABLE ROW LEVEL SECURITY;
+
+CREATE FUNCTION compat.take_result_slot(route text) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE candidate integer; checked_at timestamptz:=clock_timestamp();
+BEGIN
+    PERFORM cur.check(route IN ('save','resolve'),'unknown_result_route');
+    SELECT slot INTO candidate FROM compat.result_window
+       WHERE endpoint=route AND (used_at IS NULL OR used_at<=checked_at-interval '60 seconds')
+       ORDER BY used_at NULLS FIRST,slot LIMIT 1 FOR UPDATE SKIP LOCKED;
+    IF NOT FOUND THEN RETURN false; END IF;
+    UPDATE compat.result_window SET used_at=checked_at WHERE endpoint=route AND slot=candidate;
+    RETURN true;
+END $$;
+
 -- The v1 client submits a snapshot, not an attestation of the score. This
 -- immutable registry identifies the implementation compatible with that wire
 -- schema. The one hour bound is only a disposable lab setting.
@@ -322,4 +349,5 @@ GRANT EXECUTE ON FUNCTION compat.install(text,text) TO andromeda_db2_importer;
 GRANT EXECUTE ON FUNCTION compat.withdraw(text), compat.erase_result(text,text),
     compat.expire_results(integer) TO andromeda_db2_editor;
 GRANT EXECUTE ON FUNCTION compat.current_release(), compat.read_records(text,jsonb,text,text,integer),
-    compat.save_result(text,text,text), compat.resolve_result(text) TO andromeda_db2_reader;
+    compat.save_result(text,text,text), compat.resolve_result(text),
+    compat.take_result_slot(text) TO andromeda_db2_reader;

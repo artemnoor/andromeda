@@ -4,11 +4,8 @@ from __future__ import annotations
 
 import os
 import sys
-from collections import deque
 from collections.abc import AsyncIterator, Iterator
 from contextlib import ExitStack
-from threading import Lock
-from time import monotonic
 from typing import Any
 
 import anyio
@@ -22,27 +19,27 @@ from andromeda_api.application.queries import ApiReadError
 
 
 class ResultQuota:
-    """Local per-process ceiling. No forwarded IP or user token is stored."""
+    """All local workers share one DB window for these anonymous endpoints."""
 
-    def __init__(self) -> None:
-        self._lock = Lock()
-        self._calls = {
-            "/api/v1/prof-test/results": deque(maxlen=60),
-            "/api/v1/prof-test/results/resolve": deque(maxlen=180),
+    def __init__(self, pool) -> None:
+        self.pool = pool
+        self.routes = {
+            "/api/v1/prof-test/results": "save",
+            "/api/v1/prof-test/results/resolve": "resolve",
         }
 
-    def allows(self, path: str) -> bool:
-        calls = self._calls.get(path)
-        if calls is None:
+    async def allows(self, path: str) -> bool | None:
+        endpoint = self.routes.get(path)
+        if endpoint is None:
             return True
-        with self._lock:
-            now = monotonic()
-            while calls and calls[0] <= now - 60:
-                calls.popleft()
-            if len(calls) == calls.maxlen:
-                return False
-            calls.append(now)
-            return True
+        if self.pool is None:
+            return None
+        from andromeda_db2.compat import CompatibilityUnavailable, take_result_slot
+
+        try:
+            return await anyio.to_thread.run_sync(take_result_slot, self.pool, endpoint)
+        except CompatibilityUnavailable:
+            return None
 
 
 def _dsn(request: Request, editor: bool = False):
@@ -96,7 +93,7 @@ def configure(app) -> None:
         for name, size in (("ANDROMEDA_DB2_DSN", 24), ("ANDROMEDA_DB2_EDITOR_DSN", 4))
         if (value := os.environ.get(name))
     }
-    app.state.result_quota = ResultQuota()
+    app.state.result_quota = ResultQuota(app.state.db2_dsns.get("ANDROMEDA_DB2_DSN"))
     app.state.db2_closers = anyio.CapacityLimiter(28)
     app.dependency_overrides[get_queries] = queries
     app.dependency_overrides[get_prof_test_result_repository] = result_store

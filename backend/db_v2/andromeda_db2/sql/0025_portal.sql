@@ -828,6 +828,9 @@ BEGIN
        AND ((op='install')=(batch IS NOT NULL)) AND ((op='install')=(card_id IS NULL))
        AND ((op='publish')=(correction IS NOT NULL)) AND ((op='rollback')=(restore_from IS NOT NULL)),
        'invalid_operation');
+    -- The singleton is a publication barrier. Take the conflicting table
+    -- lock before reading it, including a replay that returns early.
+    LOCK TABLE portal.head IN SHARE ROW EXCLUSIVE MODE;
     SELECT revision INTO base FROM portal.head WHERE singleton FOR UPDATE;
     SELECT * INTO top_release FROM portal.release WHERE revision=base;
     IF op<>'install' THEN
@@ -1126,7 +1129,10 @@ DECLARE
     plan_data jsonb;
 BEGIN
     IF historical IS NULL THEN
-        SELECT revision INTO base FROM portal.head WHERE singleton FOR SHARE;
+        -- A shared table lock protects this one-row table through response
+        -- emission without writing a tuple lock (MultiXact) on every GET.
+        LOCK TABLE portal.head IN SHARE MODE;
+        SELECT revision INTO base FROM portal.head WHERE singleton;
         SELECT * INTO rel FROM portal.release WHERE revision=base;
         scope_status:='public';
     ELSE
@@ -1196,7 +1202,8 @@ BEGIN
         AND (after_key IS NULL OR (expected IS NOT NULL AND after_key ~ '^[a-zA-Z0-9_-]{1,160}$'))
         AND (year_filter IS NULL OR year_filter BETWEEN 1900 AND 2300)
         AND coalesce(length(query_string),0)<=320,'invalid_search');
-    SELECT revision INTO base FROM portal.head WHERE singleton FOR SHARE;
+    LOCK TABLE portal.head IN SHARE MODE;
+    SELECT revision INTO base FROM portal.head WHERE singleton;
     SELECT * INTO rel FROM portal.release WHERE revision=base;
     IF NOT FOUND THEN RAISE EXCEPTION 'catalog_unavailable' USING ERRCODE='P0001'; END IF;
     IF expected IS NOT NULL AND rel.id IS DISTINCT FROM expected THEN

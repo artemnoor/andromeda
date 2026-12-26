@@ -18,6 +18,7 @@ from andromeda_db2.compat import (
     install,
     revoke_result,
     snapshot,
+    take_result_slot,
     withdraw,
 )
 
@@ -39,6 +40,9 @@ def test_reject_unregistered_source_and_unverified_content(db):
 def test_compat_privilege_boundary(db):
     for role, query in [
         ("reader", "SELECT * FROM compat.result"),
+        ("reader", "SELECT * FROM compat.result_window"),
+        ("reader", "UPDATE compat.result_window SET used_at=NULL"),
+        ("editor", "SELECT compat.take_result_slot('save')"),
         ("reader", "SELECT * FROM compat.result_event"),
         ("reader", "SELECT compat.erase_result(NULL,NULL)"),
         ("reader", "SELECT compat.expire_results(1)"),
@@ -300,3 +304,35 @@ def test_reject_unexpected_data_and_deadline_extension(profile_db):
         )
     with profile_db.admin() as conn, pytest.raises(psycopg.Error, match="immutable"):
         conn.execute("DELETE FROM compat.result_event")
+
+
+def test_profile_quota_is_shared_across_connections_and_expires(db):
+    from andromeda_db2.transport import LocalPool
+
+    dsn = db.role_dsns["reader"]
+    first, second = LocalPool(dsn, 3), LocalPool(dsn, 3)
+    try:
+
+        def reserve(i):
+            return take_result_slot(first if i % 2 else second, "save")
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            outcomes = list(pool.map(reserve, range(74)))
+        assert sum(outcomes) == 60
+        assert not take_result_slot(dsn, "save")
+        assert take_result_slot(second, "resolve")
+        with pytest.raises(ValueError):
+            take_result_slot(second, "unknown")
+        with db.admin() as root:
+            assert root.execute(
+                "SELECT endpoint,count(used_at) FROM compat.result_window GROUP BY 1 ORDER BY 1"
+            ).fetchall() == [("resolve", 1), ("save", 60)]
+            root.execute(
+                "UPDATE compat.result_window SET used_at=clock_timestamp()-interval '61 seconds' WHERE endpoint='save' AND slot=1"
+            )
+            root.commit()
+        assert take_result_slot(second, "save")
+        assert not take_result_slot(first, "save")
+    finally:
+        first.close()
+        second.close()
