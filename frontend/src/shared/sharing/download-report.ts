@@ -1,3 +1,5 @@
+import { getActiveRelease } from "@/shared/api/client";
+import { db2 } from "@/shared/api/mode";
 import { jsPDF } from "jspdf";
 import { autoTable } from "jspdf-autotable";
 import { categoryCaption, type PdfReport, type PdfSection } from "./report-model";
@@ -16,8 +18,14 @@ async function fontData(url: string): Promise<string> {
 }
 const number = (value: number | null, digits = 0) => value === null ? "—" : new Intl.NumberFormat("ru-RU", { maximumFractionDigits: digits }).format(value);
 
+async function verifyRelease(expected: string) {
+  const active = await getActiveRelease();
+  if (active.release_key !== expected) throw new Error("Release changed while exporting PDF");
+}
+
 /** All charts are PDF vectors; text remains selectable and legible when zoomed. */
 export async function downloadReport(report: PdfReport): Promise<void> {
+  if (db2) await verifyRelease(report.releaseKey);
   fonts ??= Promise.all([fontData("/assets/fonts/NotoSans-Regular.ttf"), fontData("/assets/fonts/NotoSans-Bold.ttf")]).catch(error => { fonts = undefined; throw error; });
   const [normal, bold] = await fonts;
   const doc = new jsPDF({ format: "a4", compress: true, putOnlyUsedFonts: true });
@@ -248,16 +256,22 @@ export async function downloadReport(report: PdfReport): Promise<void> {
     else { text(section.title, 16, sectionY, 13, true); sectionY += 7; }
     sectionY = table(section, sectionY);
   }
+  const link = report.link;
   const total = doc.getNumberOfPages();
   for (let i = 1; i <= total; i++) {
     doc.setPage(i).setDrawColor("#dce2eb").setLineWidth(.2).line(16, 280, 194, 280);
     text("Андромеда · МГТУ имени Баумана", 16, 287, 7, false, MUTED);
-    if (report.link) doc.setFont("NotoSans", "normal").setFontSize(7).setTextColor("#6c4e99").textWithLink("Открыть на сайте", 107, 287, { url: report.link });
+    if (link) doc.setFont("NotoSans", "normal").setFontSize(7).setTextColor("#6c4e99").textWithLink("Открыть на сайте", 107, 287, { url: link });
     doc.setTextColor(MUTED).text(`${i} / ${total}`, 194, 287, { align: "right" });
   }
   // Use a download attachment rather than the PDF MIME type: embedded browsers
   // can otherwise intercept the blob and navigate to their PDF viewer.
   const attachment = new Blob([doc.output("arraybuffer")], { type: "application/octet-stream" });
+  if (db2) {
+    await verifyRelease(report.releaseKey);
+    // The prof-test panel can invalidate the embedded link during this request.
+    if (link && link !== report.link) throw new Error("Result link expired while exporting PDF");
+  }
   const url = URL.createObjectURL(attachment);
   const anchor = document.createElement("a");
   anchor.href = url;
