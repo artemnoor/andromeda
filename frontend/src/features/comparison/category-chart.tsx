@@ -4,7 +4,7 @@ import { Pie, PieChart, ResponsiveContainer, Sector, type PieSectorShapeProps } 
 import { buildDonutSegments } from "./chart-data";
 import type { LoadedProgramComparison } from "./api";
 import type { CategoryWorkload, ProgramComparisonModel } from "./model";
-import { colorFor, formatMetric, SERIES_COLORS } from "./presentation";
+import { categoryColor, formatMetric, percentage, SERIES_COLORS } from "./presentation";
 import { DepartmentList, type DepartmentIdentity } from "@/shared/ui/department-badge";
 import styles from "./comparison.module.css";
 
@@ -26,12 +26,7 @@ interface DonutChartDatum {
   readonly kind: "category" | "remainder" | "empty";
 }
 
-export function percentage(value: number, total: number, hasData: boolean): string {
-  if (!hasData || total <= 0) return "—";
-  if (value === 0) return "0%";
-  const rounded = Math.round(value / total * 100);
-  return rounded < 1 ? "<1%" : String(rounded) + "%";
-}
+export { percentage };
 
 function wrapCenterLabel(value: string): readonly string[] {
   const lines: string[] = [];
@@ -261,7 +256,7 @@ export function buildComparisonCategories(data: LoadedProgramComparison): readon
   });
   return ordered.map((category, index) => ({
     ...category,
-    color: category.categoryCode === null ? "#b9c3cf" : colorFor(index),
+    color: categoryColor(category.key, category.categoryCode, index),
     workloads: new Map(data.curriculum.programs.flatMap((program) => {
       const workload = program.categories.find((candidate) => candidate.key === category.key);
       return workload ? [[program.programKey, workload] as const] : [];

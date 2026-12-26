@@ -1,5 +1,5 @@
 import type { LoadedProgramComparison } from "@/features/comparison/api";
-import { colorFor, SERIES_COLORS } from "@/features/comparison/presentation";
+import { categoryColor, percentage, SERIES_COLORS } from "@/features/comparison/presentation";
 import { programDepartment } from "@/features/catalog/program-identity";
 import { ENROLLMENT_ROWS, SCORE_ROWS, enrollmentCell, scoreCell } from "@/features/catalog/admission-table-model";
 import { publicSourceUrl } from "@/shared/links/public-source-url";
@@ -12,6 +12,11 @@ export interface PdfResult { method?: string; preferences: string[][]; recommend
 export interface PdfReport {
   title: string; description: string; link: string; releaseKey: string; sections: PdfSection[]; filename: string;
   programs: PdfProgram[]; categories: PdfCategory[]; semesters: PdfSemester[]; result?: PdfResult;
+}
+
+export function categoryCaption(name: string, hours: number, total: number) {
+  if (import.meta.env.VITE_ANDROMEDA_DB2 !== "1") return `${name}\n${Math.round(hours / total * 100)}% часов`;
+  return `${name}\n${percentage(hours, total)} часов · ${hours.toLocaleString("ru-RU")} из ${total.toLocaleString("ru-RU")}`;
 }
 
 export function comparisonReport(data: LoadedProgramComparison, link: string): PdfReport {
@@ -72,7 +77,7 @@ export function comparisonReport(data: LoadedProgramComparison, link: string): P
     ...data.curriculum.programs.flatMap(p => p.categories.map(c => [c.key, { key: c.key, name: c.name, code: c.categoryCode }] as const)),
   ]);
   const ordered = [...categoryMap.values()].sort((a, b) => a.code === null ? (b.code === null ? a.name.localeCompare(b.name, "ru") : 1) : b.code === null ? -1 : Number(a.code) - Number(b.code));
-  const categories: PdfCategory[] = data.taxonomyUnavailable ? [] : ordered.map((c, index) => ({ name: c.name, color: c.code === null ? "#b9c3cf" : colorFor(index), values: data.programs.map(p => {
+  const categories: PdfCategory[] = data.taxonomyUnavailable ? [] : ordered.map((c, index) => ({ name: c.name, color: categoryColor(c.key, c.code, index), values: data.programs.map(p => {
     const plan = data.curriculum.programs.find(v => v.programKey === p.external_key);
     if (!plan || plan.itemsStatus !== "loaded" || plan.planSelection.status !== "ready") return null;
     const metric = plan.categories.find(v => v.key === c.key)?.hours;

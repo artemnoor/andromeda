@@ -1,3 +1,4 @@
+import { percentage } from "@/features/comparison/presentation";
 import { db2 } from "@/shared/api/mode";
 import { activityBasis, profileMethod } from "./presentation";
 import { Link } from "react-router";
@@ -8,6 +9,7 @@ import styles from "./prof-test.module.css";
 import shareStyles from "./result-share.module.css";
 
 function percent(share: number): string {
+  if (db2) return percentage(share, 1);
   return `${new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 0 }).format(share * 100)}%`;
 }
 

@@ -219,7 +219,8 @@ function categoryTitle(categories: ReadonlyMap<string, SubjectCategory>, code: s
 }
 
 function roundShare(value: number): number {
-  return Math.round(value * 10_000) / 10_000;
+  // Keep the exact fraction in DB2 snapshots. Round only when displaying it.
+  return db2 ? value : Math.round(value * 10_000) / 10_000;
 }
 
 export function buildResultSnapshot(input: {

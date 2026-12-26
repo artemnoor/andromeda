@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { trackEvent } from "@/shared/analytics/analytics";
+import { percentage } from "@/features/comparison/presentation";
 import { db2 } from "@/shared/api/mode";
 import { Link, useSearchParams } from "react-router";
 import { comparisonPath } from "@/shared/sharing/links";
 import { readSharedResult } from "./shared-result";
 import { ComparisonMorph } from "@/shared/ui/comparison-morph";
 import { ScreenLoader } from "@/shared/ui/screen-loader";
+import { academicCatalog } from "@/features/catalog/academic-catalog";
 import { programPath } from "@/features/catalog/program-path";
 import { programDepartments } from "@/features/catalog/program-identity";
 import { DepartmentList } from "@/shared/ui/department-badge";
@@ -140,6 +142,7 @@ function errorMessage(error: unknown): string {
 
 function percent(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return "—";
+  if (db2) return percentage(value, 1);
   return `${new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 0 }).format(value * 100)}%`;
 }
 
@@ -1149,7 +1152,7 @@ export function RecommendationCard({
         </p>}
         {sourceUrl && <p><a className={styles.sourceLink} href={sourceUrl} target="_blank" rel="noopener noreferrer">Оригинал учебного плана ↗</a></p>}
         <div><strong>{admissionStatus}</strong><p>{admissionNote}</p>
-        <Link viewTransition to={`/programs?direction=${encodeURIComponent(program.directionCode ?? "")}`}>Все условия направления ↗</Link>
+        <Link viewTransition to={academicCatalog(`direction=${encodeURIComponent(program.directionCode ?? "")}`)}>Все условия направления ↗</Link>
         </div>
       </details>
       <div className={styles.recommendationActions}>

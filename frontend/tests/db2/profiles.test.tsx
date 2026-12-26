@@ -4,6 +4,7 @@ import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { RecommendationCard } from "@/features/prof-test/prof-test-page";
 import { SavedResultView } from "@/features/prof-test/saved-result-view";
+import { buildResultSnapshot } from "@/features/prof-test/result-share";
 import { profTestReport } from "@/features/prof-test/prof-test-report";
 import type { ProfTestData } from "@/features/prof-test/api";
 import type { RankedCareerProfile } from "@/features/prof-test/model";
@@ -15,7 +16,7 @@ vi.mock("@/shared/sharing/report-model", () => ({ comparisonReport: () => ({}) }
 afterEach(cleanup);
 
 const answers = { interests: ["01"], activity: "lecture_hours", avoid: ["02"], comparisons: [] } as const;
-const program = { code: "01.03.02-01", external_key: "test", name: "Программа", departments: [] };
+const program = { code: "01.03.02-01", external_key: "test", directionCode: "01.03.02", name: "Программа", departments: [] };
 const item = {
   profile: {
     program, plan: { item_count: 111 }, assignedRows: 42, reviewRows: 42, totalHours: 5688, assignedHours: 5688,
@@ -31,6 +32,7 @@ it("labels only the hours used by the title rules on the live recommendation", (
   </MemoryRouter>);
   const article = screen.getByRole("article");
   expect(article).toHaveTextContent(/5\s?688 ч/);
+  expect(screen.getByText(/Все условия направления/)).toHaveAttribute("href", "/programs?direction=01.03.02&scope=bmstu");
   expect(article).toHaveTextContent("42 из 111 строк");
   expect(article).toHaveTextContent("title-rules-v1");
   expect(article).toHaveTextContent("доля учтённых часов");
@@ -48,6 +50,17 @@ it("discloses the same denominators on a saved result without attaching current 
   expect(screen.getByText(/title-rules-v1/)).toBeVisible();
   expect(screen.getByText(/доля учтённых часов/)).toBeVisible();
   expect(screen.getByText(/40% часов, распределённых по форматам/)).toBeVisible();
+});
+
+it("retains small positive shares and remainders when saving and reopening a recommendation", () => {
+  const snapshot = buildResultSnapshot({
+    data: { releaseKey: "fixture", programs: [program] } as unknown as ProfTestData,
+    answers, categories: new Map(),
+    ranked: [{ ...item, profile: { ...item.profile, categoryShares: new Map([["01", .99999], ["02", .00001]]) } }],
+  });
+  render(<MemoryRouter><SavedResultView onRestart={vi.fn()} snapshot={snapshot}/></MemoryRouter>);
+  expect(screen.getByText(">99,99%")).toBeVisible();
+  expect(screen.getByText("<0,01%")).toBeVisible();
 });
 
 it("includes the method in the printable body of the report", async () => {

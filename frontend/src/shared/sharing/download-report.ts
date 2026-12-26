@@ -1,6 +1,6 @@
 import { jsPDF } from "jspdf";
 import { autoTable } from "jspdf-autotable";
-import type { PdfReport, PdfSection } from "./report-model";
+import { categoryCaption, type PdfReport, type PdfSection } from "./report-model";
 
 const INK = "#171b2e";
 const MUTED = "#596273";
@@ -174,7 +174,7 @@ export async function downloadReport(report: PdfReport): Promise<void> {
     doc.setFont("NotoSans", "bold").setFontSize(12).setTextColor(INK).text(number(program.hours), centerX, centerY, { align: "center" });
     doc.setFont("NotoSans", "normal").setFontSize(7).setTextColor(MUTED).text("часов по плану", centerX, centerY + 6, { align: "center" });
     const leading = [...activeCategories].sort((a, b) => (b.values[i] ?? 0) - (a.values[i] ?? 0))[0];
-    const caption = leading && (leading.values[i] ?? 0) > 0 ? `${leading.name}\n${Math.round((leading.values[i] ?? 0) / total * 100)}% часов` : "Нет подтверждённых данных";
+    const caption = leading && (leading.values[i] ?? 0) > 0 ? categoryCaption(leading.name, leading.values[i] ?? 0, total) : "Нет подтверждённых данных";
     const captionLines = lines(caption, columnWidth - 7, 7.5);
     doc.setTextColor(MUTED).text(captionLines, centerX, 135, { align: "center" });
   }

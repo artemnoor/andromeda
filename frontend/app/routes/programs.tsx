@@ -1,4 +1,5 @@
 import { useDeferredValue, useEffect, useMemo, useState } from "react";
+import { academicParams } from "@/features/catalog/academic-catalog";
 import { trackEvent } from "@/shared/analytics/analytics";
 import { Link, useRevalidator, useRouteError, useSearchParams } from "react-router";
 import type { ShouldRevalidateFunctionArgs } from "react-router";
@@ -149,7 +150,7 @@ export default function ProgramsRoute({ loaderData }: { loaderData: Awaited<Retu
 
   function setFilters(updates: Partial<{ q: string; direction: string; department: string; shelf: string }>) {
     setReset(null);
-    const next = new URLSearchParams(searchParams);
+    const next = academicParams(searchParams);
     for (const [name, value] of Object.entries(updates)) {
       if (value) next.set(name, value);
       else next.delete(name);
@@ -161,12 +162,12 @@ export default function ProgramsRoute({ loaderData }: { loaderData: Awaited<Retu
 
   function resetFilters() {
     setFilters({ q: "", direction: "", department: "" });
-    setReset(searchParams.toString());
+    setReset(academicParams(searchParams).toString());
     document.getElementById("program-search")?.focus();
   }
 
   function viewParams(groupBy: CatalogGrouping | "", group = "") {
-    const next = new URLSearchParams(searchParams);
+    const next = academicParams(searchParams);
     next.set("groupBy", groupBy || "all");
     if (group) next.set("group", group);
     else next.delete("group");
