@@ -213,9 +213,66 @@ END $$;
 
 -- A new document can change an admission requirement without changing the
 -- programme. Resolve an existing, scoped creation receipt, not its old anchor.
-CREATE FUNCTION portal.academic_binding(t text, o uuid, kind text, k text) RETURNS jsonb
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
-DECLARE command_scope text; entity uuid; version uuid;
+-- An undated bound remains unknown. Reject only a proven disjointness
+-- between the half-open applicability period and the enrollment year.
+CREATE FUNCTION portal.applies(lo date, hi date, cohort integer) RETURNS boolean
+LANGUAGE sql IMMUTABLE SET search_path=pg_catalog,pg_temp AS $$
+    SELECT (lo IS NULL OR hi IS NULL OR lo<hi) AND
+       (cohort IS NULL OR ((lo IS NULL OR lo<make_date(cohort+1,1,1))
+                       AND (hi IS NULL OR hi>make_date(cohort,1,1))))
+$$;
+-- For a card with year granularity, inspect every interval where the
+-- canonical choice could change. Never pick an arbitrary leaf. A single
+-- candidate needs no recursive temporal query (the common import path).
+CREATE FUNCTION portal.academic_choice(k text,subject uuid,owner_id uuid,yr integer)
+RETURNS uuid LANGUAGE plpgsql STABLE SET search_path=pg_catalog,pg_temp AS $$
+DECLARE hits uuid[]; lo date; hi date;
+BEGIN
+    SELECT array_agg(v.version_id) INTO hits FROM prv.academic_version_catalog v
+      WHERE v.kind=k AND v.entity_id=subject AND v.organization_id=owner_id
+        AND portal.applies(v.valid_from,v.valid_to,yr);
+    IF coalesce(cardinality(hits),0)<=1 THEN RETURN hits[1]; END IF;
+    IF yr IS NULL THEN RETURN NULL; END IF;
+    lo:=make_date(yr,1,1);
+    hi:=make_date(yr+1,1,1);
+    WITH boundaries(day) AS (
+        SELECT lo UNION
+        SELECT edge FROM prv.academic_version_catalog v,
+          LATERAL unnest(ARRAY[v.valid_from,v.valid_to]) edge
+          WHERE v.kind=k AND v.entity_id=subject AND edge>lo AND edge<hi
+    )
+    SELECT array_agg(DISTINCT candidate.version_id) INTO hits
+      FROM boundaries b CROSS JOIN LATERAL
+        pub._visible_versions(b.day,'infinity'::timestamptz,false,k,subject) candidate;
+    IF cardinality(hits)=1 THEN RETURN hits[1]; END IF;
+    RETURN NULL;
+END $$;
+
+-- Only directions created through this intake can be reused by an exact
+-- label. Distinct entities sharing a description require an explicit choice.
+-- A stale label cannot silently reserve a duplicate after a correction.
+CREATE FUNCTION portal.intake_direction(o uuid, lvl text, code text, label text, yr integer)
+RETURNS uuid LANGUAGE plpgsql STABLE SET search_path=pg_catalog,pg_temp AS $$
+DECLARE candidates uuid[]; chosen uuid;
+BEGIN
+    SELECT array_agg(DISTINCT d.entity_id) INTO candidates FROM prg.direction_version d
+        WHERE d.organization_id=o AND d.level_code=lvl AND d.official_code=code AND d.name=label
+          AND EXISTS (SELECT FROM ing.idempotency_record i
+              WHERE i.scope='prg.create_direction:'||o::text AND i.idempotency_key LIKE 'rc:direction:%'
+                AND i.state='completed' AND i.result_json->>'entity_id'=d.entity_id::text);
+    IF candidates IS NULL THEN RETURN NULL; END IF;
+    PERFORM cur.check(cardinality(candidates)=1,'academic_scope');
+    chosen:=portal.academic_choice('direction',candidates[1],o,yr);
+    PERFORM cur.check(EXISTS (SELECT FROM prg.direction_version d
+        WHERE d.version_id=chosen AND d.name=label AND d.level_code=lvl
+          AND d.official_code=code AND d.status='active'),'academic_scope');
+    RETURN candidates[1];
+END $$;
+
+CREATE FUNCTION portal.academic_binding(t text, o uuid, kind text, k text,
+                                       yr integer DEFAULT NULL, descriptor jsonb DEFAULT NULL)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE command_scope text; entity uuid; version uuid; direction uuid; result jsonb;
 BEGIN
     PERFORM gov.require_permission(t,'edit',o,'academic',kind,k,'not_applicable','canonical');
     command_scope:=CASE kind WHEN 'organization' THEN 'core.create_organization:'
@@ -224,25 +281,19 @@ BEGIN
     PERFORM cur.check(command_scope IS NOT NULL AND left(k,3)='rc:', 'invalid_binding');
     SELECT (i.result_json->>'entity_id')::uuid INTO entity FROM ing.idempotency_record i
         WHERE i.scope=command_scope||o::text AND i.idempotency_key=k AND i.state='completed';
-    IF NOT FOUND THEN RETURN NULL; END IF;
-    IF kind='program' THEN
-        SELECT v.version_id INTO STRICT version FROM prg.program_version v
-        WHERE v.entity_id=entity AND v.organization_id=o AND NOT EXISTS
-            (SELECT FROM prg.program_version n WHERE n.supersedes_version_id=v.version_id);
-    ELSIF kind='direction' THEN
-        SELECT v.version_id INTO STRICT version FROM prg.direction_version v
-        WHERE v.entity_id=entity AND v.organization_id=o AND NOT EXISTS
-            (SELECT FROM prg.direction_version n WHERE n.supersedes_version_id=v.version_id);
-    ELSIF kind='implementation' THEN
-        SELECT v.version_id INTO STRICT version FROM prg.implementation_version v
-        WHERE v.entity_id=entity AND v.organization_id=o AND NOT EXISTS
-            (SELECT FROM prg.implementation_version n WHERE n.supersedes_version_id=v.version_id);
-    ELSE
-        SELECT v.version_id INTO STRICT version FROM core.organization_version v
-        WHERE v.entity_id=entity AND v.organization_id=o AND NOT EXISTS
-            (SELECT FROM core.organization_version n WHERE n.supersedes_version_id=v.version_id);
+    IF entity IS NULL AND kind='direction' AND descriptor IS NOT NULL THEN
+        entity:=portal.intake_direction(o,descriptor->>0,descriptor->>1,descriptor->>2,yr);
     END IF;
-    RETURN jsonb_build_object('entity_id',entity,'version_id',version);
+    IF entity IS NULL THEN RETURN NULL; END IF;
+    version:=portal.academic_choice(kind,entity,o,yr);
+    PERFORM cur.check(version IS NOT NULL OR (kind='organization' AND yr IS NULL),'academic_scope');
+    result:=jsonb_build_object('entity_id',entity,'version_id',version);
+    IF kind='program' THEN
+        SELECT pr.direction_id INTO STRICT direction FROM prg.program pr WHERE pr.id=entity;
+        result:=result||jsonb_build_object('direction',jsonb_build_object('entity_id',direction,
+            'version_id',portal.academic_choice('direction',direction,o,yr)));
+    END IF;
+    RETURN result;
 END $$;
 
 -- Reject malformed inputs before any Academic command. Stage calls the same
@@ -383,6 +434,9 @@ LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
     PERFORM cur.check(jsonb_typeof(items)='array' AND jsonb_array_length(items)>0,'empty_batch');
     PERFORM portal.require_extract(value) FROM jsonb_array_elements(items);
+    PERFORM cur.check(NOT EXISTS(SELECT FROM jsonb_array_elements(items) j
+        WHERE NOT EXISTS (SELECT FROM prg.education_level l WHERE l.code=j->>'level')),
+        'unknown_education_level');
     PERFORM portal.require_sources(o,items);
     PERFORM cur.check(NOT EXISTS(SELECT FROM jsonb_array_elements(items) j GROUP BY j->>'id' HAVING count(*)>1)
         AND (SELECT count(DISTINCT (j->>'organization',j->>'university'))=1 FROM jsonb_array_elements(items) j)
@@ -422,21 +476,13 @@ BEGIN
     RETURN ref;
 END $$;
 
--- An undated bound remains unknown. Reject only a proven disjointness
--- between the half-open applicability period and the enrollment year.
-CREATE FUNCTION portal.applies(lo date, hi date, cohort integer) RETURNS boolean
-LANGUAGE sql IMMUTABLE SET search_path=pg_catalog,pg_temp AS $$
-    SELECT (lo IS NULL OR hi IS NULL OR lo<hi) AND
-       (cohort IS NULL OR ((lo IS NULL OR lo<make_date(cohort+1,1,1))
-                       AND (hi IS NULL OR hi>make_date(cohort,1,1))))
-$$;
 CREATE FUNCTION portal.validate_owner(item portal.card) RETURNS void
 LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
     PERFORM cur.check(EXISTS(
         SELECT FROM core.organization_version v WHERE v.entity_id=item.organization_id
-          AND v.status NOT IN ('closed') AND NOT EXISTS (
-              SELECT FROM core.organization_version n WHERE n.supersedes_version_id=v.version_id)
+          AND v.status NOT IN ('closed')
+          AND v.version_id=portal.academic_choice('organization',item.organization_id,item.organization_id,item.cohort)
           AND portal.applies(v.valid_from,v.valid_to,item.cohort)
           AND (v.official_name=item.university OR EXISTS (
               SELECT FROM core.entity_designation alias WHERE alias.subject_kind='organization'
@@ -466,8 +512,8 @@ BEGIN
               WHERE binding.scope='prg.create_program:'||item.organization_id::text
                 AND binding.idempotency_key='rc:program:'||coalesce(item.academic_key,item.program_key)
                 AND binding.state='completed' AND binding.result_json->>'entity_id'=p.entity_id::text)
-          AND NOT EXISTS (SELECT FROM prg.program_version newer WHERE newer.supersedes_version_id=p.version_id)
-          AND NOT EXISTS (SELECT FROM prg.direction_version newer WHERE newer.supersedes_version_id=d.version_id)
+          AND p.version_id=portal.academic_choice('program',p.entity_id,item.organization_id,item.cohort)
+          AND d.version_id=portal.academic_choice('direction',d.entity_id,item.organization_id,item.cohort)
     ), 'academic_scope');
 END $$;
 
@@ -488,7 +534,7 @@ BEGIN
               WHERE binding.scope='prg.create_implementation:'||item.organization_id::text
                 AND binding.idempotency_key='rc:cohort:'||item.card_key
                 AND binding.state='completed' AND binding.result_json->>'entity_id'=v.entity_id::text)
-          AND NOT EXISTS (SELECT FROM prg.implementation_version newer WHERE newer.supersedes_version_id=v.version_id)
+          AND v.version_id=portal.academic_choice('implementation',v.entity_id,item.organization_id,item.cohort)
     ), 'academic_scope');
 END $$;
 
@@ -530,19 +576,16 @@ BEGIN
               AND idempotency_key='rc:cohort:'||item.card_key AND state='completed';
         IF program_id IS NULL THEN
             PERFORM cur.check(implementation_id IS NULL,'academic_scope');
+            PERFORM portal.intake_direction(o,item.level_code,item.code,item.direction,item.cohort);
             CONTINUE;
         END IF;
-        SELECT p.version_id,d.version_id INTO item.program_version_id,item.direction_version_id
-            FROM prg.program_version p JOIN prg.program pr ON pr.id=p.entity_id
-            JOIN prg.direction_version d ON d.entity_id=pr.direction_id
-            WHERE p.entity_id=program_id AND p.organization_id=o AND d.organization_id=o
-              AND NOT EXISTS (SELECT FROM prg.program_version n WHERE n.supersedes_version_id=p.version_id)
-              AND NOT EXISTS (SELECT FROM prg.direction_version n WHERE n.supersedes_version_id=d.version_id);
+        SELECT portal.academic_choice('program',pr.id,o,item.cohort),
+               portal.academic_choice('direction',pr.direction_id,o,item.cohort)
+            INTO item.program_version_id,item.direction_version_id
+            FROM prg.program pr WHERE pr.id=program_id;
         PERFORM portal.validate_program(item);
         IF implementation_id IS NOT NULL THEN
-            SELECT version_id INTO item.implementation_version_id FROM prg.implementation_version v
-                WHERE v.entity_id=implementation_id AND v.organization_id=o
-                  AND NOT EXISTS (SELECT FROM prg.implementation_version n WHERE n.supersedes_version_id=v.version_id);
+            item.implementation_version_id:=portal.academic_choice('implementation',implementation_id,o,item.cohort);
             PERFORM portal.validate_implementation(item);
         END IF;
     END LOOP;
@@ -581,12 +624,21 @@ BEGIN
     RETURN NEW;
 END $$;
 
--- Existing Academic commands append successors with foreign keys to these
--- exact predecessor rows. Lock first, then validate in a fresh RC snapshot.
--- Either the publication precedes the change, or it detects the successor.
+-- Lock entity parents as well as cited versions. Every independent root
+-- also needs an FK key-share lock. Validate only after those waits, using
+-- a fresh statement snapshot (READ COMMITTED is required by activate).
 CREATE FUNCTION portal.revalidate(item portal.card) RETURNS void
 LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
+    PERFORM FROM core.organization WHERE id=item.organization_id FOR UPDATE;
+    PERFORM FROM prg.direction WHERE id=(
+        SELECT entity_id FROM prg.direction_version WHERE version_id=item.direction_version_id) FOR UPDATE;
+    PERFORM FROM prg.program WHERE id=(
+        SELECT entity_id FROM prg.program_version WHERE version_id=item.program_version_id) FOR UPDATE;
+    IF item.implementation_version_id IS NOT NULL THEN
+        PERFORM FROM prg.implementation WHERE id=(
+            SELECT entity_id FROM prg.implementation_version WHERE version_id=item.implementation_version_id) FOR UPDATE;
+    END IF;
     PERFORM FROM core.organization_version WHERE entity_id=item.organization_id ORDER BY version_id FOR UPDATE;
     PERFORM FROM core.entity_designation WHERE subject_kind='organization' AND subject_id=item.organization_id
         AND designation_value=item.university ORDER BY id FOR UPDATE;
@@ -708,7 +760,7 @@ BEGIN
     EXCEPTION WHEN data_exception OR integrity_constraint_violation THEN
         fault := CASE WHEN SQLSTATE='22023' AND SQLERRM IN
            ('invalid_card','invalid_route','inconsistent_batch','ambiguous_source','mixed_editions','conflicting_exams','owner_conflict','campaign_scope','curriculum_scope','source_fields',
-            'source_origin_conflict','academic_scope','empty_batch','unbound_evidence','invalid_exam') THEN SQLERRM ELSE 'invalid_input_'||SQLSTATE END;
+            'source_origin_conflict','academic_scope','empty_batch','unbound_evidence','invalid_exam','unknown_education_level') THEN SQLERRM ELSE 'invalid_input_'||SQLSTATE END;
         INSERT INTO portal.delivery(id,organization_id,actor_id,fingerprint,payload,issue)
             VALUES(batch,o,actor,fingerprint_input,items,fault);
     END;
@@ -1230,4 +1282,4 @@ GRANT EXECUTE ON FUNCTION portal.review_delivery(text,uuid,uuid,text,text) TO an
 GRANT EXECUTE ON FUNCTION portal.activate(text,uuid,uuid,uuid,text,uuid,text,jsonb,uuid) TO andromeda_db2_editor;
 GRANT EXECUTE ON FUNCTION portal.card_at(text,text,uuid,uuid,boolean) TO andromeda_db2_reader,andromeda_db2_editor;
 GRANT EXECUTE ON FUNCTION portal.catalog(text,text,text,integer,integer,text,uuid) TO andromeda_db2_reader,andromeda_db2_editor;
-GRANT EXECUTE ON FUNCTION portal.academic_binding(text,uuid,text,text) TO andromeda_db2_editor;
+GRANT EXECUTE ON FUNCTION portal.academic_binding(text,uuid,text,text,integer,jsonb) TO andromeda_db2_editor;

@@ -1066,12 +1066,18 @@ def test_published_curriculum_belongs_to_a_typed_program_route(db):
     assert mismatch.value.receipt["issue"] == "invalid_route"
 
 
-def test_first_invalid_delivery_quarantines_before_organization_registration(db):
+@pytest.mark.parametrize("reason", ["invalid_exam", "unknown_education_level"])
+def test_first_invalid_delivery_quarantines_before_organization_registration(
+    db, reason
+):
     org = str(uuid4())
     keys = setup_org_roles(db, org, read=True)
     row = sample("newowner", "a")
     bad = deepcopy(row)
-    bad["admission"][0]["exams"][0]["minimum"] = -1
+    if reason == "unknown_education_level":
+        bad["level"] = "baccalaureate"
+    else:
+        bad["admission"][0]["exams"][0]["minimum"] = -1
     with ExitStack() as stack:
         roles = ["importer", "reviewer", "editor"]
         conns = [stack.enter_context(db.connect(r, autocommit=True)) for r in roles]
@@ -1079,7 +1085,7 @@ def test_first_invalid_delivery_quarantines_before_organization_registration(db)
         with pytest.raises(QuarantinedExtract) as first:
             binder.bind([bad])
         receipt = first.value.receipt
-        assert receipt["issue"] == "invalid_exam" and not receipt["replayed"]
+        assert receipt["issue"] == reason and not receipt["replayed"]
         with db.admin() as root:
             assert (
                 root.execute(
@@ -1089,7 +1095,10 @@ def test_first_invalid_delivery_quarantines_before_organization_registration(db)
             )
             assert root.execute(
                 "SELECT organization_id::text,registered_organization_id,issue FROM portal.delivery"
-            ).fetchall() == [(org, None, "invalid_exam")]
+            ).fetchall() == [(org, None, reason)]
+            assert root.execute("SELECT count(*) FROM prv.observation").fetchone() == (
+                0,
+            )
         with pytest.raises(QuarantinedExtract) as again:
             binder.bind([bad])
         assert again.value.receipt == dict(receipt, replayed=True)
@@ -1184,3 +1193,122 @@ def test_rejected_blank_evidence_and_decision_link_to_restored_locator(db):
             rebind(lab, [dict(lab.rows[0], **{field: "\t\n"})])
         assert invalid.value.receipt["issue"] == "invalid_card"
     assert lab.reader.program(lab.id)["source"]["locator"] == "row 17"
+
+
+def change_direction(lab, *, supersedes=False, period=(2026, 2027), conn=None):
+    before = lab.bound[0]["direction_version_id"]
+    revised = deepcopy(lab.rows)
+    for row in revised:
+        row["direction"] = "Revised subject"
+        row["source"].update(sha256="3" * 64, observed_at="2026-03-30T00:00:00Z")
+    with lab.db.admin() as root:
+        direction = root.execute(
+            "SELECT entity_id FROM prg.direction_version WHERE version_id=%s", (before,)
+        ).fetchone()[0]
+    with ExitStack() as stack:
+        roles = ["importer", "reviewer", "editor"]
+        conns = [stack.enter_context(lab.db.connect(r, autocommit=True)) for r in roles]
+        tokens = {r: lab.keys[r]["token"] for r in roles}
+        binder = AcademicBinder(lab.org, *conns, tokens)
+        anchor = binder.evidence(revised[0])
+        lo, hi = (date(j, 1, 1) if isinstance(j, int) else j for j in period)
+        version = (
+            (conn or conns[-1])
+            .execute(
+                """SELECT prg.add_direction_version(
+                p_token=>%s,p_organization_id=>%s::uuid,p_entity_id=>%s::uuid,
+                p_level_code=>'bachelor',p_official_code=>'01.03.02',p_name=>%s,
+                p_valid_from=>%s::date,p_valid_to=>%s::date,
+                p_supersedes_version_id=>%s::uuid,
+                p_observation_id=>%s::uuid,p_decision_id=>%s::uuid,
+                p_idempotency_key=>'revised-direction')""",
+                (
+                    tokens["editor"],
+                    lab.org,
+                    direction,
+                    revised[0]["direction"],
+                    lo,
+                    hi,
+                    before if supersedes else None,
+                    *anchor,
+                ),
+            )
+            .fetchone()[0]
+        )
+    return revised, str(version["version_id"])
+
+
+@pytest.mark.parametrize("supersedes", [True, False])
+def test_review_against_academic_versions_and_rebind_renamed_direction(db, supersedes):
+    lab = Lab(db)
+    initial = lab.install()
+    reviewed = lab.approve()
+    old = lab.reader.program(lab.id)
+    changes, expected = change_direction(
+        lab, supersedes=supersedes, period=(None, None) if supersedes else (2026, 2027)
+    )
+    error(422, lab.editor.install, lab.org, reviewed, initial, uuid4())
+    assert lab.editor.history(lab.id, initial) == old
+    with pytest.raises(QuarantinedExtract) as stale:
+        rebind(lab, lab.rows)
+    assert stale.value.receipt["issue"] == "academic_scope"
+    fresh = deepcopy(changes[0])
+    fresh.update(id="a-comes-first", program="new-course", name="A new programme")
+    lab.bound = rebind(lab, [fresh, *changes])
+    assert {v["direction_version_id"] for v in lab.bound} == {expected}
+    lab.install(initial)
+    assert lab.reader.program(lab.id)["direction"] == changes[0]["direction"]
+    assert lab.editor.history(lab.id, initial) == old
+    assert (
+        rebind(lab, [dict(fresh, id="another", program="another")])[0][
+            "direction_version_id"
+        ]
+        == expected
+    )
+    with db.admin() as root:
+        assert root.execute(
+            "SELECT count(*) FROM prg.direction WHERE organization_id=%s", (lab.org,)
+        ).fetchone() == (1,)
+
+
+def test_disjoint_academic_root_does_not_change_this_cohort(db):
+    lab = Lab(db)
+    initial = lab.install()
+    reviewed = lab.approve()
+    change_direction(lab, period=(2027, 2028))
+    assert (
+        rebind(lab, lab.rows)[0]["direction_version_id"]
+        == lab.bound[0]["direction_version_id"]
+    )
+    assert (
+        lab.editor.install(lab.org, reviewed, initial, uuid4())["release_id"] != initial
+    )
+
+
+def test_parallel_academic_root_commit_is_serialized_before_activation(db):
+    lab = Lab(db)
+    initial = lab.install()
+    reviewed = lab.approve()
+    with ThreadPoolExecutor(max_workers=1) as pool, db.connect("editor") as pending:
+        change_direction(lab, conn=pending)
+        task = pool.submit(lab.editor.install, lab.org, reviewed, initial, uuid4())
+        try:
+            task.result(timeout=0.25)
+        except TimeoutError:
+            pass
+        pending.commit()
+        error(422, task.result, timeout=10)
+
+
+def test_a_cohort_with_two_temporal_slices_requires_resolution(db):
+    lab = Lab(db)
+    initial = lab.install()
+    reviewed = lab.approve()
+    old = lab.reader.program(lab.id)
+    changes, _ = change_direction(lab, period=(date(2026, 6, 30), date(2026, 7, 2)))
+    error(422, lab.editor.install, lab.org, reviewed, initial, uuid4())
+    for proposed in (lab.rows, changes):
+        with pytest.raises(QuarantinedExtract) as ambiguous:
+            rebind(lab, proposed)
+        assert ambiguous.value.receipt["issue"] == "academic_scope"
+    assert lab.reader.program(lab.id) == lab.editor.history(lab.id, initial) == old

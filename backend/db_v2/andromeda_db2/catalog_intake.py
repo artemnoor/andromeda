@@ -110,7 +110,7 @@ class AcademicBinder:
         # New observations must not change the idempotency digest of an older
         # academic creation command. Resolve its stable entity and latest leaf.
         resolvable = self.editor.execute("""SELECT to_regprocedure(
-            'portal.academic_binding(text,uuid,text,text)') IS NOT NULL""").fetchone()[
+            'portal.academic_binding(text,uuid,text,text,integer,jsonb)') IS NOT NULL""").fetchone()[
             0
         ]
 
@@ -146,11 +146,12 @@ class AcademicBinder:
                 )
                 raise QuarantinedExtract(receipt)
 
-        def prior(kind, key):
+        def prior(kind, key, year=None, descriptor=None):
             if not resolvable:
                 return None
             return self.editor.execute(
-                "SELECT portal.academic_binding(%s,%s,%s,%s)", (token, o, kind, key)
+                "SELECT portal.academic_binding(%s,%s,%s,%s,%s::integer,%s::jsonb)",
+                (token, o, kind, key, year, Jsonb(descriptor) if descriptor else None),
             ).fetchone()[0]
 
         ordered = sorted(cards, key=lambda x: x["id"])
@@ -174,10 +175,22 @@ class AcademicBinder:
                     ),
                 )
                 existing_owner = True
+            # A renamed direction retains its subject ID. Consult the program
+            # first, then an exact registered label for an entirely new course.
+            route = card.get("route", {})
+            program = route.get("program", card["program"])
+            year = card["cohort"] if resolvable else None
+            program_key = program, year
+            known = programs.get(program_key) or prior(
+                "program", "rc:program:" + program, year
+            )
             key = (card["level"], card["code"], card["direction"])
-            if key not in directions:
-                directions[key] = (
-                    prior("direction", "rc:direction:" + _digest(key))
+            direction_key = key, year
+            if known and "direction" in known:
+                directions[direction_key] = known["direction"]
+            if direction_key not in directions:
+                directions[direction_key] = (
+                    prior("direction", "rc:direction:" + _digest(key), year, key)
                     or self.editor.execute(
                         """SELECT prg.create_direction(p_token=>%s,
                     p_organization_id=>%s,p_level_code=>%s,p_official_code=>%s,p_name=>%s,
@@ -185,12 +198,10 @@ class AcademicBinder:
                         (token, o, *key, *anchor, "rc:direction:" + _digest(key)),
                     ).fetchone()[0]
                 )
-            dr = directions[key]
-            route = card.get("route", {})
-            program = route.get("program", card["program"])
-            if program not in programs:
-                programs[program] = (
-                    prior("program", "rc:program:" + program)
+            dr = directions[direction_key]
+            if program_key not in programs:
+                programs[program_key] = (
+                    known
                     or self.editor.execute(
                         """SELECT prg.create_program(p_token=>%s,
                     p_organization_id=>%s,p_direction_id=>%s,p_name=>%s,p_program_kind=>%s,
@@ -206,11 +217,11 @@ class AcademicBinder:
                         ),
                     ).fetchone()[0]
                 )
-            pr = programs[program]
+            pr = programs[program_key]
             impl = None
             if card["cohort"] is not None:
                 impl = (
-                    prior("implementation", "rc:cohort:" + card["id"])
+                    prior("implementation", "rc:cohort:" + card["id"], year)
                     or self.editor.execute(
                         """SELECT prg.create_implementation(p_token=>%s,
                     p_organization_id=>%s,p_program_id=>%s,p_admission_year=>%s::integer,
