@@ -21,7 +21,7 @@ def inputs():
     source = ROOT / PROJECT
     for path in sorted(source.rglob("*")):
         if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc":
-            if path.suffix not in {".json", ".sql", ".py", ".mako", ".toml"}:
+            if path.suffix not in {".json", ".sql", ".py", ".mako", ".toml", ".mjs"}:
                 raise RuntimeError(f"Unclassified input {path.name}")
             yield (
                 path.relative_to(ROOT).as_posix(),

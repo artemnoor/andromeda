@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from urllib import error, request
 
-from . import Sandbox, need
+from . import Sandbox, need, reserve_port
 
 
 def local_env():
@@ -119,6 +119,68 @@ def ready(proc, base, expected):
 
 
 @contextlib.contextmanager
+def serve_api(
+    s: Sandbox, port: int, expected: str, *, workers=1, reserved=(), quiet=False
+):
+    """Run the actual app, with a single TCP listener for multiple workers.
+
+    Keep each Windows selector's accept queue private. A shared, inherited
+    listener can block the other selectors on nearly simultaneous connects.
+    The relay sees neither the DSN nor application environment variables.
+    """
+    s.verify()
+    need(type(workers) is int and workers in (1, 2, 4), "Invalid worker count")
+    check_port(port)
+    if workers == 1:
+        ports = [port]
+    else:
+        ports = []
+        forbidden = {port, *reserved}
+        while len(ports) < workers:
+            separate = reserve_port()
+            if separate not in forbidden:
+                ports.append(separate)
+                forbidden.add(separate)
+    env = {
+        **local_env(),
+        **s.api_environment(),
+        "ANDROMEDA_DB2_API_WORKERS": str(workers),
+    }
+    with contextlib.ExitStack() as stack:
+        servers = []
+        for index, target in enumerate(ports):
+            cmd = [
+                sys.executable,
+                "-m",
+                "uvicorn",
+                "andromeda_api.main:app",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(target),
+                "--no-proxy-headers",
+                "--no-access-log",
+            ]
+            if workers > 1 and os.name == "nt":
+                cmd.extend(["--loop", "asyncio:SelectorEventLoop"])
+            if quiet:
+                cmd.extend(["--log-level", "warning"])
+            name = "api.log" if workers == 1 else f"api-{index}.log"
+            servers.append(stack.enter_context(child(cmd, s.home, env, s.home / name)))
+        for server, target in zip(servers, ports, strict=True):
+            ready(server, origin(target), expected)
+        if workers > 1:
+            relay = Path(__file__).with_name("relay.mjs")
+            cmd = [node(), str(relay), str(port), *map(str, ports)]
+            listener = stack.enter_context(
+                child(cmd, s.home, local_env(), s.home / "relay.log")
+            )
+            ready(listener, origin(port), expected)
+            servers.append(listener)
+        yield tuple(servers)
+
+
+@contextlib.contextmanager
 def application(
     s: Sandbox,
     product: Path,
@@ -127,6 +189,7 @@ def application(
     *,
     build=False,
     studio_port: int | None = None,
+    workers: int = 1,
 ):
     """Run the same installed API and production React build used by acceptance."""
     s.start()
@@ -149,22 +212,9 @@ def application(
             "Use a separate local Studio port",
         )
         serving["ANDROMEDA_DB2_STUDIO_PORT"] = str(studio_port)
-    cmd = [
-        sys.executable,
-        "-m",
-        "uvicorn",
-        "andromeda_api.main:app",
-        "--host",
-        "127.0.0.1",
-        "--port",
-        str(api_port),
-        "--no-proxy-headers",
-        "--no-access-log",
-    ]
-    with child(
-        cmd, s.home, {**local_env(), **s.api_environment()}, s.home / "api.log"
-    ) as backend:
-        ready(backend, api, expected)
+    with serve_api(
+        s, api_port, expected, workers=workers, reserved=(web_port, studio_port)
+    ) as servers:
         if build:
             npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
             need(npm, "Install npm")
@@ -195,7 +245,7 @@ def application(
         ]
         with child(cmd, web, serving, s.home / "web.log") as frontend:
             ready(frontend, site, expected)
-            yield api, site, (backend, frontend)
+            yield api, site, (*servers, frontend)
 
 
 def browser(

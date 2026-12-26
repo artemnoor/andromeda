@@ -24,6 +24,7 @@ def inputs(parser):
 def services(parser):
     parser.add_argument("--product", type=Path, required=True)
     parser.add_argument("--api-port", type=int, default=8181)
+    parser.add_argument("--workers", type=int, choices=(1, 2, 4), default=1)
     parser.add_argument("--web-port", type=int, default=4181)
     parser.add_argument(
         "--build",
@@ -146,6 +147,7 @@ def operate(args):
         args.web_port,
         build=args.build,
         studio_port=getattr(args, "studio_port", None),
+        workers=args.workers,
     ) as (api, site, processes):
         print(f"API {api}   Andromeda {site}", flush=True)
         if command == "serve":
