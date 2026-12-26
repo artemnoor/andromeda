@@ -149,6 +149,20 @@ async function edit() {
     assert.equal(new URL(continuation.url()).searchParams.get("expected_release_id"), previous);
     finish();
   }
+  // A second tab follows the live card, with a historical query already open.
+  // Its prefilled version must not follow the next publication.
+  step = "open-current-history";
+  const observer = await context.newPage();
+  await go("/editor?id=" + encodeURIComponent(target), observer);
+  await button("Загрузить карточку", observer).click();
+  const version = observer.getByLabel("Идентификатор выпуска", { exact: true });
+  const archived = observer.getByRole("region", { name: "История" });
+  await expect(version).toHaveValue(previous);
+  await observer.locator('input[type="password"]').fill(reviewer);
+  await button("Открыть историю", observer).click();
+  await visible(archived);
+  await expect(archived.locator("[data-release]")).toHaveAttribute("data-release", previous);
+  finish();
   step = "editor-publication";
   await token.fill(editor);
   await button("Опубликовать уточнение", admin).click();
@@ -159,6 +173,14 @@ async function edit() {
   assert.equal(await page.locator("[data-release]").getAttribute("data-release"), published);
   evidence.previous = previous;
   evidence.published = published;
+  finish();
+  step = "keep-requested-history";
+  const liveEditor = observer.locator("form").filter({ has: observer.locator('input[name="locator"]') });
+  await expect(liveEditor.locator("[data-release]")).toHaveAttribute("data-release", published, { timeout: 20000 });
+  await expect(version).toHaveValue(previous);
+  await expect(archived.locator("[data-release]")).toHaveAttribute("data-release", previous);
+  await expect(archived.getByText(note, { exact: true })).toHaveCount(0);
+  await observer.close();
   finish();
   if (continuation) {
     step = "stale-continuation";
@@ -480,6 +502,15 @@ async function university() {
   await page.locator("select").nth(1).selectOption("2025");
   await visible(cohort(target));
   assert.equal(await cohort(revoked).count(), 0);
+  finish();
+  step = "year-bookmark";
+  await go("/programs?organization=nn&year=02025&q=09.03.04");
+  await visible(cohort(target));
+  await expect(page.getByLabel("Год набора")).toHaveValue("2025");
+  await expect(page.getByRole("option", { name: /набор недоступен/ })).toHaveCount(0);
+  await expect(cohort(revoked)).toHaveCount(0);
+  finish();
+  step = "admission-card";
   await cohort(target).getByRole("button", { name: "Добавить в сравнение" }).click();
   await cohort(target).getByRole("link", { name: "Подробнее" }).click();
   await visible(page.getByRole("heading", { name: "Условия поступления" }));

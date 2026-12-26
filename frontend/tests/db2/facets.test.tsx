@@ -53,6 +53,22 @@ it("keeps both active URL filters visible when their last offering is withdrawn"
   expect(year).toHaveDisplayValue("Все годы");
 });
 
+it("shows the numeric year sent to the API for a bookmarked padded year", async () => {
+  vi.mocked(catalog).mockResolvedValue(result(true));
+  render(<MemoryRouter initialEntries={["/programs?year=02025"]}>
+    <LivePrograms loaderData={null}/>
+  </MemoryRouter>);
+  await screen.findByText("first");
+  const year = screen.getByRole("combobox", { name: /Год набора/ });
+  expect(year).toHaveDisplayValue("2025");
+  expect(year).toHaveValue("2025");
+  expect(screen.queryByText(/набор недоступен/)).toBeNull();
+  fireEvent.change(year, { target: { value: "" } });
+  await screen.findByText("first");
+  expect(year).toHaveDisplayValue("Все годы");
+  expect(vi.mocked(catalog).mock.calls.at(-1)?.[0].has("year")).toBe(false);
+});
+
 it("does not express weekly source observations as semester totals or disguise zero", () => {
   const plan = (semester: number) => ({
     elements: [{ locator: "p2:r8", title: "История России", scope: "mandatory", terms: [{

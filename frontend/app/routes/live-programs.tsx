@@ -62,7 +62,10 @@ function Cohorts() {
   }, [location, params, pending, search, setParams]);
   const page = pending ? undefined : data?.value;
   const organization = params.get("organization") ?? "";
-  const year = params.get("year") ?? "";
+  // Match the numeric filter sent by catalog() even for a padded bookmark.
+  const requestedYear = params.get("year") ?? "";
+  const numericYear = Number(requestedYear);
+  const year = requestedYear && Number.isSafeInteger(numericYear) ? String(numericYear) : requestedYear;
   const facets = data?.value?.facets;
   // A bookmarked filter may disappear on withdrawal. Keep the requested value
   // visible until the user resets it, without exposing a withdrawn title.

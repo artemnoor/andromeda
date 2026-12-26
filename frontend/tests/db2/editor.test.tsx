@@ -3,11 +3,11 @@ import { cleanup, render, screen, fireEvent, act } from "@testing-library/react"
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import Editor from "~/routes/editor";
-import { card, change, PortalError, type Card } from "@/features/cohorts/api";
+import { card, change, history, PortalError, type Card } from "@/features/cohorts/api";
 import { Subjects } from "@/features/cohorts/plan";
 
 vi.mock("@/features/cohorts/api", async importOriginal => ({
-  ...await importOriginal<typeof import("@/features/cohorts/api")>(), card: vi.fn(), change: vi.fn(),
+  ...await importOriginal<typeof import("@/features/cohorts/api")>(), card: vi.fn(), change: vi.fn(), history: vi.fn(),
 }));
 vi.mock("@/widgets/andromeda-navigation/andromeda-header", () => ({ AndromedaHeader: () => null }));
 
@@ -52,6 +52,7 @@ it("keeps edits across publication but requires review against the new release",
   expect(await screen.findByText("Карточка B")).toBeVisible();
   expect(screen.queryByText("Карточка A")).toBeNull();
   expect(screen.getByDisplayValue("Черновик")).toBeVisible();
+  expect(screen.getByLabelText("Идентификатор выпуска")).toHaveValue("B");
   expect(screen.getByDisplayValue("строка B")).toBeVisible();
   expect(screen.getByText(/Черновик устарел/)).toBeVisible();
   expect(screen.getByText("Опубликовать уточнение")).toBeDisabled();
@@ -76,6 +77,26 @@ it("refreshes on a write conflict and preserves the edited locator through an un
   expect(await screen.findByDisplayValue("Правка")).toBeVisible();
   expect(screen.getByDisplayValue("Текст")).toBeVisible();
   expect(screen.getByText("Опубликовать уточнение")).toBeDisabled();
+});
+
+it("pins a submitted history default to its release when the live card changes", async () => {
+  await open();
+  fireEvent.change(screen.getByLabelText(/Ключ редактора/), { target: { value: "fixture" } });
+  const release = screen.getByLabelText("Идентификатор выпуска");
+  expect(release).toHaveValue("A");
+  vi.mocked(history).mockResolvedValue({ ...item("A"), admission: [] });
+  fireEvent.click(screen.getByText("Открыть историю"));
+  await screen.findByText("Исторический выпуск");
+  vi.mocked(card).mockResolvedValue(item("B"));
+  fireEvent.focus(window);
+  await screen.findByText("Карточка B");
+  expect(await screen.findByText("Карточка A")).toBeVisible();
+  expect(release).toHaveValue("A");
+  expect(vi.mocked(history).mock.calls.every(([, version]) => version === "A")).toBe(true);
+  fireEvent.change(release, { target: { value: "C" } });
+  expect(screen.queryByText("Исторический выпуск")).toBeNull();
+  fireEvent.click(screen.getByText("Загрузить карточку"));
+  await screen.findByDisplayValue("B");
 });
 
 it("distinguishes all five scopes independently of group membership", () => {

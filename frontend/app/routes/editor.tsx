@@ -122,7 +122,10 @@ export default function Editor() {
       <form className={ui.filters} onSubmit={event => {
         event.preventDefault();
         setError("");
-        setPrevious({ id: id.trim(), release: release.trim() });
+        // The live default becomes a fixed historical query on submission.
+        const requestedRelease = release.trim();
+        setRelease(requestedRelease);
+        setPrevious({ id: id.trim(), release: requestedRelease });
       }}>
         <label>Идентификатор выпуска<input required value={release} onChange={e => {
           setRelease(e.target.value);
