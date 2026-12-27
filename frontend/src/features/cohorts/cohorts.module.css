@@ -13,6 +13,11 @@
 }
 .filters input, .filters select, .editor input, .editor textarea {width:100%; min-width:0}
 .filters option {background:#171717}
+.academicSearch {
+  display:inline-flex; align-items:center; min-height:44px; max-width:100%;
+  color:var(--accent); text-decoration:underline; text-underline-offset:.22em;
+}
+.academicSearch:focus-visible {outline:2px solid currentColor; outline-offset:3px}
 .editor textarea {min-height:110px; resize:vertical}
 .button,.danger {width:fit-content; color:var(--accent); cursor:pointer; font-weight:550; border-radius:99px}
 .danger {color:#ffb5a6}

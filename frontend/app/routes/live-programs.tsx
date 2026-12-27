@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useLocation, useSearchParams, type ClientLoaderFunctionArgs, type ShouldRevalidateFunctionArgs } from "react-router";
 import ProgramsRoute, { clientLoader as academicLoader } from "./programs";
+import { academicCatalog } from "@/features/catalog/academic-catalog";
 import { useComparisonSelection } from "@/shared/browser-state/hooks";
 import { useLive } from "@/features/cohorts/use-live";
 import { catalog, firstPage, pageParams } from "@/features/cohorts/api";
@@ -115,6 +116,9 @@ function Cohorts() {
       </select></label>
       <Link className={ui.button} to="/programs">Сбросить</Link>
     </div>
+    {search.trim() && <Link className={ui.academicSearch} to={academicCatalog(new URLSearchParams({ q: search }).toString())}>
+      Искать в каталоге МГТУ
+    </Link>}
     {page ? <>
       <div className={ui.row}><p role="status">На этой странице · {page.items.length}</p>
         <small>Выпуск <code>{page.release_id}</code></small></div>

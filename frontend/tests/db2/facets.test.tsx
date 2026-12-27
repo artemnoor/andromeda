@@ -95,6 +95,24 @@ it("does not express weekly source observations as semester totals or disguise z
   expect(screen.getByRole("combobox")).toHaveDisplayValue(/1.*недоступ/);
 });
 
+it("offers the same search in the academic catalogue without portal paging or other filters", async () => {
+  vi.mocked(catalog).mockResolvedValue(result(true));
+  const q = "01.03.02 + ИУ&год";
+  const params = new URLSearchParams({ q, after: "last", expected_release_id: "one", year: "2025" });
+  render(<MemoryRouter initialEntries={["/programs?" + params]}>
+    <LivePrograms loaderData={null}/>
+  </MemoryRouter>);
+  await screen.findByText("first");
+  const name = "Искать в каталоге МГТУ";
+  const link = () => screen.getByRole("link", { name }).getAttribute("href")!;
+  expect(link()).toBe("/programs?" + new URLSearchParams({ q, scope: "bmstu" }));
+  const search = screen.getByRole("searchbox");
+  fireEvent.change(search, { target: { value: "новый запрос" } });
+  expect(link()).toBe("/programs?" + new URLSearchParams({ q: "новый запрос", scope: "bmstu" }));
+  fireEvent.change(search, { target: { value: "   " } });
+  expect(screen.queryByRole("link", { name })).not.toBeInTheDocument();
+});
+
 it.each(["organization", "year"] as const)("combines rapid changes beginning with %s and drops pagination", async first => {
   vi.mocked(catalog).mockResolvedValue(result(true));
   render(<MemoryRouter initialEntries={["/programs?after=card&expected_release_id=release&q=09"]}>

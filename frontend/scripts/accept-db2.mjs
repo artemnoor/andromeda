@@ -238,6 +238,24 @@ async function academic() {
   await go("/programs?scope=bmstu");
   await visible(page.getByRole("heading", { name: "Каталог программ" }));
   finish();
+  step = "bmstu-query-bookmark";
+  await go("/programs?q=01.03.03");
+  const academicSearch = page.getByRole("link", { name: "Искать в каталоге МГТУ", exact: true });
+  await expect(page.getByRole("searchbox")).toHaveValue("01.03.03");
+  await expect(academicSearch).toHaveAttribute("href", "/programs?q=01.03.03&scope=bmstu");
+  await page.getByRole("link", { name: "Сбросить", exact: true }).focus();
+  await page.keyboard.press("Tab");
+  await expect(academicSearch).toBeFocused();
+  assert.ok(await academicSearch.evaluate(el => {
+    const css = getComputedStyle(el);
+    return css.outlineStyle !== "none" && parseFloat(css.outlineWidth) > 0 &&
+      el.getBoundingClientRect().height >= 44;
+  }));
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(origin + "/programs?q=01.03.03&scope=bmstu");
+  await expect(page.locator("#program-search")).toHaveValue("01.03.03");
+  await visible(page.locator('[data-program-code="01.03.03-02"]'));
+  finish();
   step = "bmstu-code-bookmark";
   await go("/programs?code=01.03.02");
   const search = page.locator("#program-search");
