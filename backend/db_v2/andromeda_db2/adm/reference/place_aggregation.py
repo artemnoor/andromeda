@@ -25,6 +25,7 @@ applicability never enters an exact result.
 from __future__ import annotations
 
 import json
+import unicodedata
 from collections import defaultdict
 from collections.abc import Iterable
 from datetime import date, datetime
@@ -56,12 +57,15 @@ UNKNOWN_STATES = {
     "extraction_failed",
     "withheld",
 }
-CONTEXT_DIMS = (
+SCOPE_DIMS = (
     "campaign_ref",
     "stage_ref",
     "organization_ref",
     "level_ref",
     "study_form",
+)
+CONTEXT_DIMS = (
+    *SCOPE_DIMS,
     "funding_type_ref",
     "quota_type_ref",
     "basis_ref",
@@ -115,11 +119,13 @@ def _context_value(obj: dict, key: str) -> Any:
     return value
 
 
-def _context_unknown(obj: dict, key: str) -> bool:
-    value = obj.get(key)
-    if isinstance(value, dict) and "status" in value:
-        return value.get("status") != "known"
-    return False
+def known_context_ref(value: Any) -> bool:
+    return (
+        isinstance(value, str)
+        and bool(value.strip())
+        and value.strip().casefold() not in UNKNOWN_STATES | {"?"}
+        and all(unicodedata.category(c) not in {"Cc", "Cf", "Cs"} for c in value)
+    )
 
 
 def _canonical_payload(a: dict) -> str:
@@ -326,38 +332,6 @@ def _normalise_relation(rel: dict) -> tuple[str, str, str, str | None, str | Non
     return str(a), str(b), kind, direction, rel.get("id")
 
 
-def _compare_context(
-    allocated: dict[str, dict], query_ctx: dict
-) -> tuple[str | None, list[dict], list[dict]]:
-    """Resolve query context and identify mismatching/uncertain allocations.
-
-    Returns (fatal_reason, exclusions, uncertain_scope).  Context dimensions not
-    supplied by the query are checked for unambiguous values across the
-    otherwise matching candidate records; mixing two campaigns/stages without
-    an explicit query context is rejected instead of silently summed.
-    """
-    exclusions: list[dict] = []
-    uncertain: list[dict] = []
-    # Detect a query that tries to select from more than one value of a
-    # context dimension without naming the dimension.
-    for dim in (
-        "campaign_ref",
-        "stage_ref",
-        "organization_ref",
-        "level_ref",
-        "study_form",
-    ):
-        if query_ctx.get(dim) in (None, "") and allocated:
-            vals = {
-                _context_value(a, dim)
-                for a in allocated.values()
-                if _context_value(a, dim) not in (None, "")
-            }
-            if len(vals) > 1:
-                return f"ambiguous_context:{dim}", exclusions, uncertain
-    return None, exclusions, uncertain
-
-
 def _filter_candidates(
     by_id: dict[str, dict],
     query_kind: str,
@@ -372,18 +346,8 @@ def _filter_candidates(
     candidates: dict[str, dict] = {}
     # First pass: semantic/target matching, then context filters.
     for aid, a in sorted(by_id.items()):
-        if (
-            query_kind
-            in {
-                "pool_capacity",
-                "accessible_competition_capacity",
-                "dedicated_allocation",
-                "aggregate_capacity",
-                "observed_enrollment",
-                "single_allocation",
-            }
-            and query.get("target_scope_type")
-            and a.get("target_scope_type") != query.get("target_scope_type")
+        if query.get("target_scope_type") and a.get("target_scope_type") != query.get(
+            "target_scope_type"
         ):
             excluded.append({"id": aid, "reason": "scope_type_mismatch"})
             continue
@@ -399,20 +363,18 @@ def _filter_candidates(
         if st == "inactive":
             excluded.append({"id": aid, "reason": "outside_valid_period"})
             continue
-        if st == "unknown":
-            uncertain.append({"id": aid, "reason": "valid_period_unknown"})
-            continue
-        # Context filters: absent value in allocation is uncertain, not a match.
+        # A known mismatch excludes the row even when another dimension
+        # or its validity period is unknown.
         ctx_mismatch = False
-        ctx_unknown = None
+        ctx_unknown = "valid_period_unknown" if st == "unknown" else None
         for dim in CONTEXT_DIMS:
             qv = query_ctx.get(dim)
             if qv in (None, ""):
                 continue
             av = _context_value(a, dim)
-            if _context_unknown(a, dim) or av in (None, ""):
-                ctx_unknown = f"context_unknown:{dim}"
-                break
+            if not known_context_ref(av):
+                ctx_unknown = ctx_unknown or f"context_unknown:{dim}"
+                continue
             if str(av) != str(qv):
                 excluded.append({"id": aid, "reason": f"context_mismatch:{dim}"})
                 ctx_mismatch = True
@@ -1122,7 +1084,11 @@ def _target_coverage(
 
 
 def aggregate_places(
-    allocations: list[dict], query: dict, overlaps: list[dict] | None = None
+    allocations: Iterable[dict],
+    query: dict,
+    overlaps: list[dict] | None = None,
+    *,
+    proof_scope: dict | None = None,
 ) -> dict:
     """Answer a seat-capacity query using the explicit query kind and context.
 
@@ -1240,17 +1206,6 @@ def aggregate_places(
         qty_all[aid] = _quantity(a)
         _seat_semantics(a)  # validates explicit value or legacy inference
 
-    # Resolve query context ambiguities on the records that match semantics and
-    # target before status filtering; repository tightly constrains context.
-    matching_sem: dict[str, dict] = {}
-    for aid, a in sorted(by_id.items()):
-        ok, _ = _match_semantics(a, qkind, q_targets)
-        if ok:
-            matching_sem[aid] = a
-    fatal_ctx, _, _ = _compare_context(matching_sem, q_ctx)
-    if fatal_ctx:
-        return _invalid_context_result(qkind, q_ctx, [fatal_ctx], q_targets)
-
     candidates, excluded, uncertain, matched_any = _filter_candidates(
         by_id, qkind, query, q_targets, q_ctx, as_of_date
     )
@@ -1326,6 +1281,24 @@ def aggregate_places(
             "context": q_ctx,
         }
 
+    # Only applicable candidates can make an implicit scope ambiguous.
+    # Do this before the union, which can hide covered child allocations.
+    inferred = {}
+    unknown = []
+    for dim in CONTEXT_DIMS:
+        if dim in q_ctx or not any(dim in row for row in candidates.values()):
+            continue
+        values = [_context_value(row, dim) for row in candidates.values()]
+        known = {value for value in values if known_context_ref(value)}
+        if dim in SCOPE_DIMS and len(known) > 1:
+            return _invalid_context_result(
+                qkind, q_ctx, [f"ambiguous_context:{dim}"], q_targets
+            )
+        if not all(known_context_ref(value) for value in values):
+            unknown.append(dim)
+        elif len(known) == 1:
+            inferred[dim] = values[0]
+
     covered_targets, missing_targets = _target_coverage(candidates, qkind, q_targets)
     base = _compute_union(
         list(candidates.keys()),
@@ -1384,4 +1357,16 @@ def aggregate_places(
         else:
             result["completeness"] = "unknown"
         result["reasons"] = sorted(set(result["reasons"]))
+    # Bind evidence only to a possible v3 exact answer. A narrow proof
+    # cannot restrict arithmetic, erase a conflict or discard a lower bound.
+    if result["status"] == "exact" and isinstance(proof_scope, dict):
+        if unknown:
+            return _invalid_context_result(
+                qkind, q_ctx, [f"context_unknown:{dim}" for dim in unknown], q_targets
+            )
+        # Funding, quota and basis may span several known categories.
+        # A proof restricting such a union cannot match the resolved context.
+        for dim, value in inferred.items():
+            if dim in SCOPE_DIMS or dim in proof_scope:
+                q_ctx[dim] = value
     return result

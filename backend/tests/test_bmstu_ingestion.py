@@ -1282,6 +1282,7 @@ def test_conflicting_reviewed_sources_fail_closed_and_unknowns_do_not_erase() ->
     assert merged["source_artifact_keys"] == ["source_artifact:existing", "source_artifact:new"]
 
 
+@pytest.mark.usefixtures("isolated_ingestion_logging")
 def test_local_admission_pdf_report_keeps_hash_and_strips_local_path(tmp_path: Path, monkeypatch: Any) -> None:
     source = tmp_path / "БС.pdf"
     body = b"%PDF-1.7\nfixture"

@@ -35,8 +35,22 @@ def _official_source_url(value: str | None, parser: argparse.ArgumentParser) -> 
     return value
 
 
-def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="andromeda-bmstu")
+def _add_import_commands(ingestion_actions: Any, *, local_only: bool) -> None:
+    actions = [
+        ("validate", "validate an importer-mappable reviewed bundle"),
+        ("dry-run", "map a reviewed bundle without opening a database"),
+    ]
+    if not local_only:
+        actions.append(("commit", "commit a reviewed bundle through the guarded academic importer"))
+    for action, description in actions:
+        command = ingestion_actions.add_parser(action, help=description)
+        command.add_argument("--input", required=True, type=Path)
+        command.add_argument("--output", type=Path, help="optional JSON report path")
+        command.add_argument("--log-level", choices=("DEBUG", "INFO", "WARNING", "ERROR"), default="DEBUG")
+
+
+def _parser(*, local_only: bool = False, epilog: str | None = None) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="andromeda-bmstu", epilog=epilog)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("list", help="list parsers included in the active build")
     run = commands.add_parser("parse", help="parse one local capture without network access")
@@ -45,10 +59,16 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--source-url", help="clean official BMSTU URL used as provenance")
     run.add_argument("--direction-code", help="required by program-card")
     run.add_argument("--output", type=Path, help="JSON output path; stdout when omitted")
-    ingestion = commands.add_parser("ingest", help="capture, parse, review, and publish BMSTU data")
+    ingestion = commands.add_parser(
+        "ingest",
+        help="process local BMSTU files" if local_only else "capture, parse, review, and publish BMSTU data",
+        epilog=epilog,
+    )
     ingestion_actions = ingestion.add_subparsers(dest="ingest_command", required=True)
-    capture = ingestion_actions.add_parser("capture", help="capture local fixtures or opt-in live sources")
-    capture.add_argument("--mode", choices=("fixture", "live"), default="fixture")
+    capture = ingestion_actions.add_parser(
+        "capture", help="capture local fixtures" if local_only else "capture local fixtures or opt-in live sources"
+    )
+    capture.add_argument("--mode", choices=("fixture",) if local_only else ("fixture", "live"), default="fixture")
     capture.add_argument("--fixture-dir", type=Path, help="local source capture directory for fixture mode")
     capture.add_argument("--output", type=Path, help="local ignored capture directory")
     capture.add_argument("--timeout", type=float, default=30.0)
@@ -71,6 +91,12 @@ def _parser() -> argparse.ArgumentParser:
         help="original source capture timestamp (ISO 8601); defaults to the local parse time",
     )
     parse_admission_plan.add_argument("--log-level", choices=("DEBUG", "INFO", "WARNING", "ERROR"), default="DEBUG")
+    if local_only:
+        # Keep the offline grammar closed. New live or persistent actions below
+        # must never become reachable by accident.
+        _add_import_commands(ingestion_actions, local_only=True)
+        return parser
+
     stage = ingestion_actions.add_parser("stage", help="stage parser output as a review-only bundle")
     stage.add_argument("--base", type=Path, help="explicit seed bundle used only with --bootstrap")
     stage.add_argument(
@@ -115,15 +141,7 @@ def _parser() -> argparse.ArgumentParser:
     review.add_argument("--output", required=True, type=Path)
     review.add_argument("--actor", help="reviewer identity for rows without reviewed_by")
     review.add_argument("--log-level", choices=("DEBUG", "INFO", "WARNING", "ERROR"), default="DEBUG")
-    for action, description in (
-        ("validate", "validate an importer-mappable reviewed bundle"),
-        ("dry-run", "map a reviewed bundle without opening a database"),
-        ("commit", "commit a reviewed bundle through the guarded academic importer"),
-    ):
-        command = ingestion_actions.add_parser(action, help=description)
-        command.add_argument("--input", required=True, type=Path)
-        command.add_argument("--output", type=Path, help="optional JSON report path")
-        command.add_argument("--log-level", choices=("DEBUG", "INFO", "WARNING", "ERROR"), default="DEBUG")
+    _add_import_commands(ingestion_actions, local_only=False)
     return parser
 
 
@@ -166,8 +184,14 @@ def _run_parser(name: str, body: bytes, args: argparse.Namespace, parser: argpar
     raise AssertionError("argparse.error must exit")
 
 
-def main(argv: list[str] | None = None, *, application: Any | None = None) -> int:
-    parser = _parser()
+def main(
+    argv: list[str] | None = None,
+    *,
+    application: Any | None = None,
+    local_only: bool = False,
+    epilog: str | None = None,
+) -> int:
+    parser = _parser(local_only=local_only, epilog=epilog)
     args = parser.parse_args(argv)
     if args.command == "list":
         print("\n".join(PARSER_NAMES))
@@ -186,7 +210,7 @@ def main(argv: list[str] | None = None, *, application: Any | None = None) -> in
             return run_parse_command(args, parser)
         if args.ingest_command == "parse-admission-plan":
             return run_parse_admission_plan_command(args, parser)
-        return run_bundle_command(args, parser, application=application)
+        return run_bundle_command(args, parser, application=application, require_valid=local_only)
 
     try:
         if args.input.is_symlink() or not args.input.is_file():

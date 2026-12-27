@@ -1,0 +1,22 @@
+{
+  "cls.taxonomy c taxonomy_description_present": "CHECK ((gov._review_text(taxonomy_key) AND gov._review_text(name) AND gov._review_text(purpose)))",
+  "cls.taxonomy_build i taxonomy_build_pkey": "CREATE UNIQUE INDEX taxonomy_build_pkey ON cls.taxonomy_build USING btree (version_id)",
+  "cls.taxonomy_build t taxonomy_build_close": "TRIGGER DEFERRABLE INITIALLY DEFERRED",
+  "cls.taxonomy_category c taxonomy_category_present": "CHECK ((gov._review_text(code) AND gov._review_text(name) AND gov._review_text(definition)))",
+  "cls.taxonomy_version c taxonomy_label_present": "CHECK (gov._review_text(version_label))",
+  "core.campus_version c campus_name_present": "CHECK (((name IS NULL) OR gov._review_text(name)))",
+  "core.entity_designation c designation_present": "CHECK (gov._review_text(designation_value))",
+  "core.external_organization_version c external_name_present": "CHECK (gov._review_text(legal_name))",
+  "core.org_unit_version c unit_name_code_present": "CHECK ((gov._review_text(name) AND ((official_code IS NULL) OR gov._review_text(official_code))))",
+  "core.organization_version c organization_name_present": "CHECK (gov._review_text(official_name))",
+  "idn.external_identifier c external_identifier_present": "CHECK ((gov._review_text(scheme) AND gov._review_text(issuer) AND gov._review_text(entity_type) AND gov._review_text(value)))",
+  "prg.classifier_entry c classifier_identity_present": "CHECK ((gov._review_text(classifier_key) AND gov._review_text(classifier_version) AND gov._review_text(code) AND gov._review_text(name)))",
+  "prg.direction_version c direction_identity_present": "CHECK ((gov._review_text(official_code) AND gov._review_text(name)))",
+  "prg.education_standard c standard_identity_present": "CHECK ((gov._review_text(standard_code) AND gov._review_text(version_label)))",
+  "prg.education_standard_version c standard_description_present": "CHECK ((gov._review_text(standard_code) AND gov._review_text(version_label) AND gov._review_text(standard_name)))",
+  "prg.implementation_version c implementation_terms_present": "CHECK ((((language IS NULL) OR gov._review_text(language)) AND ((duration_text IS NULL) OR gov._review_text(duration_text))))",
+  "prg.profile_version c profile_name_code_present": "CHECK ((gov._review_text(name) AND ((profile_code IS NULL) OR gov._review_text(profile_code))))",
+  "prg.program_version c program_name_present": "CHECK (gov._review_text(name))",
+  "prv.document c document_key_present": "CHECK ((gov._review_text(title) AND gov._review_text(document_type) AND ((series IS NULL) OR gov._review_text(series)) AND ((document_number IS NULL) OR (gov._review_text(document_number) AND (issuer_id IS NOT NULL))) AND ((issuer_kind = 'unknown'::text) = (issuer_id IS NULL))))",
+  "prv.document i document_number_scoped": "CREATE UNIQUE INDEX document_number_scoped ON prv.document USING btree (issuer_kind, issuer_id, series, document_number) WHERE ((document_number IS NOT NULL) AND (series IS NOT NULL))"
+}

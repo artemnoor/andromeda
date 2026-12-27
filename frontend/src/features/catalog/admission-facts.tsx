@@ -5,6 +5,9 @@ import type { CatalogProgram } from "./model";
 import { ProgramIdentity, programIdentityText } from "./program-identity";
 import { DepartmentCode } from "@/shared/ui/department-badge";
 import { subjectLabel, type AdmissionSummary } from "./admission-model";
+import { db2 } from "@/shared/api/mode";
+import type { SeatReview } from "./seat-review";
+import { directionScopeNote, minimumLabel, multipleConditions } from "./admission-requirement-scope";
 import { ENROLLMENT_ROWS, SCORE_ROWS, enrollmentCell, scoreCell } from "./admission-table-model";
 import styles from "./admission-facts.module.css";
 
@@ -78,23 +81,38 @@ export function RelatedAdmissionPlaces({ summary }: { summary: AdmissionSummary 
   </aside>;
 }
 
+function SeatExplanation({ review }: { review: SeatReview }) {
+  const [year, month, day] = review.asOf.split("-");
+  return <details className={styles.review}>
+    <summary>Как проверены места</summary>
+    <p>Последняя сверка с источником {day}.{month}.{year}. Число пулов в проверке — {review.poolCount}.</p>
+    <p>{review.scope === "undated" ? "Срок действия сведений не указан. Вместимость приведена по исходной строке."
+      : "Данных недостаточно для подтверждения общей вместимости."}</p>
+    <p>{review.distribution === "not-stated" ? "Отдельного распределения по программам в источнике нет."
+      : "Общую вместимость конкурса нельзя приписать одной программе."}</p>
+  </details>;
+}
+
 export function AdmissionPlacesTable({ columns, year }: { columns: readonly AdmissionColumn[]; year: number }) {
+  const matchesYear = (column: AdmissionColumn) => !db2 || !column.summary || column.summary.year === year;
   return <section className={styles.section} aria-label={`План мест приёма · ${year}`}>
     <h3>Места по плану приёма · {year}</h3>
     <div className={styles.tableWrap}><table className={styles.table}>
       <caption className={styles.srOnly}>План мест и область действия сведений, отдельно от фактического зачисления</caption>
       <thead><tr><th scope="col">Финансирование</th>{columns.map(column => <th scope="col" key={column.key}><ColumnIdentity column={column} /></th>)}</tr></thead>
       <tbody>{["Бюджет", "Платное обучение"].map((label, index) => <tr key={label}><th scope="row">{label}</th>{columns.map(column => {
+        if (!matchesYear(column)) return <td key={column.key} data-program-label={column.label} data-program-details={columnDetails(column)}>Нет данных за {year} год</td>;
         const fact = column.summary?.seats[index];
         return <td key={column.key} data-program-label={column.label} data-program-details={columnDetails(column)}><div className={styles.result}>
           <strong>{!column.summary ? "Не удалось загрузить" : fact?.value === "—" || !fact ? "Не подтверждено" : fact.value}</strong>
           <span>{column.summary?.seatScope}</span>
           {fact?.note ? <span>{fact.note}</span> : null}
+          {db2 && fact?.review ? <SeatExplanation review={fact.review} /> : null}
           {fact?.sourceUrl ? <Source href={fact.sourceUrl} /> : null}
         </div></td>;
       })}</tr>)}</tbody>
     </table></div>
-    {columns.map(column => <div key={column.key}>
+    {columns.filter(matchesYear).map(column => <div key={column.key}>
       {column.summary?.seatNote ? <p className={styles.note}><strong>{column.program?.code ?? column.label}:</strong> {column.summary.seatNote}</p> : null}
       <RelatedAdmissionPlaces summary={column.summary} />
     </div>)}
@@ -182,10 +200,11 @@ type RequirementNode = ApiSchemas["RequirementTreeRecord"]["root"];
 
 function ExamCondition({ node }: { node: RequirementNode }) {
   if (node.kind === "leaf") {
-    const minimum = node.minimum_score == null ? null : Number(node.minimum_score);
+    const minimum = db2 ? minimumLabel(node.minimum_score) :
+      node.minimum_score == null || !Number.isFinite(Number(node.minimum_score)) ? null : String(Number(node.minimum_score));
     return <div className={styles.exam}>
       <span>{subjectLabel(node.subject_name || node.subject_code || "Предмет не указан")}</span>
-      <strong>{minimum !== null && Number.isFinite(minimum) ? `от ${minimum}` : "Минимум не указан"}</strong>
+      <strong>{minimum !== null ? `от ${minimum}` : "Минимум не указан"}</strong>
     </div>;
   }
   const label = node.operator === "AND" ? "Все условия обязательны"
@@ -199,13 +218,14 @@ function ExamCondition({ node }: { node: RequirementNode }) {
 
 export function AdmissionExams({ summary }: { summary: AdmissionSummary | undefined }) {
   if (!summary) return <p className={styles.note}>Не удалось загрузить экзамены. Повторите загрузку.</p>;
-  if (!summary.requirements.length) return <p className={styles.note}>Экзамены не опубликованы в доступных данных.</p>;
+  if (!summary.requirements.length) return <p className={styles.note}>{(db2 && summary.requirementsNote) || "Экзамены не опубликованы в доступных данных."}</p>;
   if (summary.requirements.length > 1) return <div className={styles.exams}>
-    <p className={styles.note}>Минимальные баллы для выбранной программы требуют уточнения по правилам приёма.</p>
+    <p className={styles.note}>{db2 && summary.year && `${summary.year} · `}{multipleConditions}</p>
     <div className={styles.sources}>{[...new Set(summary.requirements.flatMap((item) => item.sourceUrls))].map((href) => <Source key={href} href={href} />)}</div>
   </div>;
   return <div className={styles.exams}>
     <p className={styles.note}>Минимальные баллы для допуска к конкурсу · {summary.year ?? "год не указан"}</p>
+    {db2 && <p className={styles.note}>{directionScopeNote}</p>}
     <div className={styles.variants}>
       {summary.requirements.map((requirement) => <section className={styles.variant} key={`${requirement.category}:${requirement.text}`}>
         {requirement.applicantCategory ? <h4>{requirement.applicantCategory}</h4> : null}

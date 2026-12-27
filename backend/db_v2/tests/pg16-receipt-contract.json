@@ -1,0 +1,3 @@
+{
+  "prv.accepted_fact c accepted_fact_canonicalization_version_check": "CHECK ((canonicalization_version = ANY (ARRAY['1'::text, '2'::text])))"
+}

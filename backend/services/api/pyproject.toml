@@ -5,14 +5,16 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "andromeda-api"
 version = "0.1.0"
-description = "Read-only FastAPI v1 for active Andromeda academic data releases"
+description = "Andromeda academic API, optional DB 2.0 multi-university catalogue and release workflow"
 requires-python = ">=3.11"
 dependencies = [
   "andromeda-contracts",
   "andromeda-db",
+  "andromeda-db2",
   "andromeda-ontology",
   "andromeda-release-bundles",
-  "fastapi>=0.115,<1",
+  "anyio>=4,<5",
+  "fastapi>=0.142.2,<1",
   "uvicorn[standard]>=0.30,<1",
 ]
 

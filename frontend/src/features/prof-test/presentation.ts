@@ -1,5 +1,8 @@
 import type { SubjectCategory, RankedCareerProfile } from "./model";
 
+export const profileMethod = "Подбор учитывает только известные часы дисциплин, распознанных по названию (title-rules-v1). Все категории предварительные и требуют проверки. Рейтинг сравнивает программы. Уточните конкретный набор и форму обучения по документам приёмной кампании.";
+export const activityBasis = "часов, распределённых по форматам занятий в учтённых дисциплинах";
+
 // These are explanations of the published categories, not new academic facts.
 const CATEGORY_COPY: Readonly<Record<string, readonly [string, string]>> = {
   "Математическая база": ["Разбираться в математике", "Решать задачи, искать закономерности и работать с формулами."],

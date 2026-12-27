@@ -7,7 +7,11 @@ from itertools import combinations
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .assessment import effect_inputs, replay
-from .reference.place_aggregation import aggregate_places
+from .reference.place_aggregation import (
+    ALLOWED_SEAT_SEMANTICS,
+    AllocationInputError,
+    aggregate_places,
+)
 from .reference.proof import (
     GuardError,
     completeness_proof_digest,
@@ -15,6 +19,54 @@ from .reference.proof import (
     validate_seat_query,
 )
 from .selection import deferred, linear
+
+# Stage 03 ADM-008. The reference arithmetic accepts historical input
+# formats. The public SDK never infers an allocation type from another field.
+_ALLOCATION_TAGS = {
+    "seat_semantics": frozenset(ALLOWED_SEAT_SEMANTICS),
+    "quantity_semantics": frozenset(
+        {
+            "official_asserted",
+            "computed",
+            "aggregated",
+            "quota_component",
+            "total",
+        }
+    ),
+    "distribution_kind": frozenset(
+        {
+            "independent",
+            "shared_pool",
+            "child_allocation",
+            "joint_competition",
+            "intersecting",
+            "unknown",
+            "aggregate",
+        }
+    ),
+    "target_scope_type": frozenset(
+        {
+            "pool",
+            "offering",
+            "direction",
+            "program",
+            "program_implementation",
+            "campaign",
+            "organization",
+        }
+    ),
+}
+
+
+def _typed_allocations(allocations):
+    for allocation in allocations:
+        if not isinstance(allocation, dict):
+            raise AllocationInputError("allocation must be an object")
+        for field, permitted in _ALLOCATION_TAGS.items():
+            value = allocation.get(field)
+            if not isinstance(value, str) or value not in permitted:
+                raise AllocationInputError(f"invalid {field}")
+        yield allocation
 
 
 def seats(allocations, query, relations, *, proof, corpus_checksum, now):
@@ -26,10 +78,16 @@ def seats(allocations, query, relations, *, proof, corpus_checksum, now):
             raise
         # A bad filter is an explained query result. Invalid query kinds and empty
         # target collections remain input errors.
+        # Mirror validate_seat_query: null selects the alias, while false
+        # and empty values remain explicit input to the failed validation.
+        targets = query.get("target_ids")
+        if targets is None:
+            targets = query.get("query_targets")
+        context = query.get("context")
         return {
             "query_kind": query["query_kind"],
-            "query_targets": query.get("target_ids", query.get("query_targets")),
-            "context": query.get("context", query.get("query_context")),
+            "query_targets": targets,
+            "context": query.get("query_context") if context is None else context,
             "rule_version": "seat-aggregation-v3",
             "status": "invalid_context",
             "aggregation_status": "invalid_context",
@@ -40,15 +98,17 @@ def seats(allocations, query, relations, *, proof, corpus_checksum, now):
             "coverage_completeness": "invalid_context",
             "union_completeness": "invalid_context",
             "covered_targets": [],
-            "missing_targets": [],
+            "missing_targets": list(targets),
+            "uncertain_scope": [],
             "included_allocations": [],
             "excluded_allocations": [],
             "reasons": [exc.code],
         }
     result = aggregate_places(
-        allocations,
+        _typed_allocations(allocations),
         {**query, "target_ids": request["targets"], "context": request["context"]},
         relations,
+        proof_scope=proof.get("scope") if isinstance(proof, dict) else None,
     )
     result.update(
         rule_version="seat-aggregation-v3",
@@ -58,13 +118,22 @@ def seats(allocations, query, relations, *, proof, corpus_checksum, now):
         excluded_allocations=result.get("excluded", []),
         corpus_checksum=corpus_checksum,
     )
-    if proof:
+    # The arithmetic knows which targets have rows. A non-exact v3 answer
+    # cannot attest full coverage from that fact alone. Retain any established
+    # partial partition (e.g. AP-26) and the separate union completeness.
+    if result["status"] != "exact" and not result["missing_targets"]:
         result.update(
-            completeness_proof_ref=proof.get("id"),
-            completeness_proof_digest=completeness_proof_digest(proof),
-            completeness_proof=proof,
+            covered_targets=[],
+            missing_targets=sorted(set(request["targets"])),
+            coverage_completeness="unknown",
         )
     try:
+        if isinstance(proof, dict) and proof:
+            result.update(
+                completeness_proof_ref=proof.get("id"),
+                completeness_proof_digest=completeness_proof_digest(proof),
+                completeness_proof=proof,
+            )
         if result["status"] == "exact" and now is None:
             raise GuardError("missing_evaluation_time")
         validate_seat_aggregate_result(result, now=now)
@@ -76,6 +145,9 @@ def seats(allocations, query, relations, *, proof, corpus_checksum, now):
             lower_bound=None,
             upper_bound=None,
             completeness="unknown",
+            coverage_completeness="unknown",
+            covered_targets=[],
+            missing_targets=sorted(set(request["targets"])),
             aggregation_status="indeterminate",
             status="indeterminate",
         )

@@ -131,3 +131,24 @@ def test_tampered_pinned_source_is_rejected(tmp_path):
     with pytest.raises(SourceIntegrityError) as exc:
         load_bundle(root, strict_git=False)
     assert "source digest mismatch" in str(exc.value)
+
+
+def test_installed_adapter_requires_explicit_pinned_root(monkeypatch, tmp_path):
+    from andromeda_db2.adapters import bmstu
+
+    checkout = Path(__file__).resolve().parents[3]
+    wheel_module = tmp_path / "Lib/site-packages/andromeda_db2/adapters/bmstu.py"
+    monkeypatch.setattr(bmstu, "__file__", str(wheel_module))
+    monkeypatch.delenv("ANDROMEDA_DB2_PRODUCT_ROOT", raising=False)
+    monkeypatch.chdir(checkout)
+    with pytest.raises(SourceIntegrityError, match="product_root"):
+        bmstu.default_product_root()
+    monkeypatch.setenv("ANDROMEDA_DB2_PRODUCT_ROOT", ".")
+    with pytest.raises(SourceIntegrityError, match="absolute"):
+        bmstu.default_product_root()
+    monkeypatch.setenv("ANDROMEDA_DB2_PRODUCT_ROOT", str(tmp_path))
+    with pytest.raises(SourceIntegrityError, match="pinned source file is missing"):
+        load_bundle()
+    assert load_bundle(checkout).product_root == checkout
+    monkeypatch.setenv("ANDROMEDA_DB2_PRODUCT_ROOT", str(checkout))
+    assert load_bundle().product_root == checkout

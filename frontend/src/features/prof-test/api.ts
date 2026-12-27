@@ -1,3 +1,4 @@
+import { db2, requireDB2 } from "@/shared/api/mode";
 import {
   AcademicApiContractError,
   AcademicApiError,
@@ -12,6 +13,7 @@ import {
 } from "@/shared/api/client";
 import type { RequirementDto, SubjectTaxonomyDto } from "@/shared/api/client";
 import { normalizeCatalogProgram, type CatalogProgram } from "@/features/catalog/model";
+import { admissionCampaign } from "@/features/catalog/admission-campaign";
 import { selectLatestVerifiedPlans } from "@/features/comparison/model";
 import {
   buildProgramProfilesFromSnapshot,
@@ -23,6 +25,8 @@ import { profTestLog } from "./logger";
 
 interface ProfTestProfileSnapshot {
   readonly schema_version: 2;
+  readonly method?: string;
+  readonly unmapped_rows?: number;
   readonly release: { readonly release_key: string; readonly source_bundle_sha256: string };
   readonly taxonomy: { readonly taxonomy_key: string; readonly taxonomy_version: string };
   readonly source_curriculum_sha256: string;
@@ -44,6 +48,7 @@ export interface ProfTestLoadProgress {
 
 export interface ProfTestData {
   readonly releaseKey: string;
+  readonly unmappedRows?: number;
   readonly programs: readonly CatalogProgram[];
   readonly categories: readonly SubjectCategory[];
   readonly profiles: readonly CareerTestProfile[];
@@ -66,10 +71,12 @@ async function loadProfileSnapshot(signal?: AbortSignal): Promise<ProfTestProfil
   else signal?.addEventListener("abort", abortFromCaller, { once: true });
   try {
     signal?.throwIfAborted();
-    const response = await fetch("/data/prof-test-profile-snapshot.json", {
+    const response = await fetch(db2 ? "/api/v2/prof-test/profiles" : "/data/prof-test-profile-snapshot.json", {
       signal: controller.signal,
-      cache: "no-cache",
+      cache: db2 ? "no-store" : "no-cache",
+      ...(db2 && { redirect: "error", credentials: "omit" }),
     });
+    requireDB2(response);
     if (!response.ok) {
       throw new AcademicApiError({
         message: "The academic profile snapshot is unavailable.",
@@ -107,7 +114,7 @@ async function loadProfileSnapshot(signal?: AbortSignal): Promise<ProfTestProfil
   }
 }
 
-function mapCategories(taxonomy: SubjectTaxonomyDto): SubjectCategory[] {
+export function mapCategories(taxonomy: SubjectTaxonomyDto): SubjectCategory[] {
   const categories = taxonomy.categories
     .map((category) => ({
       code: category.category_code.trim(),
@@ -154,6 +161,12 @@ export async function loadProfTestData(
     || !Array.isArray(snapshot.profiles)
   ) {
     throw new AcademicApiContractError("The academic profile snapshot has invalid provenance or taxonomy metadata.");
+  }
+  if (db2 && (snapshot.method !== "title-rules-v1" || snapshot.release.source_bundle_sha256 !== catalog.release.source_bundle_sha256
+    || !Number.isInteger(snapshot.unmapped_rows) || snapshot.unmapped_rows === undefined || snapshot.unmapped_rows < 0
+    || snapshot.unmapped_rows + snapshot.assigned_rows > snapshot.total_curriculum_rows
+    || snapshot.assigned_rows !== snapshot.review_rows)) {
+    throw new AcademicApiContractError("Provisional profile evidence does not match the release.");
   }
   const planSelections = selectLatestVerifiedPlans(
     programs.map((program) => program.external_key),
@@ -217,6 +230,7 @@ export async function loadProfTestData(
 
   const result = {
     releaseKey: catalog.release.release_key,
+    ...(db2 && snapshot.unmapped_rows !== undefined && { unmappedRows: snapshot.unmapped_rows }),
     programs,
     categories,
     profiles: built.profiles,
@@ -236,6 +250,8 @@ export async function loadProfTestData(
 
 export interface ProfTestAdmissionStatus {
   readonly status: "ready" | "unavailable";
+  readonly year?: number;
+  readonly campaignIssue?: string;
   readonly requirementsByDirection: ReadonlyMap<string, readonly RequirementDto[]>;
 }
 
@@ -249,23 +265,22 @@ export async function loadProfTestAdmissionStatus(
   try {
     const campaigns = await getCampaigns(undefined, signal);
     assertSingleRelease(releaseKey, campaigns);
-    const campaign = campaigns.items.find((item) => item.campaign_kind === "admission" && item.year === 2026)
-      ?? campaigns.items.filter((item) => item.campaign_kind === "admission").sort((left, right) => right.year - left.year)[0];
+    const { campaign, issue } = admissionCampaign(campaigns.items, true);
     if (!campaign) {
       profTestLog.warn("admission-load.no-campaign", { releaseKey, durationMs: Math.round(performance.now() - startedAt) });
-      return { status: "ready", requirementsByDirection: new Map() };
+      return { status: "ready", requirementsByDirection: new Map(), ...(db2 && issue && { campaignIssue: issue }) };
     }
     const requirements = await getRequirements(campaign.external_key, undefined, signal);
     assertSingleRelease(releaseKey, campaigns, requirements);
     const requirementsByDirection = new Map<string, RequirementDto[]>();
     for (const requirement of requirements.items) {
-      if (!requirement.direction_key) continue;
+      if (!requirement.direction_key || (db2 && requirement.campaign_key !== campaign.external_key)) continue;
       const records = requirementsByDirection.get(requirement.direction_key) ?? [];
       records.push(requirement);
       requirementsByDirection.set(requirement.direction_key, records);
     }
     profTestLog.info("admission-load.complete", { releaseKey, campaignKey: campaign.external_key, requirementCount: requirements.items.length, directionCount: requirementsByDirection.size, durationMs: Math.round(performance.now() - startedAt) });
-    return { status: "ready", requirementsByDirection };
+    return { status: "ready", requirementsByDirection, ...(db2 && { year: campaign.year }) };
   } catch (error) {
     if (signal?.aborted) throw signal.reason ?? error;
     if (error instanceof AcademicReleaseMismatchError || error instanceof AcademicApiContractError) throw error;

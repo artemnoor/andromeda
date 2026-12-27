@@ -1,8 +1,9 @@
 import { useDeferredValue, useEffect, useMemo, useState } from "react";
+import { academicParams } from "@/features/catalog/academic-catalog";
 import { trackEvent } from "@/shared/analytics/analytics";
 import { Link, useRevalidator, useRouteError, useSearchParams } from "react-router";
 import type { ShouldRevalidateFunctionArgs } from "react-router";
-import type { Route } from "./+types/programs";
+import type { ClientLoaderFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { AndromedaHeader } from "@/widgets/andromeda-navigation/andromeda-header";
 import { AcademicReleaseMismatchError, loadCatalog } from "@/shared/api/client";
 import { buildCatalogSearchIndex, filterPrograms, getCatalogOptions, normalizeCatalogProgram, russianPlural } from "@/features/catalog/model";
@@ -30,11 +31,11 @@ async function catalogData(request: Request) {
 }
 
 // Build-time HTML includes real catalog content; browser loads still refresh the active release.
-export async function loader({ request }: Route.LoaderArgs) {
+export async function loader({ request }: LoaderFunctionArgs) {
   return catalogData(request);
 }
 
-export async function clientLoader({ request }: Route.ClientLoaderArgs) {
+export async function clientLoader({ request }: ClientLoaderFunctionArgs) {
   return catalogData(request);
 }
 clientLoader.hydrate = true as const;
@@ -72,7 +73,7 @@ export function meta() {
   return pageMeta("/programs");
 }
 
-export default function ProgramsRoute({ loaderData }: Route.ComponentProps) {
+export default function ProgramsRoute({ loaderData }: { loaderData: Awaited<ReturnType<typeof catalogData>> }) {
   const [searchParams, setSearchParams] = useSearchParams();
   const hydrated = useHydrated();
   const [feedback, setFeedback] = useState("");
@@ -149,7 +150,7 @@ export default function ProgramsRoute({ loaderData }: Route.ComponentProps) {
 
   function setFilters(updates: Partial<{ q: string; direction: string; department: string; shelf: string }>) {
     setReset(null);
-    const next = new URLSearchParams(searchParams);
+    const next = academicParams(searchParams);
     for (const [name, value] of Object.entries(updates)) {
       if (value) next.set(name, value);
       else next.delete(name);
@@ -161,12 +162,12 @@ export default function ProgramsRoute({ loaderData }: Route.ComponentProps) {
 
   function resetFilters() {
     setFilters({ q: "", direction: "", department: "" });
-    setReset(searchParams.toString());
+    setReset(academicParams(searchParams).toString());
     document.getElementById("program-search")?.focus();
   }
 
   function viewParams(groupBy: CatalogGrouping | "", group = "") {
-    const next = new URLSearchParams(searchParams);
+    const next = academicParams(searchParams);
     next.set("groupBy", groupBy || "all");
     if (group) next.set("group", group);
     else next.delete("group");
@@ -177,10 +178,11 @@ export default function ProgramsRoute({ loaderData }: Route.ComponentProps) {
     <div className={styles.page}>
       <AndromedaHeader />
       <main className={styles.main}>
+        {import.meta.env.VITE_ANDROMEDA_DB2 === "1" && <Link className={styles.detailsButton} to="/programs">Перейти ко всем вузам и годам →</Link>}
         <section className={styles.hero} aria-labelledby="catalog-title">
           <div className={styles.heroCopy}>
             <h1 className={styles.heroTitle} id="catalog-title" aria-label="Каталог программ">Каталог<br /><em>программ</em></h1>
-            <p className={styles.heroDescription}>Программы МГТУ имени Н. Э. Баумана в доступной выгрузке 2026 года. Каталог не охватывает все программы и филиалы университета.</p>
+            <p className={styles.heroDescription}>Программы МГТУ имени Н. Э. Баумана в {import.meta.env.VITE_ANDROMEDA_DB2 === "1" ? "активном выпуске" : "доступной выгрузке 2026 года"}. Каталог не охватывает все программы и филиалы университета.</p>
             <p className={styles.heroDescription}>Программы филиалов: <a href="https://mf.bmstu.ru/info/priem/directions/" target="_blank" rel="noopener noreferrer">Мытищи</a> · <a href="https://kf.bmstu.ru/bakalavriat-i-specialitet/kontrolnye-cifry-priyoma" target="_blank" rel="noopener noreferrer">Калуга</a>.</p>
           </div>
           <div className={styles.heroStats} aria-label="Состав каталога">
@@ -264,7 +266,9 @@ export default function ProgramsRoute({ loaderData }: Route.ComponentProps) {
           )}
 
           <CompareDock programs={loaderData.programs} report={setFeedback} />
-          <p className={styles.releaseNote}>МГТУ имени Н. Э. Баумана · данные 2026 года</p>
+          <p className={styles.releaseNote}>МГТУ имени Н. Э. Баумана · {import.meta.env.VITE_ANDROMEDA_DB2 === "1"
+            ? <>выпуск <span title={loaderData.release.release_key}>{(loaderData.release.release_key.split(":")[1] ?? loaderData.release.release_key).slice(0, 12)}</span></>
+            : "данные 2026 года"}</p>
         </section>
       </main>
     </div>

@@ -8,6 +8,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from extension_approvals import approve_types
 from remediation_helpers import make_org
 from test_0513_extensions import _publish, _roles
 
@@ -369,6 +370,7 @@ def test_one_decision_per_file_and_late_delivery_replay(db, tmp_path):
     with db.admin() as c:
         c.execute("SET LOCAL ROLE andromeda_db2_owner")
         package.install(c)
+    approve_types(db, org, *package.contracts)
     with (
         db.connect("editor", autocommit=True) as e,
         db.connect("importer", autocommit=True) as i,

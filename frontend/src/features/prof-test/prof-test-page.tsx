@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Activity, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { trackEvent } from "@/shared/analytics/analytics";
+import { percentage } from "@/features/comparison/presentation";
+import { db2 } from "@/shared/api/mode";
 import { Link, useSearchParams } from "react-router";
 import { comparisonPath } from "@/shared/sharing/links";
 import { readSharedResult } from "./shared-result";
 import { ComparisonMorph } from "@/shared/ui/comparison-morph";
 import { ScreenLoader } from "@/shared/ui/screen-loader";
+import { academicCatalog } from "@/features/catalog/academic-catalog";
 import { programPath } from "@/features/catalog/program-path";
 import { programDepartments } from "@/features/catalog/program-identity";
 import { DepartmentList } from "@/shared/ui/department-badge";
@@ -20,6 +23,7 @@ import {
   readApplicantScores,
 } from "@/shared/browser-state/storage";
 import { formatCount, russianPlural, safeExternalUrl } from "@/features/catalog/model";
+import { directionScopeNote, profileRequirements } from "@/features/catalog/admission-requirement-scope";
 import { AndromedaHeader } from "@/widgets/andromeda-navigation/andromeda-header";
 import { loadProfTestAdmissionStatus, loadProfTestData, type ProfTestAdmissionStatus } from "./api";
 import { profTestLog } from "./logger";
@@ -45,18 +49,23 @@ import {
 import type { ProfTestData, ProfTestLoadProgress } from "./api";
 import { savedDraft, persistDraft, readProfTestSession, saveProfTestSession, type FlowSnapshot, type FlowState } from "./session";
 import styles from "./prof-test.module.css";
-import { categoryPresentation } from "./presentation";
+import { activityBasis, categoryPresentation, profileMethod } from "./presentation";
 import { PreferencesView } from "./preferences-view";
 import { ResultSharePanel, type ResultShareStatus } from "./result-share-panel";
+import { useProfileCheck } from "./use-profile-check";
 import { SavedResultView } from "./saved-result-view";
+import {
+  ACTIVITY_TITLE, ALL_LABEL, AVOID_EMPHASIS, AVOID_PREFIX, COMPARE_TITLE,
+  INTEREST_TITLE, SKIP_LABEL, UNKNOWN_LABEL,
+} from "./questionnaire";
 import {
   ResultShareError,
   buildResultSnapshot,
   canCreateResultLink,
+  createResultToken,
   getOrCreateResultToken,
   readResultFragment,
   resetResultToken,
-  resolveProfTestResult,
   resultLink,
   saveProfTestResult,
   type ResultFragment,
@@ -139,6 +148,7 @@ function errorMessage(error: unknown): string {
 
 function percent(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return "—";
+  if (db2) return percentage(value, 1);
   return `${new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 0 }).format(value * 100)}%`;
 }
 
@@ -151,6 +161,7 @@ function phaseNumber(flow: FlowState): number {
 
 function activeProfileSource(profile: ProfTestData): string {
   const key = profile.releaseKey;
+  if (db2) return key;
   return key.length > 32 ? `${key.slice(0, 16)}…${key.slice(-8)}` : key;
 }
 
@@ -169,8 +180,10 @@ export function ProfTestPage() {
   const sharedResult = searchParams.get("result");
   const [sharedNotice, setSharedNotice] = useState("");
   const [loadAttempt, setLoadAttempt] = useState(0);
-  const [loadState, setLoadState] = useState<LoadState>({ status: "loading", progress: INITIAL_PROGRESS });
+  const [catalog, setCatalog] = useState<LoadState>({ status: "loading", progress: INITIAL_PROGRESS });
   const [flow, setFlow] = useState(initialFlow);
+  // Memory only. Restored answers cannot establish an original start or version.
+  const attempt = useRef<{ startedAt?: string } | null>(null);
   const [applicantScores, setApplicantScores] = useState(readApplicantScores);
   const [feedback, setFeedback] = useState("");
   const [comparisonFeedback, setComparisonFeedback] = useState("");
@@ -184,47 +197,42 @@ export function ProfTestPage() {
   const previousQuestion = useRef<string | null>(null);
   const comparisonKeys = useComparisonSelection();
   const viewMode = searchParams.get("view") === "preferences";
-  const savedMode = useRef<ResultFragment>({ kind: "none" });
-  const [saved, setSaved] = useState<SavedState>({ status: "none" });
-  const [savedAttempt, setSavedAttempt] = useState(0);
-  const [hashAttempt, setHashAttempt] = useState(0);
-  const [shareState, setShareState] = useState<ResultShareStatus | { readonly status: "idle" }>({ status: "idle" });
+  const [fragment, setFragment] = useState<ResultFragment | null>(null);
+  const [checkAttempt, setCheckAttempt] = useState(0);
+  const check = useProfileCheck(fragment, catalog.status === "ready" ? catalog.data : null,
+    flow.phase === "results", checkAttempt);
+  const loadState: LoadState = fragment?.kind !== "none" || check.status === "loading"
+    ? { status: "loading", progress: INITIAL_PROGRESS }
+    : check.status === "error" ? { status: "error", message: errorMessage(check.error) } : catalog;
+  function savedState(): SavedState {
+    if (!fragment || fragment.kind === "none") return { status: "none" };
+    if (fragment.kind === "invalid") return { status: "invalid", message: "Ссылка на результат повреждена." };
+    if (check.status === "error") {
+      const mapped = savedErrorMessage(check.error);
+      return mapped.notFound
+        ? { status: "invalid", message: mapped.message }
+        : { status: "error", message: mapped.message, retryable: mapped.retryable };
+    }
+    return check.status === "ready" && check.snapshot
+      ? { status: "ready", snapshot: check.snapshot }
+      : { status: "loading" };
+  }
+  const saved = savedState();
+  const [shareState, setShareState] = useState<ResultShareStatus>({ status: "idle" });
   const pendingShare = useRef<{ readonly token: string; readonly snapshot: ResultSnapshot } | null>(null);
   const attemptedShare = useRef<string | null>(null);
+  const [sharedInput, setSharedInput] = useState("");
 
   useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      const fragment = readResultFragment(window.location.hash);
-      savedMode.current = fragment;
-      if (fragment.kind === "none") {
-        if (!cancelled) setSaved({ status: "none" });
-        return;
-      }
-      if (fragment.kind === "invalid") {
-        if (!cancelled) setSaved({ status: "invalid", message: "Ссылка на результат повреждена." });
-        return;
-      }
-      if (fragment.kind !== "token") return;
-      setSaved({ status: "loading" });
-      try {
-        const snapshot = await resolveProfTestResult(fragment.token);
-        if (!cancelled) setSaved({ status: "ready", snapshot });
-      } catch (error) {
-        if (cancelled) return;
-        const mapped = savedErrorMessage(error);
-        setSaved(mapped.notFound
-          ? { status: "invalid", message: mapped.message }
-          : { status: "error", message: mapped.message, retryable: mapped.retryable });
-      }
-    })();
-    return () => {
-      cancelled = true;
+    const refreshFromLocation = () => {
+      const next = readResultFragment(window.location.hash);
+      setFragment(previous => {
+        if (db2 && previous?.kind === next.kind &&
+          (next.kind !== "token" || (previous.kind === "token" && previous.token === next.token))) return previous;
+        return next;
+      });
     };
-  }, [savedAttempt, hashAttempt]);
-
-  useEffect(() => {
-    const refreshFromLocation = () => setHashAttempt((value) => value + 1);
+    refreshFromLocation();
     window.addEventListener("hashchange", refreshFromLocation);
     window.addEventListener("popstate", refreshFromLocation);
     return () => {
@@ -233,9 +241,8 @@ export function ProfTestPage() {
     };
   }, []);
 
-  function retrySavedResult() {
-    setSaved({ status: "loading" });
-    setSavedAttempt((attempt) => attempt + 1);
+  function retryCheck() {
+    setCheckAttempt((attempt) => attempt + 1);
   }
 
   function leaveSavedResult() {
@@ -244,12 +251,13 @@ export function ProfTestPage() {
   }
 
   useEffect(() => {
-    if (savedMode.current.kind !== "none") return;
+    if (fragment?.kind !== "none") return;
+    let loaded = false;
     const controller = new AbortController();
     const abort = () => controller.abort();
     const resume = (event: PageTransitionEvent) => {
-      if (event.persisted) {
-        setLoadState({ status: "loading", progress: INITIAL_PROGRESS });
+      if (event.persisted && (!db2 || !loaded)) {
+        setCatalog({ status: "loading", progress: INITIAL_PROGRESS });
         setLoadAttempt((attempt) => attempt + 1);
       }
     };
@@ -257,9 +265,10 @@ export function ProfTestPage() {
     window.addEventListener("pagehide", abort);
     window.addEventListener("pageshow", resume);
     void loadProfTestData(controller.signal, (progress) => {
-      if (!controller.signal.aborted) setLoadState({ status: "loading", progress });
+      if (!controller.signal.aborted) setCatalog({ status: "loading", progress });
     }).then((data) => {
       if (!controller.signal.aborted) {
+        loaded = true;
         let restored = readProfTestSession(data.releaseKey, data.categories) ?? savedDraft(data.releaseKey, data.categories);
         setSharedNotice("");
         if (sharedResult !== null) {
@@ -271,12 +280,13 @@ export function ProfTestPage() {
             setSharedNotice(restored ? `${message} Ваши сохранённые ответы восстановлены.` : message);
           }
         }
+        attempt.current = restored ? null : {};
         setFlow(restored ?? initialFlow());
         setDraftRestored(Boolean(restored));
-        setLoadState({ status: "ready", data });
+        setCatalog({ status: "ready", data });
       }
     }).catch((error: unknown) => {
-      if (!controller.signal.aborted) setLoadState({ status: "error", message: errorMessage(error) });
+      if (!controller.signal.aborted) setCatalog({ status: "error", message: errorMessage(error) });
     }).finally(() => window.removeEventListener("beforeunload", abort));
     return () => {
       window.removeEventListener("beforeunload", abort);
@@ -284,9 +294,14 @@ export function ProfTestPage() {
       window.removeEventListener("pageshow", resume);
       controller.abort();
     };
-  }, [loadAttempt, sharedResult, hashAttempt]);
+  }, [loadAttempt, sharedResult, fragment]);
 
-  const readyReleaseKey = loadState.status === "ready" ? loadState.data.releaseKey : null;
+  const readyReleaseKey = fragment?.kind === "none" && catalog.status === "ready" ? catalog.data.releaseKey : null;
+  const data = loadState.status === "ready" ? loadState.data : null;
+  // Preserve the search field while the tab is hidden. A failed check
+  // removes the entire view, including the program list.
+  const preferencesData = check.status === "loading" && fragment?.kind === "none" && catalog.status === "ready"
+    ? catalog.data : data;
   const admissionState = admissionResult?.releaseKey === readyReleaseKey
     ? admissionResult.state
     : { status: "loading" as const };
@@ -295,7 +310,7 @@ export function ProfTestPage() {
     const controller = new AbortController();
     const abort = () => controller.abort();
     window.addEventListener("beforeunload", abort);
-    window.addEventListener("pagehide", abort);
+    if (!db2) window.addEventListener("pagehide", abort);
     void loadProfTestAdmissionStatus(readyReleaseKey, controller.signal).then((data) => {
       if (!controller.signal.aborted) setAdmissionResult({ releaseKey: readyReleaseKey, state: { status: "ready", data } });
     }).catch((error: unknown) => {
@@ -318,24 +333,24 @@ export function ProfTestPage() {
   useEffect(() => {
     // Shared-link notices explain whose result is displayed. Keep them in view
     // instead of scrolling past them when a link restores the result phase.
-    if (flow.phase !== "results" || sharedResult !== null) return;
+    if (!data || flow.phase !== "results" || sharedResult !== null) return;
     const frame = window.requestAnimationFrame(() => {
       const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
       resultsRef.current?.focus({ preventScroll: true });
       resultsRef.current?.scrollIntoView({ behavior, block: "start" });
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [flow.phase, sharedResult]);
+  }, [data, flow.phase, sharedResult]);
 
   useEffect(() => {
-    if (!viewMode || flow.phase !== "results") return;
+    if (!data || !viewMode || flow.phase !== "results") return;
     const frame = window.requestAnimationFrame(() => {
       const view = document.getElementById("prof-preferences-view");
       view?.focus({ preventScroll: true });
       view?.scrollIntoView({ block: "start" });
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [flow.phase, viewMode]);
+  }, [data, flow.phase, viewMode]);
 
   useEffect(() => {
     const refreshScores = (event: StorageEvent) => {
@@ -347,7 +362,6 @@ export function ProfTestPage() {
     return () => window.removeEventListener("storage", refreshScores);
   }, []);
 
-  const data = loadState.status === "ready" ? loadState.data : null;
   const analyticsStep = useRef<string | null>(null);
   useEffect(() => {
     if (!data) return;
@@ -394,9 +408,14 @@ export function ProfTestPage() {
     const isCurrent = () => pendingShare.current?.token === token && pendingShare.current.snapshot === snapshot;
     setShareState({ status: "saving" });
     try {
-      await saveProfTestResult(token, snapshot);
+      await saveProfTestResult(token, snapshot, attempt.current?.startedAt);
       if (!isCurrent()) return;
-      setShareState({ status: "ready", link: resultLink(token, window.location.origin) });
+      setShareState({
+        status: "ready", link: resultLink(token, window.location.origin),
+        // A successful response bounds the remaining lifetime, including on an
+        // idempotent retry. The server may reject the link sooner.
+        owner: db2 ? { token, expiresAt: Date.now() + 3_600_000 } : null,
+      });
       trackEvent("prof_test_result_saved");
     } catch (error) {
       if (!isCurrent()) return;
@@ -415,11 +434,36 @@ export function ProfTestPage() {
     }
   }, []);
 
+  const shareSignature = resultSnapshot && data ? `${data.releaseKey}:${JSON.stringify(flow.answers)}` : "";
+  const resetShareTracking = useCallback(() => {
+    resetResultToken();
+    pendingShare.current = null;
+    attemptedShare.current = null;
+    setSharedInput("");
+    setShareState({ status: "idle" });
+  }, []);
+
+  // The local ranking belongs to the answers. Only the optional link depends
+  // on the saved copy. Losing that copy must never restart or re-save the test.
+  const owner = shareState.status === "ready" ? shareState.owner : null;
+  const [linkRetry, setLinkRetry] = useState(0);
+  const localResult = fragment?.kind === "none" && flow.phase === "results";
+  const linkFragment = useMemo(() => owner && localResult
+    ? { kind: "token" as const, token: owner.token } : null, [owner, localResult]);
+  const linkCheck = useProfileCheck(linkFragment, null, false, linkRetry, resetShareTracking);
   useEffect(() => {
-    if (!data || flow.phase !== "results" || !resultSnapshot || savedMode.current.kind !== "none") return;
-    const signature = `${data.releaseKey}:${JSON.stringify(flow.answers)}`;
-    if (attemptedShare.current === signature) return;
-    attemptedShare.current = signature;
+    if (!owner) return;
+    const timer = window.setTimeout(resetShareTracking, Math.max(0, owner.expiresAt - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [owner, resetShareTracking]);
+  const visibleShare: ResultShareStatus = db2 && sharedInput !== shareSignature ? { status: "idle" }
+    : owner && linkCheck.status === "loading" ? { status: "checking" }
+    : owner && (linkCheck.status !== "ready" || linkCheck.snapshot?.releaseKey !== readyReleaseKey)
+      ? { status: "unconfirmed" } : shareState;
+  const startShare = useCallback(() => {
+    if (!data || flow.phase !== "results" || !resultSnapshot || fragment?.kind !== "none") return;
+    if (attemptedShare.current === shareSignature) return;
+    attemptedShare.current = shareSignature;
     void (async () => {
       if (!canCreateResultLink()) {
         setShareState({
@@ -429,23 +473,20 @@ export function ProfTestPage() {
         });
         return;
       }
-      const token = getOrCreateResultToken(data.releaseKey, flow.answers);
+      const token = db2 ? createResultToken() : getOrCreateResultToken(data.releaseKey, flow.answers);
       pendingShare.current = { token, snapshot: resultSnapshot };
       await persistShare(token, resultSnapshot);
     })();
-  }, [data, flow.phase, resultSnapshot, flow.answers, persistShare]);
+  }, [data, flow.phase, resultSnapshot, flow.answers, persistShare, shareSignature, fragment]);
+
+  useEffect(() => {
+    if (!db2) startShare();
+  }, [startShare]);
 
   const retryShare = useCallback(() => {
     const pending = pendingShare.current;
     if (pending) void persistShare(pending.token, pending.snapshot);
   }, [persistShare]);
-
-  function resetShareTracking() {
-    resetResultToken();
-    pendingShare.current = null;
-    attemptedShare.current = null;
-    setShareState({ status: "idle" });
-  }
 
   function updateAnswers(update: (answers: CareerTestAnswers) => CareerTestAnswers) {
     profTestLog.debug("answers.update.requested", { phase: flow.phase });
@@ -454,6 +495,7 @@ export function ProfTestPage() {
   }
 
   function toggleInterest(code: string) {
+    if (db2 && attempt.current) attempt.current.startedAt ??= new Date().toISOString();
     if (code === UNKNOWN_INTEREST) {
       updateAnswers((answers) => ({
         ...answers,
@@ -581,6 +623,7 @@ export function ProfTestPage() {
   }
 
   function restartTest() {
+    attempt.current = {};
     setBackwards(true);
     trackEvent("prof_test_restarted");
     profTestLog.info("flow.restart", { phase: flow.phase });
@@ -638,7 +681,8 @@ export function ProfTestPage() {
   }
 
   function retryLoad() {
-    setLoadState({ status: "loading", progress: INITIAL_PROGRESS });
+    if (check.status === "error") return retryCheck();
+    setCatalog({ status: "loading", progress: INITIAL_PROGRESS });
     setLoadAttempt((attempt) => attempt + 1);
     setFeedback("");
   }
@@ -676,6 +720,8 @@ export function ProfTestPage() {
           </div>
         </section>
 
+        {db2 && saved.status === "none" && <p>Профили МГТУ предварительные. {profileMethod}{data ? ` Учтено ${formatCount(data.assignedRows)} из ${formatCount(data.totalCurriculumRows)} строк планов.` : ""}</p>}
+
         {loadState.status === "loading" && saved.status === "none" ? (
           <section className={styles.shell} aria-label="Загрузка проф-теста" aria-busy="true">
             <ScreenLoader label="Готовим профтест" />
@@ -705,7 +751,7 @@ export function ProfTestPage() {
               <p>{saved.message}</p>
               <div className={styles.resultsFooter}>
                 {saved.status === "error" && saved.retryable ? (
-                  <button className={`${styles.button} ${styles.buttonSecondary}`} type="button" onClick={retrySavedResult}>Повторить</button>
+                  <button className={`${styles.button} ${styles.buttonSecondary}`} type="button" onClick={retryCheck}>Повторить</button>
                 ) : null}
                 <button className={`${styles.button} ${styles.buttonBlue}`} type="button" onClick={leaveSavedResult}>Пройти тест заново</button>
               </div>
@@ -715,7 +761,7 @@ export function ProfTestPage() {
 
         {saved.status === "ready" ? <SavedResultView snapshot={saved.snapshot} onRestart={leaveSavedResult} /> : null}
 
-        {sharedNotice && <p className={styles.resultsMethodNote} role="status">{sharedNotice}</p>}
+        {data && sharedNotice && <p className={styles.resultsMethodNote} role="status">{sharedNotice}</p>}
         {data && flow.phase !== "results" ? (
           <section className={styles.shell} aria-labelledby="test-experience-title" aria-busy="false">
             <h2 className={styles.srOnly} id="test-experience-title">Подбор образовательной программы</h2>
@@ -746,10 +792,10 @@ export function ProfTestPage() {
               <section key={flow.phase === "compare" ? `compare:${flow.answers.comparisons.length}` : flow.phase} data-back={backwards} className={styles.question} ref={questionRef} tabIndex={-1} aria-labelledby="prof-question-title">
                 {flow.phase === "interests" ? (
                   <>
-                    <QuestionHeading title="Что тебе интересно изучать?" description="Выбери до пяти тем. Достаточно интереса — разбираться в них уже сейчас необязательно." />
+                    <QuestionHeading title={INTEREST_TITLE} description="Выбери до пяти тем. Достаточно интереса — разбираться в них уже сейчас необязательно." />
                     <p className="ux-count" role="status" key={flow.answers.interests.length}>Выбрано {flow.answers.interests.filter(code=>code!==UNKNOWN_INTEREST).length} из {MAX_INTERESTS}</p>
                     <button className={styles.unsureChoice} type="button" aria-pressed={flow.answers.interests.includes(UNKNOWN_INTEREST)} onClick={() => toggleInterest(UNKNOWN_INTEREST)}>
-                      <span className={styles.unsureCopy}><strong>Пока трудно выбрать</strong><span>Помогут следующие вопросы</span></span>
+                      <span className={styles.unsureCopy}><strong>{UNKNOWN_LABEL}</strong><span>Помогут следующие вопросы</span></span>
                       <span className={styles.unsureState} aria-hidden="true">{flow.answers.interests.includes(UNKNOWN_INTEREST) ? "Выбрано ✓" : "Выбрать"}</span>
                     </button>
                     <div className={`${styles.choiceGrid} ${styles.categoryChoiceGrid}`}>
@@ -768,7 +814,7 @@ export function ProfTestPage() {
 
                 {flow.phase === "activity" ? (
                   <>
-                    <QuestionHeading title="Какой формат учебной работы тебе ближе?" description="Представь обычный учебный день. Что тебе приятнее делать? Выбери один вариант или пропусти, если всё зависит от предмета." />
+                    <QuestionHeading title={ACTIVITY_TITLE} description="Представь обычный учебный день. Что тебе приятнее делать? Выбери один вариант или пропусти, если всё зависит от предмета." />
                     <div className={styles.choiceGrid}>
                       {ACTIVITY_OPTIONS.map((option) => (
                         <button
@@ -790,7 +836,7 @@ export function ProfTestPage() {
                         onClick={() => updateAnswers((answers) => ({ ...answers, activity: NO_ACTIVITY }))}
                       >
                         <span className={styles.choiceKicker}>ЛЮБОЙ ФОРМАТ</span>
-                        <strong>Не уверен — пропустить</strong>
+                        <strong>{SKIP_LABEL}</strong>
                         <span>Тогда учтём только интересы.</span>
                       </button>
                     </div>
@@ -800,7 +846,7 @@ export function ProfTestPage() {
 
                 {flow.phase === "avoid" ? (
                   <>
-                    <QuestionHeading title={<>Какие области хотелось бы изучать <strong className={styles.emphasis}>меньше</strong>?</>} description="Необязательный вопрос. Выбери до трёх тем или просто продолжи. Мы учтём пожелание, но не исключим программы целиком." />
+                    <QuestionHeading title={<>{AVOID_PREFIX}<strong className={styles.emphasis}>{AVOID_EMPHASIS}</strong>?</>} description="Необязательный вопрос. Выбери до трёх тем или просто продолжи. Мы учтём пожелание, но не исключим программы целиком." />
                     <div className={`${styles.choiceGrid} ${styles.categoryChoiceGrid}`}>
                       {data.categories.map((category) => (
                         <CategoryChoice
@@ -818,7 +864,7 @@ export function ProfTestPage() {
                         onClick={() => toggleAvoid(NO_AVOID)}
                       >
                         <span className={styles.choiceKicker}>МОЖНО ПРОПУСТИТЬ</span>
-                        <strong>Готов попробовать всё</strong>
+                        <strong>{ALL_LABEL}</strong>
                         <span>Нет тем, которых хочется избегать.</span>
                       </button>
                     </div>
@@ -832,7 +878,7 @@ export function ProfTestPage() {
                   <>
                     {flow.currentPair ? (
                       <>
-                        <QuestionHeading title="Что из двух хочется изучать чаще?" description="Представь, что выбираешь занятие на свободный день. Что тебя больше увлечёт? Если разницы нет или не нравятся обе темы, выбери «Одинаково»." />
+                        <QuestionHeading title={COMPARE_TITLE} description="Представь, что выбираешь занятие на свободный день. Что тебя больше увлечёт? Если разницы нет или не нравятся обе темы, выбери «Одинаково»." />
                         <div className={styles.pairQuestion}>
                           <PairSide category={categoryByCode.get(flow.currentPair.left)} label="A" />
                           <span className={styles.pairVs}>ИЛИ</span>
@@ -925,22 +971,25 @@ export function ProfTestPage() {
                 />
               ))}
             </div> : null}
-            {shareState.status !== "idle" && <ResultSharePanel
-              state={shareState}
-              onRetry={retryShare}
+            {(db2 ? hasRankingSignal : visibleShare.status !== "idle") && <ResultSharePanel
+              state={visibleShare}
+              onCreate={() => { setSharedInput(shareSignature); startShare(); }}
+              onRetry={owner ? () => setLinkRetry(value => value + 1) : retryShare}
               getReport={async () => {
                 const { profTestReport } = await import("./prof-test-report");
-                return profTestReport(data, flow.answers, ranked, shareState.status === "ready" ? shareState.link : "");
+                return profTestReport(data, flow.answers, ranked, visibleShare.status === "ready" ? visibleShare.link : "");
               }}
             />}
             {comparisonFeedback ? <p className={styles.actionFeedback} role="status" aria-live="polite">{comparisonFeedback}</p> : null}
             <details className={styles.resultsDataNote}><summary>Как устроен подбор и какие данные учтены</summary>
-              <p>Индекс сравнивает содержание доступных учебных планов с выбранными интересами относительно других программ. Это не вероятность успеха или поступления и не профессиональная диагностика. Часть предметных категорий определена автоматически и требует проверки.</p>
+              <p>Индекс сравнивает содержание доступных учебных планов с выбранными интересами относительно других программ. Это не вероятность успеха или поступления и не профессиональная диагностика. {db2 ? profileMethod : "Часть предметных категорий определена автоматически и требует проверки."}</p>
               {data.programs.length > ranked.length ? <p>Для {formatCount(data.programs.length - ranked.length)} программ индекс не рассчитан из-за недостатка данных. Они доступны в полном списке предпочтений без оценки.</p> : null}
               <p>
-                Активный академический выпуск: {activeProfileSource(data)}. Индекс учитывает доли часов по интересам, формат занятий и небольшой штраф за нежелательные области. Назначения, помеченные для проверки, участвуют в расчёте.
-                Учтено {formatCount(ranked.length)} из {formatCount(data.programs.length)} программ. В {formatCount(data.totalCurriculumRows)} строках учебных планов назначена категория для {formatCount(data.assignedRows)} строк; Jev пометил {formatCount(data.reviewRows)} {russianPlural(data.reviewRows, ["назначение для проверки", "назначения для проверки", "назначений для проверки"])}.
-                {data.assignedRows < data.totalCurriculumRows ? ` Ещё ${formatCount(data.totalCurriculumRows - data.assignedRows)} строк не участвуют в профессиональном профиле: дополнительные и общие дисциплины учитываются отдельно.` : ""}
+                Активный академический выпуск: {activeProfileSource(data)}. Индекс учитывает доли {db2 && "учтённых "}часов по интересам, формат занятий и небольшой штраф за нежелательные области. Назначения, помеченные для проверки, участвуют в расчёте.
+                Учтено {formatCount(ranked.length)} из {formatCount(data.programs.length)} программ. В {formatCount(data.totalCurriculumRows)} строках учебных планов назначена категория для {formatCount(data.assignedRows)} строк; {db2 ? "правила по названиям дали" : "Jev пометил"} {formatCount(data.reviewRows)} {russianPlural(data.reviewRows, ["назначение для проверки", "назначения для проверки", "назначений для проверки"])}.
+                {data.unmappedRows !== undefined
+                  ? ` Для ${formatCount(data.unmappedRows)} строк не удалось определить категорию по названию или найти положительное значение часов. Исключено по правилам профиля ещё ${formatCount(data.totalCurriculumRows - data.assignedRows - data.unmappedRows)}.`
+                  : data.assignedRows < data.totalCurriculumRows ? ` Ещё ${formatCount(data.totalCurriculumRows - data.assignedRows)} строк не участвуют в профессиональном профиле: дополнительные и общие дисциплины учитываются отдельно.` : ""}
                 {data.unavailableProgramCount > 0 ? ` Для ${formatCount(data.unavailableProgramCount)} программ актуальный подтверждённый план недоступен.` : ""}
               </p>
             </details>
@@ -951,17 +1000,19 @@ export function ProfTestPage() {
           </section>
         ) : null}
 
-        {data && flow.phase === "results" && viewMode ? (
-          <PreferencesView
-            data={data}
-            flow={flow}
-            ranked={ranked}
-            hasSignal={hasRankingSignal}
-            categories={categoryByCode}
-            comparisonKeys={comparisonKeys}
-            onToggleComparison={toggleComparison}
-            onBack={closePreferences}
-          />
+        {preferencesData && flow.phase === "results" && viewMode ? (
+          <Activity mode={data ? "visible" : "hidden"}>
+            <PreferencesView
+              data={preferencesData}
+              flow={flow}
+              ranked={ranked}
+              hasSignal={hasRankingSignal}
+              categories={categoryByCode}
+              comparisonKeys={comparisonKeys}
+              onToggleComparison={toggleComparison}
+              onBack={closePreferences}
+            />
+          </Activity>
         ) : null}
       </main>
     </div>
@@ -1016,7 +1067,7 @@ function PairSide({ category, label }: { readonly category: SubjectCategory | un
   );
 }
 
-function RecommendationCard({
+export function RecommendationCard({
   item,
   rank,
   alternative = false,
@@ -1051,14 +1102,22 @@ function RecommendationCard({
     .filter((avoid) => avoid.share > 0)
     .sort((left, right) => right.share - left.share)
     .slice(0, 2);
-  const coverage = profile.totalHours > 0 ? Math.min(1, profile.assignedHours / profile.totalHours) : 0;
+  const matchNote = db2
+    ? "Доли тем рассчитаны по часам, учтённым в подборе."
+    : "В учебном плане есть выбранные тобой темы. Выше указана их доля в часах.";
+  const coverage = !db2 && profile.totalHours > 0 ? Math.min(1, profile.assignedHours / profile.totalHours) : 0;
   const sourceUrl = safeExternalUrl(profile.plan.document_url ?? profile.plan.study_plan_url ?? profile.plan.download_url);
   const activity = ACTIVITY_OPTIONS.find((option) => option.key === answers.activity);
-  const requirements = admissionState.status === "ready"
+  const directionRequirements = admissionState.status === "ready"
     ? admissionState.data.requirementsByDirection.get(program.direction_key) ?? []
     : [];
+  const campaign = db2 && admissionState.status === "ready" && admissionState.data.status === "ready"
+    ? admissionState.data : null;
+  const scoped = campaign ? profileRequirements(program, directionRequirements) : null;
+  const issue = campaign?.campaignIssue ?? scoped?.issue;
+  const requirements = scoped?.requirements ?? directionRequirements;
   const requirementsCount = requirements.length;
-  const scoreStatus = admissionState.status === "ready" && admissionState.data.status === "ready"
+  const scoreStatus = !issue && admissionState.status === "ready" && admissionState.data.status === "ready"
     ? admissionScoreStatus(requirements, applicantScores)
     : null;
   const admissionStatus = admissionState.status === "loading"
@@ -1097,13 +1156,19 @@ function RecommendationCard({
       <h3>{program.name || "Образовательная программа"}</h3>
       <p className={styles.recommendationDirection}><DepartmentList departments={programDepartments(program)} fallback={program.directionName ? "Кафедра не подтверждена" : "Направление не указано"} className={styles.recommendationDepartment} />{program.directionName ? <><span className={styles.recommendationDirectionDivider}> · </span>{program.directionName}</> : null}</p>
       <div className={styles.fitIndex}>
-        <div className={styles.fitIndexTop}><span>Индекс по учебному плану</span><strong>{Math.round(score)}<small> / 100</small></strong></div>
+        <div className={styles.fitIndexTop}><span>{db2 ? "Индекс по учтённым дисциплинам" : "Индекс по учебному плану"}</span><strong>{Math.round(score)}<small> / 100</small></strong></div>
         <div className={styles.fitIndexTrack} aria-hidden="true"><span style={{ width: `${Math.max(0, Math.min(100, score))}%` }} /></div>
       </div>
-      {profile.reviewRows > 0 ? <p className={styles.resultsMethodNote}>Категории для {formatCount(profile.reviewRows)} {russianPlural(profile.reviewRows, ["строки требуют", "строк требуют", "строк требуют"])} проверки.</p> : null}
+      {db2 ? (
+        <p className={styles.resultsMethodNote}>
+          В подборе учтено <strong>{formatCount(profile.assignedHours)} ч</strong> · {formatCount(profile.assignedRows)}
+          {profile.plan.item_count != null && ` из ${formatCount(profile.plan.item_count)}`} строк плана.
+          Категории определены по названиям (title-rules-v1) и требуют проверки.
+        </p>
+      ) : profile.reviewRows > 0 ? <p className={styles.resultsMethodNote}>Категории для {formatCount(profile.reviewRows)} {russianPlural(profile.reviewRows, ["строки требуют", "строк требуют", "строк требуют"])} проверки.</p> : null}
       {matches.length > 0 ? (
         <section className={styles.recommendationReasons}>
-          <h4>Интересы · доля часов</h4>
+          <h4>{db2 ? "Интересы · доля учтённых часов" : "Интересы · доля часов"}</h4>
           <div className={styles.reasonBars}>
             {matches.map((match) => (
                 <div className={styles.reasonBar} key={match.code}><div><span>{categories.has(match.code) ? categoryPresentation(categories.get(match.code)!).title : `Категория ${match.code}`}</span><strong>{percent(match.share)}</strong></div><span className={styles.reasonTrack} aria-hidden="true"><span style={{ width: `${Math.min(100, match.share * 100)}%` }} /></span></div>
@@ -1113,11 +1178,11 @@ function RecommendationCard({
       ) : null}
       <details className={styles.recommendationData}>
         <summary>Почему мне подходит программа?</summary>
-        <p>{matches.length ? "В учебном плане есть выбранные тобой темы. Выше указана их доля в часах." : "Прямых совпадений по интересам мало. Сравни содержание учебного плана со своими целями."}
-          {activity && activityFit !== null && " На формат «"+activity.title+"» приходится "+percent(profile.activityShares[activity.key])+" распределённых часов."}</p>
+        <p>{matches.length ? matchNote : "Прямых совпадений по интересам мало. Сравни содержание учебного плана со своими целями."}
+          {activity && activityFit !== null && " На формат «"+activity.title+"» приходится "+percent(profile.activityShares[activity.key])+" "+(db2 ? activityBasis : "распределённых часов")+"."}</p>
       {avoids.length > 0 ? (
         <section className={styles.recommendationReasons}>
-          <h4>Проверь нежелательные темы</h4>
+          <h4>{db2 ? "Нежелательные темы · доля учтённых часов" : "Проверь нежелательные темы"}</h4>
           <div className={styles.reasonChipList}>
             {avoids.map((avoid) => (
               <span className={`${styles.reasonChip} ${styles.avoidChip}`} key={avoid.code}>{categories.get(avoid.code)?.name ?? `Категория ${avoid.code}`} <strong>{percent(avoid.share)}</strong></span>
@@ -1126,15 +1191,17 @@ function RecommendationCard({
         </section>
       ) : null}
 
-        <p>
-        <strong>{formatCount(profile.totalHours)} ч</strong> в учебном плане · категория назначена для <strong>{percent(coverage)}</strong> указанных часов
-        {activityFit !== null && activity ? <><br />{activity.title}: {percent(profile.activityShares[activity.key])} распределённых часов</> : null}
-        {profile.reviewRows > 0 ? <><br />Jev пометил для проверки {formatCount(profile.reviewRows)} {russianPlural(profile.reviewRows, ["строку", "строки", "строк"])}; в индексе использовано опубликованное назначение.</> : null}
-        {profile.reviewRows === 0 && profile.assignedRows > 0 ? <><br />Все назначенные категории этого плана отмечены как классифицированные.</> : null}
-        {sourceUrl ? <><br /><a className={styles.sourceLink} href={sourceUrl} target="_blank" rel="noopener noreferrer">Оригинал учебного плана ↗</a></> : null}
-        </p>
-        <div><strong>{admissionStatus}</strong><p>{admissionNote}</p>
-        <Link viewTransition to={`/programs?direction=${encodeURIComponent(program.directionCode ?? "")}`}>Все условия направления ↗</Link>
+        {!db2 && <p>
+          <strong>{formatCount(profile.totalHours)} ч</strong> в учебном плане · категория назначена для <strong>{percent(coverage)}</strong> указанных часов
+          {activityFit !== null && activity ? <><br />{activity.title}: {percent(profile.activityShares[activity.key])} распределённых часов</> : null}
+          {profile.reviewRows > 0 ? <><br />Jev пометил для проверки {formatCount(profile.reviewRows)} {russianPlural(profile.reviewRows, ["строку", "строки", "строк"])}; в индексе использовано опубликованное назначение.</> : null}
+          {profile.reviewRows === 0 && profile.assignedRows > 0 ? <><br />Все назначенные категории этого плана отмечены как классифицированные.</> : null}
+        </p>}
+        {sourceUrl && <p><a className={styles.sourceLink} href={sourceUrl} target="_blank" rel="noopener noreferrer">Оригинал учебного плана ↗</a></p>}
+        <div><strong>{campaign?.year && `Приём ${campaign.year} · `}{issue ? "сверка недоступна" : admissionStatus}</strong>
+        <p>{issue ?? admissionNote}</p>
+        {campaign?.year && !issue && <p>{directionScopeNote}</p>}
+        <Link viewTransition to={academicCatalog(`direction=${encodeURIComponent(program.directionCode ?? "")}`)}>Все условия направления ↗</Link>
         </div>
       </details>
       <div className={styles.recommendationActions}>

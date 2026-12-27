@@ -9,6 +9,7 @@ from uuid import uuid4
 
 import psycopg
 import pytest
+from extension_approvals import approve_types
 from remediation_helpers import make_org
 from test_0512_isolation import _decision
 from test_0513_ingest import Intake
@@ -150,6 +151,7 @@ def test_cross_domain_typed_import_and_full_release(db):
     job = Intake(db)
     org = job.org
     _install(db, ITEM, ROOM)
+    approve_types(db, org, ITEM, ROOM)
     et, it, _rt, reader = _roles(org)
     items = _dataset(org)
     with (
@@ -257,6 +259,7 @@ def test_upgrade_partial_correction_and_historical_proof(db):
     oid = org["org_id"]
     et, it, _rt, reader = _roles(org)
     _install(db, ASSET)
+    approve_types(db, org, ASSET)
     start, end = date(2025, 1, 1), date(2028, 1, 1)
     spring, summer, fall = date(2026, 3, 1), date(2026, 6, 1), date(2026, 9, 1)
     original = _item(
@@ -283,6 +286,7 @@ def test_upgrade_partial_correction_and_historical_proof(db):
         assert frozen["coverage_report"]["evidence"]["predicate_fields"] == 2
 
         _install(db, _v2())
+        approve_types(db, org, _v2(), previous=1)
         assert writer.write([original])["asset"] == base
         with pytest.raises(psycopg.errors.CheckViolation, match="superseded_contract"):
             writer.write([replace(original, key="new-v1")])
@@ -398,6 +402,7 @@ def test_upgrade_partial_correction_and_historical_proof(db):
 def test_repeatable_read_cannot_write_from_a_stale_contract_or_branch(db, operation):
     org = make_org(db, "old-snapshot")
     _install(db, ASSET)
+    approve_types(db, org, ASSET)
     oid = org["org_id"]
     et = org["roles"]["editor"]["token"]
     prov = org["prov"]

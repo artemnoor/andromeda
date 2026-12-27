@@ -28,6 +28,10 @@ def register(metadata):
         UniqueConstraint("taxonomy_version_id", "id", name="taxonomy_category_taxonomy_version_id_id_key")
     )
 
+    t.append_constraint(
+        UniqueConstraint("taxonomy_version_id", "ordinal", name="taxonomy_position")
+    )
+
     t = metadata.tables["cls.taxonomy_version"]
     Index("cls_taxonomy_version_taxonomy_idx", t.c.taxonomy_id, t.c.status)
     t.append_constraint(
@@ -336,11 +340,11 @@ def register(metadata):
     Index(
         "document_number_scoped",
         t.c.issuer_kind,
-        text("COALESCE(issuer_id, '00000000-0000-0000-0000-000000000000'::uuid)"),
-        text("COALESCE(series, ''::text)"),
+        t.c.issuer_id,
+        t.c.series,
         t.c.document_number,
         unique=True,
-        postgresql_where=text("(document_number IS NOT NULL)"),
+        postgresql_where=text("(document_number IS NOT NULL AND series IS NOT NULL)"),
     )
 
     t = metadata.tables["prv.document_edition"]

@@ -23,9 +23,21 @@ from starlette.responses import (
 from starlette.routing import Route
 
 ROOT = Path(__file__).resolve().parent
-HOST = "studio.andromedabmstu.ru"
+DB2 = os.getenv("ANDROMEDA_DATA_MODE") == "db2"
+HOST = "studio.localhost" if DB2 else "studio.andromedabmstu.ru"
+PUBLIC_HOST = "localhost" if DB2 else "andromedabmstu.ru"
+SITE_URL = "https://localhost/" if DB2 else "https://andromedabmstu.ru/"
+if DB2 and "ANDROMEDA_DB2_WEB_PORT" in os.environ:
+    web_port = int(os.environ["ANDROMEDA_DB2_WEB_PORT"])
+    if not 1024 <= web_port <= 65535:
+        raise RuntimeError("Invalid local web port")
+    SITE_URL = f"http://127.0.0.1:{web_port}/"
 ADMIN_USERNAME = "admin"
-DEFAULT = json.loads((ROOT / "defaults.json").read_text(encoding="utf-8-sig"))
+DEFAULTS = ROOT.parents[2] / "frontend/src/shared/site-content/defaults.json" if DB2 else ROOT / "defaults.json"
+DEFAULT = json.loads(DEFAULTS.read_text(encoding="utf-8-sig"))
+if DB2:
+    copy = json.loads(DEFAULTS.with_name("db2.json").read_text(encoding="utf-8-sig"))
+    DEFAULT["footer"].update(copy["footer"])
 SECTIONS = {
     "comparison": "Пример сравнения",
     "guidance": "Индивидуальный подход",
@@ -87,7 +99,7 @@ class StudioBoundary(BaseHTTPMiddleware):
             return PlainTextResponse("Not found", 404)
         if (
             request.method not in ("GET", "HEAD")
-            and request.headers.get("origin") != f"https://{HOST}"
+            and request.headers.get("origin") != f"https://{request.url.netloc if DB2 else HOST}"
         ):
             return PlainTextResponse("Forbidden", 403)
         if (
@@ -204,6 +216,7 @@ class SiteContentView(BaseView):
                 "routes": ROUTES,
                 "revision": row["revision"],
                 "dirty": row["draft"] != row["published"],
+                "site_url": SITE_URL,
                 "undo": row["previous"] is not None,
                 "message": request.query_params.get("status", ""),
                 "error": error,
@@ -246,11 +259,12 @@ class SiteContentView(BaseView):
 
 
 def public_content(request):
-    if request.url.hostname != "andromedabmstu.ru":
+    if request.url.hostname != PUBLIC_HOST:
         return PlainTextResponse("Not found", 404)
-    return JSONResponse(
-        json.loads(state()["published"]), headers={"Cache-Control": "no-cache"}
-    )
+    headers = {"Cache-Control": "no-cache"}
+    if DB2:
+        headers.update({"Cache-Control": "no-store", "X-Site-Content": "studio-db2"})
+    return JSONResponse(json.loads(state()["published"]), headers=headers)
 
 
 def editor_script(request):
@@ -258,6 +272,9 @@ def editor_script(request):
 
 
 def create_app():
+    mode = os.getenv("ANDROMEDA_DATA_MODE", "db1")
+    if mode not in {"db1", "db2"} or (mode == "db2") != DB2:
+        raise RuntimeError("Invalid ANDROMEDA_DATA_MODE")
     with database() as db:
         db.execute(
             "CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY CHECK(id=1), "
@@ -276,7 +293,13 @@ def create_app():
             Route("/data/site-content.json", public_content),
         ],
     )
-    engine = academic_engine(secret("academic-password"))
+    if mode == "db1":
+        engine = academic_engine(secret("academic-password"))
+    else:
+        # SQLAdmin still requires an engine for its non-academic BaseView.
+        from sqlalchemy import create_engine
+
+        engine = create_engine("sqlite://")
     admin = StudioAdmin(
         app,
         engine,
@@ -295,5 +318,6 @@ def create_app():
         link["to"]: link["label"] for link in links
     }
     admin.add_view(SiteContentView)
-    register_academic_views(admin, engine)
+    if mode == "db1":
+        register_academic_views(admin, engine)
     return app

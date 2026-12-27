@@ -1,3 +1,4 @@
+import { academic, db2, requireDB2 } from "./mode";
 import createClient from "openapi-fetch";
 import type { components, paths } from "./schema";
 
@@ -8,9 +9,14 @@ const REQUEST_TIMEOUT_MS = 15_000;
 const client = createClient<paths>({
   // Empty means same-origin `/api/v1`, which the local Vite proxy forwards to FastAPI.
   // Set VITE_API_BASE_URL to an API origin (without `/api/v1`) for a separate origin.
-  baseUrl: (import.meta.env.SSR
+  baseUrl: db2 ? "" : (import.meta.env.SSR
     ? process.env.SEO_API_ORIGIN ?? "https://andromedabmstu.ru"
     : import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/$/, ""),
+});
+
+if (db2) client.use({
+  onRequest: ({ request }) => new Request(request, { cache: "no-store", redirect: "error", credentials: "omit" }),
+  onResponse: ({ response }) => requireDB2(response),
 });
 
 export type ApiSchemas = components["schemas"];
@@ -334,6 +340,7 @@ export async function getActiveRelease(signal?: AbortSignal): Promise<ActiveRele
   const release = await request("/api/v1/release", (requestSignal) => (
     client.GET("/api/v1/release", { signal: requestSignal })
   ), signal);
+  if (db2) academic.verify(release);
   pinRelease(release.release_key);
   return release;
 }
@@ -608,7 +615,7 @@ export function assertSingleRelease(
 
 export async function loadCatalog(signal?: AbortSignal): Promise<CatalogSnapshot> {
   const release = await getActiveRelease(signal);
-  const cached = verifiedCatalogSnapshot;
+  const cached = db2 ? null : verifiedCatalogSnapshot;
   if (cached?.release.release_key === release.release_key) {
     assertSingleRelease(release.release_key, cached.programs, cached.directions, cached.departments);
     // A cached snapshot is still bracketed by active-release reads. The source
@@ -637,6 +644,6 @@ export async function loadCatalog(signal?: AbortSignal): Promise<CatalogSnapshot
   });
 
   const snapshot = { release, programs, directions, departments };
-  verifiedCatalogSnapshot = snapshot;
+  if (!db2) verifiedCatalogSnapshot = snapshot;
   return snapshot;
 }

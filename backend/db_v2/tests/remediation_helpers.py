@@ -216,17 +216,18 @@ def add_full_dataset(db, org: dict, *, label: str = "ds",
             artifact_sha = admin.execute(
                 "SELECT sha256 FROM prv.source_artifact WHERE id=%s::uuid", (prov["artifact_id"],)
             ).fetchone()[0]
-        tv_id = editor_conn.execute(
-            """SELECT cls.create_taxonomy_version(%s,%s::uuid,%s::uuid,'v1',%s,clock_timestamp(),
-                'published',NULL,NULL,false,false,NULL,%s::uuid,%s::uuid,%s)""",
-            (tok, org_id, tax_id, artifact_sha, obs, dec,
-             f"{label}-tv-{secrets.token_hex(3)}"),
-        ).fetchone()[0]
-        tc_id = editor_conn.execute(
-            """SELECT cls.create_taxonomy_category(%s,%s::uuid,%s::uuid,'CAT-1','Category One',
-                'Definition one',1,NULL,%s::uuid,%s::uuid,%s)""",
-            (tok, org_id, tv_id, obs, dec, f"{label}-tc-{secrets.token_hex(3)}"),
-        ).fetchone()[0]
+        with editor_conn.transaction():
+            tv_id = editor_conn.execute(
+                """SELECT cls.create_taxonomy_version(%s,%s::uuid,%s::uuid,'v1',%s,clock_timestamp(),
+                    'published',NULL,NULL,false,false,NULL,%s::uuid,%s::uuid,%s)""",
+                (tok, org_id, tax_id, artifact_sha, obs, dec,
+                 f"{label}-tv-{secrets.token_hex(3)}"),
+            ).fetchone()[0]
+            tc_id = editor_conn.execute(
+                """SELECT cls.create_taxonomy_category(%s,%s::uuid,%s::uuid,'CAT-1','Category One',
+                    'Definition one',1,NULL,%s::uuid,%s::uuid,%s)""",
+                (tok, org_id, tv_id, obs, dec, f"{label}-tc-{secrets.token_hex(3)}"),
+            ).fetchone()[0]
         out["taxonomy"] = {"taxonomy_id": str(tax_id), "version_id": str(tv_id), "category_id": str(tc_id)}
         out["components"].append(("taxonomy_version", str(tv_id)))
         out["components"].append(("taxonomy_category", str(tc_id)))

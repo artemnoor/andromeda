@@ -6,7 +6,7 @@ import json
 import secrets
 
 import psycopg
-from helpers import run_migrations
+from helpers import EXPECTED_HEAD, run_migrations
 
 from andromeda_db2.config import ROLE_OWNER
 
@@ -88,7 +88,7 @@ def test_clean_deploy_reproducible_schema_and_repeat_migration(template_cluster)
                 versions = [r[0] for r in conn.execute(
                     "SELECT version_num FROM db2_meta.alembic_version_db2 ORDER BY version_num"
                 ).fetchall()]
-                assert versions == ["0024_curriculum"], versions
+                assert versions == [EXPECTED_HEAD], versions
                 # app roles have no direct table privileges; PUBLIC has no function execute
                 leaked = conn.execute(
                     """
@@ -110,3 +110,101 @@ def test_clean_deploy_reproducible_schema_and_repeat_migration(template_cluster)
         for name in names:
             with psycopg.connect(admin_postgres, autocommit=True) as admin:
                 admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+
+def test_disposable_sandbox_waits_for_inherited_logs(tmp_path):
+    import os
+    import tempfile
+    from pathlib import Path
+    from threading import Timer
+
+    import pytest
+
+    from andromeda_db2.sandbox import Sandbox, _wait_for_log_writers
+
+    # Always exercise real init/stop/removal, including an immediate restart.
+    with tempfile.TemporaryDirectory(dir=tmp_path) as directory:
+        box = Sandbox(Path(directory) / "fixture", creating=True)
+        try:
+            box.init_cluster()
+            box.stop()
+            if os.name == "nt":
+                # Deterministically hold another launcher's writable handle.
+                with (box.home / "control.log").open("ab") as writer:
+                    with pytest.raises(PermissionError) as busy:
+                        _wait_for_log_writers(box.home / "control.log", timeout=0)
+                    assert busy.value.winerror == 32
+                    timer = Timer(0.2, writer.close)
+                    timer.start()
+                    try:
+                        _wait_for_log_writers(box.home / "control.log")
+                        assert writer.closed
+                    finally:
+                        timer.join()
+            box.start()
+        finally:
+            box.stop()
+        assert not (box.pg / "postmaster.pid").exists()
+    assert not Path(directory).exists()
+
+
+def test_shutdown_waits_for_the_local_listener():
+    import socket
+    from threading import Timer
+
+    import pytest
+
+    from andromeda_db2.sandbox.runtime import check_port, wait_port_release
+
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        listener.listen()
+        with pytest.raises(RuntimeError, match="still occupied"):
+            wait_port_release(port, timeout=0)
+        # A timeout is a failure, never an instruction to stop the other user.
+        with pytest.raises(OSError):
+            check_port(port)
+        timer = Timer(0.1, listener.close)
+        timer.start()
+        try:
+            wait_port_release(port)
+            check_port(port)
+        finally:
+            timer.join()
+
+
+def test_shutdown_reuses_the_same_port_after_interrupted_service(tmp_path):
+    import sys
+    import time
+
+    import pytest
+
+    from andromeda_db2.sandbox import reserve_port
+    from andromeda_db2.sandbox.runtime import check_port, child, local_env
+
+    port = reserve_port()
+    code = """
+import socket, sys, time
+from pathlib import Path
+listener = socket.socket()
+listener.bind(("127.0.0.1", int(sys.argv[1])))
+listener.listen()
+Path(sys.argv[2]).touch()
+time.sleep(30)
+"""
+    for run in range(3):
+        ready = tmp_path / f"ready-{run}"
+        cmd = [sys.executable, "-BI", "-c", code, str(port), str(ready)]
+        with pytest.raises(InterruptedError, match="test interruption"), child(
+            cmd, tmp_path, local_env(), tmp_path / "listener.log", listener=port
+        ) as proc:
+            deadline = time.monotonic() + 10
+            while not ready.exists():
+                assert proc.poll() is None and time.monotonic() < deadline
+                time.sleep(0.01)
+            with pytest.raises(OSError):
+                check_port(port)
+            raise InterruptedError("test interruption")
+        assert proc.poll() is not None
+        check_port(port)

@@ -9,6 +9,7 @@ from uuid import uuid4
 
 import pytest
 from auth_helpers import seed_provenance
+from extension_approvals import approve_types
 from remediation_helpers import make_org
 from test_0513_extensions import _publish, _roles
 from test_0513_layout import DATA, KEYS, LAYOUT, LIBRARY, SCHEMA
@@ -279,6 +280,7 @@ def _publish_library(db, tmp_path):
     ):
         writer = Writer(oid, e, eid, i, iid)
         original = install(initial)
+        approve_types(db, org, *initial.contracts)
         rows = initial.read(*DATA, layout=LAYOUT, evidence=evidence(KEYS))
         prior = writer.write(rows)
         old_type = next(c for c in initial.contracts if c.kind == "ext_volume")
@@ -286,6 +288,7 @@ def _publish_library(db, tmp_path):
         old = _publish(e, r, org, old_type, "before", day)["release_id"]
         frozen = pub.read_release(reader, rid, old, exact=True)
         assert original.items() <= install(latest).items()
+        approve_types(db, org, new)
         assert writer.write(rows) == prior
         added = latest.read(
             TABLE,

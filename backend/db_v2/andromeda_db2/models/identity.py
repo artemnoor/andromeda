@@ -139,7 +139,7 @@ class AcceptedFact(Base):
     value_type = Column(Text, nullable=False)
     value_digest = Column(CHAR(64), nullable=False)
     schema_version = Column(Text, nullable=False, server_default=text("'1'"))
-    canonicalization_version = Column(Text, nullable=False, server_default=text("'1'"))
+    canonicalization_version = Column(Text, nullable=False, server_default=text("'2'"))
     decision_id = Column(UUID(as_uuid=True), ForeignKey("gov.editorial_decision.id"), nullable=False)
     policy_ref = Column(Text)
     status = Column(Text, nullable=False, server_default=text("'accepted'"))

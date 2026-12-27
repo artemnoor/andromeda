@@ -1,7 +1,10 @@
 import type { ApiSchemas } from "@/shared/api/client";
 import type { CatalogProgram } from "./model";
 import { safeExternalUrl } from "./model";
-import { requirementMatchesProgramScope } from "./admission-requirement-scope";
+import { minimumLabel, requirementApplicantCategory, requirementIdentity, scopedRequirements } from "./admission-requirement-scope";
+import { admissionCampaign } from "./admission-campaign";
+import { db2 } from "@/shared/api/mode";
+import type { SeatReview } from "./seat-review";
 
 type CampaignDto = ApiSchemas["AdmissionCampaignRecord"];
 type OfferingDto = ApiSchemas["AdmissionOfferingRecord"];
@@ -16,6 +19,7 @@ type TuitionDto = ApiSchemas["TuitionRecord"];
 const OFFICIAL_ORDER_LIST_URL = "https://priem.bmstu.ru/list/orders";
 
 export interface ProgramAdmissionData {
+  readonly seatReviews?: Partial<Record<"budget" | "paid", SeatReview>>;
   readonly releaseKey: string;
   readonly campaigns: readonly CampaignDto[];
   readonly offerings: readonly OfferingDto[];
@@ -29,6 +33,7 @@ export interface ProgramAdmissionData {
 }
 
 export interface AdmissionMetric {
+  readonly review?: SeatReview;
   readonly label: string;
   readonly value: string;
   readonly note: string | null;
@@ -253,6 +258,8 @@ function scopeLabel(value: string | null | undefined): string {
   if (value === "department") return "кафедра";
   if (value === "offering") return "предложение приёма";
   if (value === "direction_and_target_organization") return "направление и организация";
+  if (db2 && value === "competition_pool") return "конкурсный пул";
+  if (db2 && value !== "direction") return "область не указана";
   return "направление";
 }
 
@@ -295,7 +302,7 @@ function relatedUnresolvedOfferings(
   ));
 }
 
-function selectRelatedPools(
+export function selectRelatedPools(
   program: CatalogProgram,
   pools: readonly PoolDto[],
   offerings: readonly OfferingDto[],
@@ -312,6 +319,10 @@ function selectRelatedPools(
   if (exact.length) {
     const shared = offerings.some((offering) => exactOfferingKeys.has(offering.external_key)
       && (offering.shared_program_keys?.length ?? 0) > 1);
+    if (db2) {
+      const scopes = [...new Set(exact.map(pool => scopeLabel(pool.scope_level)))];
+      return { rows: exact, label: scopes.join(", ") + (shared ? " · для нескольких программ" : ""), unresolved: false };
+    }
     return { rows: exact, label: shared ? "единый приёмный план для нескольких программ" : "предложение приёма, связанное с программой", unresolved: false };
   }
 
@@ -356,6 +367,10 @@ function requirementExpression(
 ): string {
   if (node.kind === "leaf") {
     const name = subjectLabel(node.subject_name || node.subject_code || "Предмет не указан");
+    if (db2) {
+      const minimum = minimumLabel(node.minimum_score);
+      return minimum === null ? name + " · минимум не указан" : name + " от " + minimum;
+    }
     const score = toNumber(node.minimum_score);
     return score === null ? name : `${name} от ${numberText(score)}`;
   }
@@ -382,16 +397,6 @@ function requirementCategory(node: RequirementNode): string {
     return "Тип условия не указан";
   }
   return node.operator === "AND" ? "Все условия" : node.operator === "OR" ? "Альтернативные условия" : "Выбор по условию";
-}
-
-function requirementApplicantCategory(value: string | null | undefined): string | null {
-  const text = value?.trim().replace(/\s+/gu, " ");
-  if (!text) return null;
-  // Legacy extraction captured the PDF page/table context here, including
-  // unrelated directions. It is provenance, not an applicant category.
-  if (/\d{2}\.\d{2}\.\d{2}/u.test(text)
-    || /приложение\s*\d|минимально\s*необходимые\s*баллы|код\s*нп/iu.test(text)) return null;
-  return text;
 }
 
 function statisticDepartmentMatch(statistic: StatisticDto, departmentCode: string | null): boolean {
@@ -440,14 +445,26 @@ function unresolvedSeatFacts(
   return facts;
 }
 
-function metricValue(pools: readonly PoolDto[]): { value: string; note: string | null } {
+function metricValue(pools: readonly PoolDto[]): Pick<AdmissionMetric, "value" | "note" | "numericValue"> {
   if (!pools.length) return { value: "—", note: null };
   const values = pools.map((pool) => toNumber(pool.places));
   const known = values.filter((value): value is number => value !== null);
+  // V1 exposes pool capacities, without proof of completeness or disjointness.
+  // Even a single capacity cannot populate a program total or its chart.
+  if (db2 && known.length) {
+    if (pools.length > 1) return {
+      value: "Общая сумма не подтверждена",
+      note: `Вместимость указана для ${known.length} из ${pools.length} пулов. Пулы могут пересекаться.`,
+    };
+    return {
+      value: `Вместимость пула · ${placeText(known[0] ?? null)}`,
+      note: "Число мест, выделенных программе, не подтверждено.",
+    };
+  }
   const conflicts = [...new Set(pools.flatMap(poolSourceRows))].sort((a, b) => a - b);
-  if (known.length === values.length) {
+  if (!db2 && known.length === values.length) {
     const total = known.reduce((sum, value) => sum + value, 0);
-    return { value: placeText(total), note: null };
+    return { value: placeText(total), note: null, numericValue: total };
   }
   if (known.length === 0 && conflicts.length > 1) {
     return {
@@ -550,11 +567,9 @@ function campaignStatisticMatchesProgram(statistic: StatisticDto, program: Catal
 }
 
 export function buildAdmissionSummary(program: CatalogProgram, data: ProgramAdmissionData): AdmissionSummary {
-  const campaign = data.campaigns
-    .filter((item) => item.campaign_kind === "admission")
-    .sort((left, right) => right.year - left.year)[0];
+  const { campaign, issue } = admissionCampaign(data.campaigns);
   const year = campaign?.year ?? null;
-  const campaignPools = data.pools.filter((pool) => !campaign || pool.campaign_key === campaign.external_key);
+  const campaignPools = data.pools.filter((pool) => campaign ? pool.campaign_key === campaign.external_key : !db2);
   const selectedPools = selectRelatedPools(program, campaignPools, data.offerings);
   const seats = ([
     ["budget", "Бюджет · по приёмному плану"],
@@ -562,13 +577,14 @@ export function buildAdmissionSummary(program: CatalogProgram, data: ProgramAdmi
   ] as const).map(([funding, label]) => {
     const rows = selectedPools.rows.filter((pool) => pool.funding_type === funding);
     const metric = metricValue(rows);
+    const sources = new Set(rows.map(sourceUrl));
     return {
-      label,
+      label: db2 ? fundingLabel(funding) + " · общий конкурс" : label,
       value: metric.value,
       note: metric.note,
-      sourceUrl: rows.map(sourceUrl).find(Boolean) ?? null,
-      numericValue: rows.length && rows.every((row) => toNumber(row.places) !== null)
-        ? rows.reduce((sum, row) => sum + (toNumber(row.places) ?? 0), 0) : null,
+      ...(db2 && data.seatReviews?.[funding] && { review: data.seatReviews[funding] }),
+      sourceUrl: db2 && sources.size > 1 ? null : [...sources].find(Boolean) ?? null,
+      numericValue: metric.numericValue ?? null,
     };
   });
 
@@ -596,12 +612,13 @@ export function buildAdmissionSummary(program: CatalogProgram, data: ProgramAdmi
     sourceUrls: Set<string>;
     sourceRecordCount: number;
   }>();
-  for (const requirement of data.requirements.filter((item) => item.direction_key === program.direction_key
-    && requirementMatchesProgramScope(item, program))) {
+  const scoped = scopedRequirements(program, db2
+    ? data.requirements.filter(row => campaign && row.campaign_key === campaign.external_key) : data.requirements);
+  for (const requirement of scoped.requirements) {
     const applicantCategory = requirementApplicantCategory(requirement.applicant_category);
     const category = `${requirementCategory(requirement.root)}${applicantCategory ? ` · ${applicantCategory}` : ""}`;
     const text = requirementExpression(requirement.root);
-    const groupKey = `${category}\u0000${text}`;
+    const groupKey = db2 ? requirementIdentity(requirement) : `${category}\u0000${text}`;
     const group = requirementGroups.get(groupKey) ?? {
       category,
       text,
@@ -625,7 +642,7 @@ export function buildAdmissionSummary(program: CatalogProgram, data: ProgramAdmi
     offering.study_form ? `Форма обучения: ${offering.study_form}` : "Форма обучения: не указана",
     offering.study_duration_label ? `Срок обучения: ${offering.study_duration_label}` : "",
     offering.language ? `Язык обучения: ${offering.language}` : "",
-    offering.places_total != null ? `Мест по предложению: ${numberText(offering.places_total)}` : "",
+    !db2 && offering.places_total != null ? `Мест по предложению: ${numberText(offering.places_total)}` : "",
   ]).filter(Boolean))];
 
   const tuitionFacts = data.tuition
@@ -791,7 +808,7 @@ export function buildAdmissionSummary(program: CatalogProgram, data: ProgramAdmi
         sourceUrl: sourceUrl(statistic),
       })),
     requirements,
-    requirementsNote: requirements.length
+    requirementsNote: db2 && !requirements.length ? issue ?? scoped.issue : requirements.length
       ? `Требования опубликованы на уровне направления ${program.directionCode ?? "без указанного кода"}; источник не связывает их с конкретным профилем. Полностью совпадающие наборы объединены, различающиеся условия показаны отдельно.`
       : null,
     offers,

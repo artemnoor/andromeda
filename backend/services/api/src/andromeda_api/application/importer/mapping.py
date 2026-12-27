@@ -314,7 +314,6 @@ class _Projection:
         self.unresolved: Counter[str] = Counter()
         self.typed_relation_counts: Counter[str] = Counter()
         self.requirement_operator_counts: Counter[str] = Counter()
-        self.row_lookup: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
         self.manual_review_records: dict[str, dict[str, str]] = {}
         self.curriculum_provenance_inheritance: Counter[str] = Counter()
 
@@ -347,16 +346,6 @@ class _Projection:
                 self.dataset_target_ids[source_dataset][source_record_key] = target
             elif original_target != target:
                 self.dataset_extra_target_ids[source_dataset][source_record_key].append(target)
-            original_record = next(
-                (
-                    record
-                    for _, record in self.datasets.get(source_dataset, [])
-                    if record.get("external_key") == source_record_key
-                ),
-                None,
-            )
-            if original_record is not None:
-                self.row_lookup[source_dataset][source_record_key] = original_record
         return row_id
 
     def alias(self, table_name: str, alias_key: str | None, row_id: UUID) -> None:
@@ -1217,7 +1206,6 @@ class _Projection:
                 source_dataset="relationships.jsonl",
                 source_record_key=record["external_key"],
             )
-            self.row_lookup["relationships.jsonl"][record["external_key"]] = record
 
         pair_ids: dict[tuple[str, str, str], UUID] = {}
         typed_requirement_pairs: dict[tuple[str, str], UUID] = {}

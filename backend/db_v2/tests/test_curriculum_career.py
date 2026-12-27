@@ -6,6 +6,7 @@ from hashlib import sha256
 from itertools import permutations
 
 import pytest
+from helpers import EXPECTED_HEAD
 from psycopg.errors import CheckViolation
 
 from andromeda_db2.curriculum import XLSX, BinarySource, CurriculumClient
@@ -377,7 +378,7 @@ def test_populated_0023_upgrade_preserves_existing_rows(template_cluster):
                 connection.execute(
                     "SELECT version_num FROM db2_meta.alembic_version_db2"
                 ).fetchone()[0]
-                == "0024_curriculum"
+                == EXPECTED_HEAD
             )
             assert (
                 connection.execute("SELECT count(*) FROM cur.edition").fetchone()[0]

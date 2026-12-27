@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 
 import psycopg
 import pytest
+from extension_approvals import approve_types
 from psycopg.rows import dict_row
 from remediation_helpers import add_full_dataset, make_org
 from test_0512_isolation import _decision
@@ -84,6 +85,7 @@ def test_typed_delivery_and_publication_keep_application_row_factory(db):
         owner.row_factory = dict_row
         owner.execute("SET LOCAL ROLE andromeda_db2_owner")
         assert ASSET.install(owner)
+    approve_types(db, org, ASSET)
     with (
         db.connect("importer", autocommit=True) as i,
         db.connect("editor", autocommit=True) as e,

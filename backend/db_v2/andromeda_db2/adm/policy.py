@@ -1,8 +1,9 @@
 """Policy queries over independently approved versioned inputs."""
 
+import re
 from collections import defaultdict
-from datetime import timedelta
-from decimal import Decimal
+from datetime import date, datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from functools import cmp_to_key
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -22,31 +23,43 @@ def achievement_points(rules, facts, *, cap):
             not isinstance(code, str)
             or not code
             or code in codes
-            or group is not None and (not isinstance(group, str) or not group)
+            or group is not None
+            and (not isinstance(group, str) or not group)
             or type(points) is not int
             or points < 0
         ):
             raise ValueError("invalid_achievement_rule")
         codes.add(code)
         groups[(group is None, code if group is None else group)].append((code, points))
-    if set(facts) - codes or any(flag is not None and type(flag) is not bool for flag in facts.values()):
+    if set(facts) - codes or any(
+        flag is not None and type(flag) is not bool for flag in facts.values()
+    ):
         raise ValueError("invalid_achievement_evidence")
     lower = upper = 0
     details = []
     for group, items in sorted(groups.items()):
-        certain = max((points for code, points in items if facts.get(code) is True), default=0)
-        possible = max((points for code, points in items if facts.get(code) is not False), default=0)
+        certain = max(
+            (points for code, points in items if facts.get(code) is True), default=0
+        )
+        possible = max(
+            (points for code, points in items if facts.get(code) is not False),
+            default=0,
+        )
         lower += certain
         upper += possible
-        details.append({
-            "mode": "single" if group[0] else "maximum",
-            "key": group[1],
-            "lower_bound": certain,
-            "upper_bound": possible,
-            "winning_codes": sorted(
-                code for code, points in items if facts.get(code) is True and points == certain
-            ),
-        })
+        details.append(
+            {
+                "mode": "single" if group[0] else "maximum",
+                "key": group[1],
+                "lower_bound": certain,
+                "upper_bound": possible,
+                "winning_codes": sorted(
+                    code
+                    for code, points in items
+                    if facts.get(code) is True and points == certain
+                ),
+            }
+        )
     lower, upper = min(cap, lower), min(cap, upper)
     return {
         "status": "known" if lower == upper else "indeterminate",
@@ -72,9 +85,23 @@ def quote(rows, *, scope, valid_on, known_at):
         "indexation",
         "bound",
     }
+
+    def valid_scope(fields):
+        if not isinstance(fields, dict) or set(fields) != required:
+            return False
+        for key, value in fields.items():
+            if key in {"course", "year"} and type(value) is int and value > 0:
+                continue
+            if not isinstance(value, str) or not value.strip():
+                return False
+            if key == "year" and not re.fullmatch(r"[1-9][0-9]{3}", value):
+                return False
+        return bool(re.fullmatch(r"[A-Z]{3}", fields["currency"]))
+
     if (
-        set(scope) != required
-        or any(v is None or v == "" for v in scope.values())
+        not valid_scope(scope)
+        or type(valid_on) is not date
+        or not isinstance(known_at, datetime)
         or known_at.utcoffset() is None
     ):
         return {"status": "invalid_context"}
@@ -82,6 +109,7 @@ def quote(rows, *, scope, valid_on, known_at):
         r
         for r in rows
         if r["scope"] == scope
+        and valid_scope(r["scope"])
         and r["from"] <= valid_on < r["to"]
         and r["recorded"] <= known_at
         and (r["retired"] is None or known_at < r["retired"])
@@ -93,6 +121,22 @@ def quote(rows, *, scope, valid_on, known_at):
     row = candidates[0]
     if not row.get("evidence") or not row.get("decision"):
         return {"status": "unverified"}
+    # Legacy rows carry prior approval as a precondition. An explicit
+    # contrary review must win even if the source quotes a precise amount.
+    review = row.get("review_status", row.get("status", "accepted"))
+    if (
+        not isinstance(review, str)
+        or review not in {"accepted", "unverified", "disputed", "retracted"}
+        or ("status" in row and row["status"] != review)
+    ):
+        raise ValueError("invalid_price_review")
+    if review != "accepted":
+        return {
+            "status": review,
+            "reason": "statement_review",
+            "evidence": row["evidence"],
+            "decision": row["decision"],
+        }
     if row["state"] != "known":
         if row.get("amount") is not None or row["state"] not in {
             "not_stated",
@@ -104,7 +148,12 @@ def quote(rows, *, scope, valid_on, known_at):
         return {"status": row["state"], "reason": "statement_state"}
     if not isinstance(row["amount"], (str, Decimal)):
         raise TypeError("invalid_price")
-    value = Decimal(row["amount"])
+    if isinstance(row["amount"],str) and ("_" in row["amount"] or not row["amount"].isascii()):
+        raise ValueError("invalid_price")
+    try:
+        value = Decimal(row["amount"])
+    except InvalidOperation as exc:
+        raise ValueError("invalid_price") from exc
     if not value.is_finite() or value < 0:
         raise ValueError("invalid_price")
     return {

@@ -1,6 +1,7 @@
 import {
   AcademicApiContractError,
   assertSingleRelease,
+  getActiveRelease,
   getCampaignCalendar,
   getCampaignOfferings,
   getCampaigns,
@@ -21,6 +22,9 @@ import {
 } from "@/shared/api/client";
 import type { CatalogProgram } from "./model";
 import type { ProgramAdmissionData } from "./admission-model";
+import { admissionCampaign } from "./admission-campaign";
+import { reviewAdmissions } from "./seat-review";
+import { db2 } from "@/shared/api/mode";
 
 interface CampaignData {
   readonly offerings: AcademicCollection<AdmissionOfferingDto>;
@@ -217,9 +221,7 @@ export async function getProgramAdmission(
   const key = releaseCacheKey(expectedReleaseKey, program.external_key);
   const result = await cached(programCache, key, signal, async (requestSignal) => {
     const campaigns = await campaignsFor(expectedReleaseKey, requestSignal);
-    const campaign = campaigns.items
-      .filter((item) => item.campaign_kind === "admission")
-      .sort((left, right) => right.year - left.year)[0];
+    const { campaign } = admissionCampaign(campaigns.items);
     if (!campaign) {
       const noCampaignData = {
         releaseKey: campaigns.releaseKey,
@@ -267,8 +269,14 @@ export async function getProgramAdmission(
       tuition: direction?.tuition.items ?? [],
     };
     if (!releaseKey) throw new AcademicApiContractError("Admission data is missing its academic release identity.");
+    if (db2) return { ...result, seatReviews: await reviewAdmissions(program, campaign, result, requestSignal) };
     return result;
   });
+  if (db2) {
+    // Fulfilled caches are immutable, but the publication can be withdrawn.
+    const active = await getActiveRelease(signal);
+    assertSingleRelease(expectedReleaseKey, { releaseKey: active.release_key, label: "current admission release" });
+  }
   assertSingleRelease(expectedReleaseKey, {
     releaseKey: result.releaseKey,
     label: `admission data for ${program.external_key}`,

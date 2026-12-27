@@ -2,15 +2,16 @@ import { Favorite, recordVisit } from "@/features/catalog/library";
 import { useEffect, useState, type CSSProperties } from "react";
 import { Link, isRouteErrorResponse, useLocation, useRevalidator, useRouteError } from "react-router";
 import { ArrowLeft, ArrowUpRight, Clock3, GraduationCap, Layers3, Wallet } from "lucide-react";
-import type { Route } from "./+types/program-detail";
+import type { ClientLoaderFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { AndromedaHeader } from "@/widgets/andromeda-navigation/andromeda-header";
 import { loadCatalog } from "@/shared/api/client";
+import { academicCatalog } from "@/features/catalog/academic-catalog";
 import { programPath } from "@/features/catalog/program-path";
 import { ProgramDonut } from "@/features/catalog/program-donut";
 import { loadProgramComparison } from "@/features/comparison/api";
 import { AdmissionExams, AdmissionFreshness, RelatedAdmissionPlaces } from "@/features/catalog/admission-facts";
 import { ENROLLMENT_ROWS, SCORE_ROWS, enrollmentCell, scoreCell } from "@/features/catalog/admission-table-model";
-import { colorFor, formatMetric } from "@/features/comparison/presentation";
+import { colorFor, formatMetric, percentage } from "@/features/comparison/presentation";
 import { resolveStudyDuration, safeExternalUrl } from "@/features/catalog/model";
 import { publicSourceUrl } from "@/shared/links/public-source-url";
 import { comparisonSelection, useHydrated, useIsCompared } from "@/shared/browser-state/hooks";
@@ -21,7 +22,8 @@ import { SITE_ORIGIN } from "@/shared/seo";
 import styles from "@/features/catalog/program-detail.module.css";
 import { NotFoundPage } from "@/shared/ui/not-found-page";
 
-async function programData(request: Request, slug: string) {
+async function programData(request: Request, slug: string | undefined) {
+  if (!slug) throw new Response(null, { status: 404 });
   const catalog = await loadCatalog(request.signal);
   const record = catalog.programs.items.find((program) => programPath(program) === `/programs/${slug}`);
   if (!record) throw new Response("Программа не найдена", { status: 404 });
@@ -40,17 +42,17 @@ async function programData(request: Request, slug: string) {
   };
 }
 
-export async function loader({ request, params }: Route.LoaderArgs) {
+export async function loader({ request, params }: LoaderFunctionArgs) {
   return programData(request, params.slug);
 }
-export async function clientLoader({ request, params }: Route.ClientLoaderArgs) {
+export async function clientLoader({ request, params }: ClientLoaderFunctionArgs) {
   return programData(request, params.slug);
 }
 // Prerendered HTML can be older than the active release. Keep it for the first
 // paint and SEO, then re-read the same route data once the browser hydrates.
 clientLoader.hydrate = true as const;
 
-export function meta({ data }: Route.MetaArgs) {
+export function meta({ data }: { data?: Awaited<ReturnType<typeof programData>> | undefined }) {
   if (!data) return [{ title: "Программа не найдена — Андромеда" }];
   const { program } = data;
   const title = `${program.name} — ${program.code} · Андромеда`;
@@ -78,13 +80,16 @@ function Source({ href }: { href?: string | null | undefined }) {
 
 const number = (value: number) => new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 1 }).format(value);
 
-export default function ProgramDetail({ loaderData }: Route.ComponentProps) {
+const categoryShare = (hours: number, total: number) => import.meta.env.VITE_ANDROMEDA_DB2 === "1"
+  ? percentage(hours, total) : `${number(hours / total * 100)}%`;
+
+export default function ProgramDetail({ loaderData }: { loaderData: Awaited<ReturnType<typeof programData>> }) {
   const { program, summary, curriculum, duration, degree } = loaderData;
   useEffect(() => recordVisit(program.external_key), [program.external_key]);
   const location = useLocation();
   const hydrated = useHydrated();
   const catalogSearch: unknown = location.state?.catalogSearch;
-  const back = hydrated && typeof catalogSearch === "string" && catalogSearch.startsWith("?") ? `/programs${catalogSearch}` : "/programs";
+  const back = academicCatalog(hydrated && typeof catalogSearch === "string" && catalogSearch.startsWith("?") ? catalogSearch : "");
   const selected = useIsCompared(program.external_key);
   const [feedback, setFeedback] = useState("");
   const [subjectQuery, setSubjectQuery] = useState("");
@@ -114,6 +119,7 @@ export default function ProgramDetail({ loaderData }: Route.ComponentProps) {
   }))];
   const offeringDurations = [...new Set(offers.filter((offer) => offer.startsWith("Срок обучения: ")).map((offer) => offer.slice("Срок обучения: ".length)))];
   const studyDuration = resolveStudyDuration(offeringDurations, verifiedPlan?.duration_label, duration);
+  const scoreYear = summary?.year ?? (import.meta.env.VITE_ANDROMEDA_DB2 === "1" ? null : 2026);
   const seats = summary?.seats ?? [];
   const seatMax = Math.max(1, ...seats.map((fact) => fact.numericValue ?? 0));
   const semesterMax = Math.max(1, ...(curriculum?.semesters ?? []).map((entry) => entry.hours.value));
@@ -141,7 +147,7 @@ export default function ProgramDetail({ loaderData }: Route.ComponentProps) {
         <h1>{program.name}</h1>
         <p className={styles.direction}>{program.directionCode} · {program.directionName}</p>
         <p className={styles.description}>{program.description || program.descriptionNotice || "Описание университета пока не опубликовано."}</p>
-        <div className={styles.departments}>{program.departments.map((department) => <Link key={department.externalKey} to={`/programs?department=${encodeURIComponent(department.code ?? "")}`}><DepartmentList departments={[department]} /></Link>)}</div>
+        <div className={styles.departments}>{program.departments.map((department) => <Link key={department.externalKey} to={academicCatalog(`department=${encodeURIComponent(department.code ?? "")}`)}><DepartmentList departments={[department]} /></Link>)}</div>
         <div className={styles.heroActions}><Favorite id={program.external_key} report={setFeedback} /><ComparisonMorph programKey={program.external_key} selected={selected} onToggle={toggleComparison} />{plan ? <a href={plan} target="_blank" rel="noopener noreferrer">Источник учебного плана <ArrowUpRight size={15} aria-hidden="true" /></a> : null}{source ? <a href={source} target="_blank" rel="noopener noreferrer">Официальная страница <ArrowUpRight size={15} aria-hidden="true" /></a> : null}</div>
         {feedback ? <p role="status">{feedback}</p> : null}
       </header>
@@ -184,8 +190,8 @@ export default function ProgramDetail({ loaderData }: Route.ComponentProps) {
         <div className={styles.admissionGrid}>
           <div className={styles.panel}><h3 className={styles.panelTitle}>Вступительные испытания</h3><AdmissionExams summary={summary} /></div>
           <div className={styles.panel}><h3 className={styles.panelTitle}>Проходные баллы{summary?.year ? ` · ${summary.year}` : ""}</h3>
-            {SCORE_ROWS.map((row) => {
-              const cell = scoreCell(summary, summary?.year ?? 2026, row);
+            {scoreYear === null ? <p>Год приёмной кампании не установлен.</p> : SCORE_ROWS.map((row) => {
+              const cell = scoreCell(summary, scoreYear, row);
               return <div className={styles.score} key={row.key}><span>{row.label}</span><strong>{cell.value}</strong>{cell.note ? <p>{cell.note}</p> : null}<Source href={cell.sourceUrl} /><Source href={cell.bviSourceUrl} /></div>;
             })}
             <p className={styles.note}>Минимум по отдельному экзамену — условие допуска к конкурсу. Проходной балл — результат зачисления.</p>
@@ -198,11 +204,11 @@ export default function ProgramDetail({ loaderData }: Route.ComponentProps) {
         <div className={styles.sectionHeading}><h2>Что предстоит изучать</h2></div>
         {verifiedPlan ? <p className={styles.note}>Учебный план{verifiedPlan.academic_year ? ` · ${verifiedPlan.academic_year}` : ""}{sourceDate ? `; источник получен ${sourceDate}` : ""}. Дата последней содержательной проверки документа отдельно не указана.</p> : null}
         {curriculum?.items.length ? <>
-          <p className={styles.note}>Предметные категории определены автоматически по названиям дисциплин; некоторые назначения требуют проверки. Часы факультативов и физкультуры без зачётных единиц показаны отдельно.</p>
+          <p className={styles.note}>{import.meta.env.VITE_ANDROMEDA_DB2 === "1" ? "Доли рассчитаны по известным часам основной программы. Профтест учитывает только часы дисциплин, распознанных по названию (title-rules-v1)." : "Предметные категории определены автоматически по названиям дисциплин; некоторые назначения требуют проверки."} Часы факультативов и физкультуры без зачётных единиц показаны отдельно.</p>
           <div className={styles.studyStats}><div><strong>{formatMetric(curriculum.total.hours, "ч.")}</strong><span>академических часов основной программы</span></div><div><strong>{curriculum.items.length}</strong><span>позиций основной программы</span></div><div><strong>{formatMetric(curriculum.total.credits, "з.е.")}</strong><span>трудоёмкость основной программы</span></div></div>
           <div className={`${styles.panel} ${styles.categoryLayout}`}>
-            <div className={styles.donutColumn}><div className={styles.donut}><ProgramDonut categories={categories} total={total} activeKey={categoryKey} onSelect={selectCategory} /><div className={styles.donutCenter} aria-live="polite"><strong>{active && total > 0 ? `${number(active.hours.value / total * 100)}%` : formatMetric(curriculum.total.hours, "ч.")}</strong><span>{active?.name ?? "Объём учебного плана"}</span></div></div><p className={styles.note}>Нажмите на сектор круга или категорию в списке, чтобы увидеть её предметы ниже.</p></div>
-            <div className={styles.legend}>{categories.map((category) => <button type="button" key={category.key} aria-pressed={categoryKey === category.key} onClick={() => selectCategory(category.key)} className={styles.category} style={{ "--category-color": category.color } as CSSProperties}><i aria-hidden="true" /><span>{category.name}</span><strong>{formatMetric(category.hours, "ч.")}</strong><small>{total > 0 && category.hours.count ? `${number(category.hours.value / total * 100)}%` : "—"}</small></button>)}{active ? <button type="button" className={styles.reset} onClick={() => setCategoryKey(null)}>Показать все категории</button> : null}</div>
+            <div className={styles.donutColumn}><div className={styles.donut}><ProgramDonut categories={categories} total={total} activeKey={categoryKey} onSelect={selectCategory} /><div className={styles.donutCenter} aria-live="polite"><strong>{active && total > 0 ? categoryShare(active.hours.value, total) : formatMetric(curriculum.total.hours, "ч.")}</strong><span>{active?.name ?? "Объём учебного плана"}</span></div></div><p className={styles.note}>Нажмите на сектор круга или категорию в списке, чтобы увидеть её предметы ниже.</p></div>
+            <div className={styles.legend}>{categories.map((category) => <button type="button" key={category.key} aria-pressed={categoryKey === category.key} onClick={() => selectCategory(category.key)} className={styles.category} style={{ "--category-color": category.color } as CSSProperties}><i aria-hidden="true" /><span>{category.name}</span><strong>{formatMetric(category.hours, "ч.")}</strong><small>{total > 0 && category.hours.count ? categoryShare(category.hours.value, total) : "—"}</small></button>)}{active ? <button type="button" className={styles.reset} onClick={() => setCategoryKey(null)}>Показать все категории</button> : null}</div>
           </div>
           {curriculum.total.hours.count < curriculum.items.length ? <p className={styles.note}>У части дисциплин часы не указаны. Диаграмма рассчитана по опубликованным значениям.</p> : null}
           <div className={styles.panel}><h3 className={styles.panelTitle}>Нагрузка по семестрам</h3><div className={styles.semesters}>{curriculum.semesters.map((entry) => <div key={entry.key}><span>{entry.semester !== null ? `${entry.semester} семестр` : "Без семестра"}</span><div className={styles.track}><span style={{ width: `${entry.hours.value / semesterMax * 100}%` }} /></div><strong>{formatMetric(entry.hours, "ч.")}</strong></div>)}</div></div>
@@ -236,5 +242,5 @@ export function ErrorBoundary() {
   const revalidator = useRevalidator();
   const notFound = isRouteErrorResponse(error) && error.status === 404;
   if (notFound) return <NotFoundPage title="Программа не найдена" description="Возможно, ссылка устарела или программа больше не представлена в каталоге. Посмотри другие направления — среди них может быть твоё." />;
-  return <div className={styles.page}><AndromedaHeader /><main className={styles.main}><h1>{notFound ? "Программа не найдена" : "Не удалось загрузить программу"}</h1><p>Вернитесь в каталог или повторите загрузку.</p><div className={styles.heroActions}><Link to="/programs">В каталог</Link>{!notFound ? <button type="button" onClick={() => void revalidator.revalidate()} disabled={revalidator.state !== "idle"}>Повторить</button> : null}</div></main></div>;
+  return <div className={styles.page}><AndromedaHeader /><main className={styles.main}><h1>{notFound ? "Программа не найдена" : "Не удалось загрузить программу"}</h1><p>Вернитесь в каталог или повторите загрузку.</p><div className={styles.heroActions}><Link to={academicCatalog()}>В каталог</Link>{!notFound ? <button type="button" onClick={() => void revalidator.revalidate()} disabled={revalidator.state !== "idle"}>Повторить</button> : null}</div></main></div>;
 }

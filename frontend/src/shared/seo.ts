@@ -33,6 +33,7 @@ export const SEO_PAGES = {
 type SeoPath = keyof typeof SEO_PAGES;
 
 export function indexingPolicy(path: string, search = ""): string {
+  if (import.meta.env.VITE_ANDROMEDA_DB2 === "1") return "noindex, nofollow";
   const parameters = new URLSearchParams(search);
   const privateOrFiltered = ["q", "code", "direction", "department", "result", "program", "programs", "shared"].some((key) => parameters.has(key));
   return (!(path in SEO_PAGES) && !/^\/programs\/[\w.-]+$/.test(path)) || privateOrFiltered ? "noindex, follow" : "index, follow, max-image-preview:large";
@@ -40,6 +41,7 @@ export function indexingPolicy(path: string, search = ""): string {
 
 /** Keep metadata identical in the initial HTML and after client navigation. */
 export function pageMeta(path: SeoPath): MetaDescriptor[] {
+  if (import.meta.env.VITE_ANDROMEDA_DB2 === "1") return [{ title: SEO_PAGES[path].name + " · Андромеда" }];
   const page = SEO_PAGES[path];
   const url = SITE_ORIGIN + (path === "/" ? "/" : path);
   return [

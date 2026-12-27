@@ -1,4 +1,5 @@
 import type { AdmissionCampaignResult, AdmissionSummary } from "./admission-model";
+import { db2 } from "@/shared/api/mode";
 
 export type AdmissionCompetition = "general" | "separate_quota" | "special_quota" | "targeted" | "bvi";
 
@@ -34,7 +35,7 @@ export function presentCompetition(summary: AdmissionSummary | undefined, fundin
 } {
   if (!summary) return { value: "Не удалось загрузить", note: "Повторите загрузку сравнения.", sourceUrl: null };
   const seat = summary.seats[funding === "budget" ? 0 : 1];
-  if (competition === "general" && seat?.numericValue === 0) {
+  if (!db2 && competition === "general" && seat?.numericValue === 0) {
     return { value: funding === "budget" ? "Бюджетные места не предусмотрены" : "Платные места не предусмотрены", note: `В приёмном плане ${summary.year} указано 0 мест.`, sourceUrl: seat.sourceUrl };
   }
   const results = competitionResults(summary, funding, competition);

@@ -9,6 +9,7 @@ from uuid import uuid4
 import psycopg
 import pytest
 from auth_helpers import seed_provenance
+from extension_approvals import approve_types
 from remediation_helpers import make_org
 from test_0513_extensions import _forever, _install, _publish, _roles
 from test_0513_ingest import Intake
@@ -186,6 +187,7 @@ def test_additive_package_corrections_and_new_rows_replay(db, tmp_path):
     ):
         writer = Writer(oid, e, et, i, it)
         original_digests = install(first)
+        approve_types(db, org, *first.contracts)
         initial = load(first, DATA, LAYOUT, "old")
         previous = writer.write(initial)
         old_type = next(c for c in first.contracts if c.kind == "ext_volume")
@@ -193,6 +195,7 @@ def test_additive_package_corrections_and_new_rows_replay(db, tmp_path):
         old = _publish(e, r, org, old_type, "before", day)["release_id"]
         frozen = pub.read_release(reader, rd, old, exact=True)
         assert original_digests.items() <= install(second).items()
+        approve_types(db, org, next_type, previous=1)
         assert writer.write(initial) == previous
 
         rows = load(second, (REVISED, DATA[1]), tmp_path / "edition/layout.json", "new")
@@ -243,6 +246,7 @@ def test_bound_correction_and_new_item_match_effects_and_seal(db):
     job = Intake(db)
     kind = next(c for c in Bundle.load(SCHEMA).contracts if c.kind == "ext_shelf")
     _install(db, kind)
+    approve_types(db, job.org, kind)
     earlier = seed_provenance(db, job.oid, job.org["roles"], label="earlier")
 
     def shelf(key, label):

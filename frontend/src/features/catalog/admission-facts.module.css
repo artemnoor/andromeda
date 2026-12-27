@@ -72,3 +72,7 @@
 .relatedPlaces li { display: grid; align-content: start; gap: 8px; color: var(--text-muted); font-size: 12px; line-height: 1.6; }
 .relatedPlaces li strong { color: var(--text); font-size: 15px; }
 .relatedPlaces li p { margin: 0; }
+.review { margin-block-start: 4px; color: var(--text-muted); font-size: 13px; line-height: 1.55; }
+.review summary { cursor: pointer; color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
+.review summary:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.review p { margin: 8px 0 0; }

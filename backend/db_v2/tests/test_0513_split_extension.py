@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import psycopg
 import pytest
+from extension_approvals import approve_types
 from psycopg.types.json import Jsonb
 from remediation_helpers import make_org
 from test_0512_isolation import _decision
@@ -46,6 +47,7 @@ def test_split_extension_module_and_history(db):
                 ),
             ),
         )
+    approve_types(db, org, kind)
     full_editor = org["roles"]["editor"]["token"]
     editor = _limited(db, oid, "demo", "editor", "edit")
     blocked = _limited(db, oid, "academic", "editor", "edit")

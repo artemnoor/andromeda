@@ -1,3 +1,6 @@
+import { percentage } from "@/features/comparison/presentation";
+import { db2 } from "@/shared/api/mode";
+import { activityBasis, profileMethod } from "./presentation";
 import { Link } from "react-router";
 import { programPath } from "@/features/catalog/program-path";
 import { DepartmentList } from "@/shared/ui/department-badge";
@@ -6,6 +9,7 @@ import styles from "./prof-test.module.css";
 import shareStyles from "./result-share.module.css";
 
 function percent(share: number): string {
+  if (db2) return percentage(share, 1);
   return `${new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 0 }).format(share * 100)}%`;
 }
 
@@ -28,6 +32,7 @@ export function SavedResultView({
         <div>
           <p className={styles.sectionKicker}>СОХРАНЁННЫЙ РЕЗУЛЬТАТ</p>
           <h2 id="saved-results-title">Твои рекомендации</h2>
+          {db2 && <p>{profileMethod}</p>}
           <p>
             Снимок по выпуску <span title={snapshot.releaseKey}>{shortRelease(snapshot.releaseKey)}</span>.
             Порядок, оценки и причины сохранены и не пересчитываются по текущему выпуску.
@@ -111,7 +116,7 @@ function SavedRecommendationCard({ recommendation, activityTitle }: { readonly r
       </p>
       <div className={styles.fitIndex}>
         <div className={styles.fitIndexTop}>
-          <span>Индекс по учебному плану</span>
+          <span>{db2 ? "Индекс по учтённым дисциплинам" : "Индекс по учебному плану"}</span>
           <strong>{recommendation.score}<small> / 100</small></strong>
         </div>
         <div className={styles.fitIndexTrack} aria-hidden="true">
@@ -120,7 +125,7 @@ function SavedRecommendationCard({ recommendation, activityTitle }: { readonly r
         <span className={styles.fitIndexCaption}>Сохранённая оценка на момент прохождения.</span>
         {recommendation.activityShare !== null && activityTitle ? (
           <span className={styles.fitIndexCaption}>
-            {activityTitle}: {percent(recommendation.activityShare)} распределённых часов
+            {activityTitle}: {percent(recommendation.activityShare)} {db2 ? activityBasis : "распределённых часов"}
           </span>
         ) : null}
       </div>
@@ -131,7 +136,7 @@ function SavedRecommendationCard({ recommendation, activityTitle }: { readonly r
       ) : null}
       {recommendation.reasons.length > 0 ? (
         <section className={styles.recommendationReasons}>
-          <h4>Интересы · доля часов</h4>
+          <h4>{db2 ? "Интересы · доля учтённых часов" : "Интересы · доля часов"}</h4>
           <div className={styles.reasonBars}>
             {recommendation.reasons.map((reason) => (
               <div className={styles.reasonBar} key={reason.code}>
@@ -146,7 +151,7 @@ function SavedRecommendationCard({ recommendation, activityTitle }: { readonly r
       ) : null}
       {recommendation.avoids.length > 0 ? (
         <section className={styles.recommendationReasons}>
-          <h4>Проверь нежелательные темы</h4>
+          <h4>{db2 ? "Нежелательные темы · доля учтённых часов" : "Проверь нежелательные темы"}</h4>
           <div className={styles.reasonChipList}>
             {recommendation.avoids.map((avoid) => (
               <span className={`${styles.reasonChip} ${styles.avoidChip}`} key={avoid.code}>

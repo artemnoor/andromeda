@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import secrets
 import uuid
+from contextlib import nullcontext
 
 import psycopg
 import pytest
@@ -24,8 +25,8 @@ def create_taxonomy(db, org_id, roles, prov, *, key="tax-16", name="Taxonomy 16"
 
 
 def create_taxonomy_version(db, org_id, roles, prov, *, taxonomy_id, label="v1",
-                            digest=None, status="published"):
-    with db.connect("editor", autocommit=True) as conn:
+                            digest=None, status="published", connection=None):
+    with (nullcontext(connection) if connection is not None else db.connect("editor", autocommit=True)) as conn:
         return conn.execute(
             """SELECT cls.create_taxonomy_version(
                 p_token => %s, p_organization_id => %s::uuid, p_taxonomy_id => %s::uuid,
@@ -38,8 +39,8 @@ def create_taxonomy_version(db, org_id, roles, prov, *, taxonomy_id, label="v1",
 
 
 def create_category(db, org_id, roles, prov, *, version_id, code, name=None, ordinal=1,
-                    definition="Definition", parent_id=None):
-    with db.connect("editor", autocommit=True) as conn:
+                    definition="Definition", parent_id=None, connection=None):
+    with (nullcontext(connection) if connection is not None else db.connect("editor", autocommit=True)) as conn:
         return conn.execute(
             """SELECT cls.create_taxonomy_category(
                 p_token => %s, p_organization_id => %s::uuid, p_taxonomy_version_id => %s::uuid,
@@ -141,16 +142,16 @@ def test_taxonomy_classifier_and_unknown_education_values(db):
     # Two taxonomies remain separate even when category codes overlap.
     t16 = create_taxonomy(db, org_id, roles, prov, key="bmstu-subject-domain-16", name="BMSTU 16")
     t22 = create_taxonomy(db, org_id, roles, prov, key="taxonomy-22", name="Taxonomy 22")
-    v16 = create_taxonomy_version(db, org_id, roles, prov, taxonomy_id=t16, label="v1", digest=artifact_sha)
-    v22 = create_taxonomy_version(db, org_id, roles, prov, taxonomy_id=t22, label="taxonomy-22.v1", digest=artifact_sha)
-    parent = create_category(db, org_id, roles, prov, version_id=v16, code="01", ordinal=1)
-    child = create_category(db, org_id, roles, prov, version_id=v16, code="01.1", ordinal=2, parent_id=parent)
-    c22 = create_category(db, org_id, roles, prov, version_id=v22, code="01", ordinal=1)
-    assert parent != c22
-    assert child not in (parent, c22)
-    # Category parent from another version is rejected; self-parent is rejected.
-    with db.connect("editor", autocommit=True) as conn:
-        with pytest.raises(psycopg.Error) as exc:
+    with db.connect("editor", autocommit=False) as conn:
+        v16 = create_taxonomy_version(db, org_id, roles, prov, connection=conn, taxonomy_id=t16, label="v1", digest=artifact_sha)
+        v22 = create_taxonomy_version(db, org_id, roles, prov, connection=conn, taxonomy_id=t22, label="taxonomy-22.v1", digest=artifact_sha)
+        parent = create_category(db, org_id, roles, prov, connection=conn, version_id=v16, code="01", ordinal=1)
+        child = create_category(db, org_id, roles, prov, connection=conn, version_id=v16, code="01.1", ordinal=2, parent_id=parent)
+        c22 = create_category(db, org_id, roles, prov, connection=conn, version_id=v22, code="01", ordinal=1)
+        assert parent != c22
+        assert child not in (parent, c22)
+        # Category parent from another version is rejected; self-parent is rejected.
+        with pytest.raises(psycopg.Error) as exc, conn.transaction():
             conn.execute(
                 """SELECT cls.create_taxonomy_category(
                     p_token => %s, p_organization_id => %s::uuid, p_taxonomy_version_id => %s::uuid,
@@ -159,7 +160,8 @@ def test_taxonomy_classifier_and_unknown_education_values(db):
                     p_decision_id => %s::uuid)""",
                 (roles["editor"]["token"], org_id, v16, c22, prov["observation_id"], prov["decision_id"]),
             )
-        assert exc.value.sqlstate in ("23503", "23514")
+        assert exc.value.sqlstate == "23503"
+        assert exc.value.diag.message_primary == "category_parent_version_mismatch"
     # Definition digest must match the stored source artifact, not a caller-supplied fake.
     with db.connect("editor", autocommit=True) as conn:
         with pytest.raises(psycopg.Error) as exc:

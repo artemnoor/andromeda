@@ -1,6 +1,8 @@
+import { getActiveRelease } from "@/shared/api/client";
+import { db2 } from "@/shared/api/mode";
 import { jsPDF } from "jspdf";
 import { autoTable } from "jspdf-autotable";
-import type { PdfReport, PdfSection } from "./report-model";
+import { categoryCaption, type PdfReport, type PdfSection } from "./report-model";
 
 const INK = "#171b2e";
 const MUTED = "#596273";
@@ -16,8 +18,14 @@ async function fontData(url: string): Promise<string> {
 }
 const number = (value: number | null, digits = 0) => value === null ? "—" : new Intl.NumberFormat("ru-RU", { maximumFractionDigits: digits }).format(value);
 
+async function verifyRelease(expected: string) {
+  const active = await getActiveRelease();
+  if (active.release_key !== expected) throw new Error("Release changed while exporting PDF");
+}
+
 /** All charts are PDF vectors; text remains selectable and legible when zoomed. */
-export async function downloadReport(report: PdfReport): Promise<void> {
+export async function downloadReport(report: PdfReport, verifyLink?: () => Promise<boolean>): Promise<void> {
+  if (db2) await verifyRelease(report.releaseKey);
   fonts ??= Promise.all([fontData("/assets/fonts/NotoSans-Regular.ttf"), fontData("/assets/fonts/NotoSans-Bold.ttf")]).catch(error => { fonts = undefined; throw error; });
   const [normal, bold] = await fonts;
   const doc = new jsPDF({ format: "a4", compress: true, putOnlyUsedFonts: true });
@@ -84,7 +92,8 @@ export async function downloadReport(report: PdfReport): Promise<void> {
 
   if (report.result) {
     page("Твой результат", "ПРОФОРИЕНТАЦИОННЫЙ ТЕСТ", true);
-    let y = table({ title: "", columns: ["Предпочтение", "Твой выбор"], rows: report.result.preferences }, 61);
+    const start = report.result.method ? paragraph(report.result.method, 16, 61, 178, 9) + 3 : 61;
+    let y = table({ title: "", columns: ["Предпочтение", "Твой выбор"], rows: report.result.preferences }, start);
     text("Три основных варианта", 16, y + 1, 13, true); y += 9;
     for (const [index, recommendation] of report.result.recommendations.slice(0, 3).entries()) {
       const name = lines(recommendation.name, 132, 10, true);
@@ -140,7 +149,9 @@ export async function downloadReport(report: PdfReport): Promise<void> {
   }
 
   page("Что ты будешь изучать", "СОДЕРЖАНИЕ ПРОГРАММ");
-  paragraph("Одинаковый цвет — одна предметная категория во всех программах.", 16, 46, 178, 9);
+  paragraph(report.result?.method
+    ? "Здесь показаны известные часы основной программы, включая дисциплины, которые не вошли в подбор."
+    : "Одинаковый цвет — одна предметная категория во всех программах.", 16, 46, 178, 9);
   const activeCategories = report.categories.filter(category => category.values.some(value => value !== null && value > 0));
   const columnWidth = 178 / Math.max(1, report.programs.length);
   for (const [i, program] of report.programs.entries()) {
@@ -171,7 +182,7 @@ export async function downloadReport(report: PdfReport): Promise<void> {
     doc.setFont("NotoSans", "bold").setFontSize(12).setTextColor(INK).text(number(program.hours), centerX, centerY, { align: "center" });
     doc.setFont("NotoSans", "normal").setFontSize(7).setTextColor(MUTED).text("часов по плану", centerX, centerY + 6, { align: "center" });
     const leading = [...activeCategories].sort((a, b) => (b.values[i] ?? 0) - (a.values[i] ?? 0))[0];
-    const caption = leading && (leading.values[i] ?? 0) > 0 ? `${leading.name}\n${Math.round((leading.values[i] ?? 0) / total * 100)}% часов` : "Нет подтверждённых данных";
+    const caption = leading && (leading.values[i] ?? 0) > 0 ? categoryCaption(leading.name, leading.values[i] ?? 0, total) : "Нет подтверждённых данных";
     const captionLines = lines(caption, columnWidth - 7, 7.5);
     doc.setTextColor(MUTED).text(captionLines, centerX, 135, { align: "center" });
   }
@@ -245,16 +256,24 @@ export async function downloadReport(report: PdfReport): Promise<void> {
     else { text(section.title, 16, sectionY, 13, true); sectionY += 7; }
     sectionY = table(section, sectionY);
   }
+  const link = report.link;
   const total = doc.getNumberOfPages();
   for (let i = 1; i <= total; i++) {
     doc.setPage(i).setDrawColor("#dce2eb").setLineWidth(.2).line(16, 280, 194, 280);
     text("Андромеда · МГТУ имени Баумана", 16, 287, 7, false, MUTED);
-    doc.setFont("NotoSans", "normal").setFontSize(7).setTextColor("#6c4e99").textWithLink("Открыть на сайте", 107, 287, { url: report.link });
+    if (link) doc.setFont("NotoSans", "normal").setFontSize(7).setTextColor("#6c4e99").textWithLink("Открыть на сайте", 107, 287, { url: link });
     doc.setTextColor(MUTED).text(`${i} / ${total}`, 194, 287, { align: "right" });
   }
   // Use a download attachment rather than the PDF MIME type: embedded browsers
   // can otherwise intercept the blob and navigate to their PDF viewer.
   const attachment = new Blob([doc.output("arraybuffer")], { type: "application/octet-stream" });
+  if (db2) {
+    await verifyRelease(report.releaseKey);
+    // The prof-test panel can invalidate the embedded link during this request.
+    if (link && ((verifyLink && !(await verifyLink())) || link !== report.link)) {
+      throw new Error("Result link expired while exporting PDF");
+    }
+  }
   const url = URL.createObjectURL(attachment);
   const anchor = document.createElement("a");
   anchor.href = url;

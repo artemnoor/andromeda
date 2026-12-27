@@ -1,4 +1,15 @@
-import { readdir, writeFile } from "node:fs/promises";
+import { cp, readdir, writeFile } from "node:fs/promises";
+
+// Live catalogs are intentionally never embedded in the SPA build.
+if (process.env.VITE_ANDROMEDA_DB2 === "1") {
+  await cp("public", "build/client", {
+    recursive: true,
+    filter: path => !["prof-test-profile-snapshot.json", "robots.txt", "sitemap.xml"].some(name => path.endsWith(name)),
+  });
+  await writeFile("build/client/robots.txt", "User-agent: *\nDisallow: /\n");
+  await writeFile("build/client/.andromeda-db2", "1\n");
+  process.exit(0);
+}
 
 const origin = "https://andromedabmstu.ru";
 const programs = (await readdir("build/client/programs", { withFileTypes: true }))

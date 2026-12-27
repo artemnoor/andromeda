@@ -8,11 +8,13 @@ from . import (
     foundation,
     identity,
     intake,
+    portal,
     publication,
+    review,
 )
 from .base import Base
 from .constraints import register
 
 register(Base.metadata)
 
-__all__ = ["Base", "academic", "admission", "core", "curriculum", "extension", "foundation", "identity", "intake", "publication"]
+__all__ = ["Base", "academic", "admission", "core", "curriculum", "extension", "foundation", "identity", "intake", "portal", "publication", "review"]

@@ -4,6 +4,7 @@ from datetime import date
 from uuid import uuid4
 
 import pytest
+from extension_approvals import approve_types
 from remediation_helpers import make_org
 from test_0513_extensions import ASSET, _forever, _install, _roles
 
@@ -23,6 +24,7 @@ from andromeda_db2.extensions import (
 def test_locked_partial_update_and_recovery(db):
     org = make_org(db, "sdkchange")
     _install(db, ASSET)
+    approve_types(db, org, ASSET)
     bundle = Bundle([ASSET])
     first = _forever(org, ASSET, "one", {"name": "one"})
     second = replace(first, key="two", fields={"name": "two"})

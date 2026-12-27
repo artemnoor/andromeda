@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -94,7 +97,68 @@ class ApiIngestionOperations:
         )
 
 
+class OfflineBundleOperations:
+    """Preview the same compatibility data as db2-publish, without a writer."""
+
+    @staticmethod
+    def validate_import_bundle(input_path: Path) -> dict[str, Any]:
+        from andromeda_parser.bundle import CANDIDATE_FILE
+        from andromeda_release_bundles import validate_bundle
+
+        report = validate_bundle(input_path)
+        # Directory preflight cannot see the candidate marker inside a ZIP.
+        if any(item["path"] == CANDIDATE_FILE for item in report["files"]):
+            raise ValueError("unreviewed candidate bundle is not importer-mappable")
+        return report
+
+    @staticmethod
+    def dry_run_bundle(input_path: Path) -> dict[str, Any]:
+        from andromeda_api.application.compat_import import project
+        from andromeda_api.application.importer.mapping import project_bundle
+        from andromeda_db2.compat import canonical
+
+        mapped = project_bundle(input_path)
+        records = project(mapped)
+        return {
+            "outcome": "dry_run",
+            "database_connection_opened": False,
+            "network_requests": 0,
+            "active_release_compared": False,
+            "input_digest": mapped.input_digest,
+            "release_key": mapped.release_key,
+            "mapping": mapped.report,
+            "dto_rows": len(records),
+            "dto_sha256": hashlib.sha256(canonical(records).encode()).hexdigest(),
+        }
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the compatible command grammar through its outer application adapter."""
 
-    return ingestion_main(argv, application=ApiIngestionOperations())
+    args = sys.argv[1:] if argv is None else argv
+    if args and args[0] == "db2-catalog":
+        from andromeda_ingestion_cli.catalog_workflow import main as catalog_main
+
+        return catalog_main(args[1:])
+
+    mode = os.getenv("ANDROMEDA_DATA_MODE", "db1")
+    if mode == "db1":
+        return ingestion_main(argv, application=ApiIngestionOperations())
+    if mode != "db2":
+        print("Invalid data mode.", file=sys.stderr)
+        return 2
+
+    if args and args[0] not in {"list", "parse", "ingest", "-h", "--help"}:
+        # Preserve the existing publication grammar, including options first.
+        from andromeda_api.application.compat_import import main as db2_main
+
+        return db2_main(args)
+    return ingestion_main(
+        args,
+        application=OfflineBundleOperations(),
+        local_only=True,
+        epilog=(
+            "DB 2.0: local file commands. Use db2-catalog for bound catalogue updates. "
+            "Publish the approved compatibility bundle separately with andromeda-bmstu db2-publish --input PATH."
+        ),
+    )

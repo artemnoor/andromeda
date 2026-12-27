@@ -1,8 +1,8 @@
 """Official DAM capture and workload-scope preservation regressions.
 
-The exact PDF is an environment artifact captured from the public BMSTU DAM
-card.  Tests that need it are skipped when the file is absent; the URL,
-failure-mode and model-default tests remain runnable without it.
+The tracked curriculum fixture contains the exact public BMSTU document.
+Check the original digest on every offline replay. Only a fresh network
+capture requires separately configured public input.
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ from andromeda_parser.ingest import capture_sources, parse_capture, write_parse_
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_DIR = ROOT / "tests" / "fixtures" / "bmstu" / "ingestion"
 BASE_BUNDLE = ROOT / "data" / "bmstu-2026"
-EXACT_PDF = Path("tests/fixtures/bmstu/ingestion/090303-01-current-official.pdf")
+EXACT_PDF = FIXTURE_DIR / "curriculum-090303-01.pdf"
 EXACT_SHA = "16932f24d69dd81d7c522d7f3085ef0c16387263601e388a61f5724c3ae42f5f"
 TOKEN = os.environ.get("ANDROMEDA_PUBLIC_DAM_ID") or "B" * 32
 CARD_URL = f"https://api-cms-proxy.bmstu.ru/gw/dam/share/{TOKEN}"
@@ -92,7 +92,7 @@ class _UnusedMainFetcher:
 
 def _exact_pdf_bytes() -> bytes:
     if not EXACT_PDF.is_file():
-        pytest.skip(f"exact official PDF is not present at {EXACT_PDF}")
+        pytest.fail("The tracked BMSTU curriculum fixture is missing")
     body = EXACT_PDF.read_bytes()
     digest = hashlib.sha256(body).hexdigest()
     if digest != EXACT_SHA:

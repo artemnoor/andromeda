@@ -14,6 +14,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import os
 import subprocess
 import uuid
 from contextlib import ExitStack
@@ -75,7 +76,19 @@ class LoadedBundle:
 
 
 def default_product_root() -> Path:
-    return Path(__file__).resolve().parents[4]
+    """Resolve the pinned checkout explicitly when the SDK lives in a wheel."""
+    configured = os.environ.get("ANDROMEDA_DB2_PRODUCT_ROOT")
+    if configured is not None:
+        root = Path(configured)
+        if not root.is_absolute() or not root.is_dir():
+            raise SourceIntegrityError("ANDROMEDA_DB2_PRODUCT_ROOT must be an absolute directory")
+        return root.resolve()
+    module = Path(__file__).resolve()
+    if module.parent.parent.parent.parts[-2:] != ("backend", "db_v2"):
+        raise SourceIntegrityError(
+            "pass product_root or set ANDROMEDA_DB2_PRODUCT_ROOT for the installed SDK"
+        )
+    return module.parents[4]
 
 
 def _parse_time(value: str | None) -> datetime:
@@ -341,6 +354,11 @@ class _CommandWindow:
             self._connection = self._pending.enter_context(self._writer.transaction())
         self._used += 1
         return self._connection.execute(query, params)
+
+    def atomic(self):
+        """Keep a whole published hierarchy in one run transaction."""
+        self.flush()
+        return self._writer.transaction()
 
     def flush(self):
         self._pending.close()
@@ -1242,76 +1260,77 @@ def _import_academic_slice(
         info = bundle.taxonomies[tax_key]
         tax_obs = taxonomy_observations[tax_key]
         file_digest = bundle.file_hashes[rel]
-        tax_id = query_rows(editor_conn,
-            """SELECT cls.create_taxonomy(p_token=>%s, p_organization_id=>%s::uuid,
-                p_taxonomy_key=>%s, p_name=>%s, p_purpose=>'BMSTU public taxonomy source',
-                p_publisher_ref=>%s, p_status=>'active', p_observation_id=>%s::uuid,
-                p_decision_id=>%s::uuid, p_idempotency_key=>%s)""",
-            (
-                editor_token,
-                org_id,
-                info["key"],
-                f"{info['key']} ({len(info['categories'])} categories)",
-                f"github.com/artemnoor/andromeda@{revision}",
-                tax_obs,
-                decision_id,
-                _idem(revision, "cls", "taxonomy", tax_key),
-            ),
-        ).fetchone()[0]
-        tax_version_id = query_rows(editor_conn,
-            """SELECT cls.create_taxonomy_version(p_token=>%s, p_organization_id=>%s::uuid,
-                p_taxonomy_id=>%s::uuid, p_version_label=>%s, p_definition_digest=>%s,
-                p_published_at=>%s, p_status=>'published', p_observation_id=>%s::uuid,
-                p_decision_id=>%s::uuid, p_idempotency_key=>%s)""",
-            (
-                editor_token,
-                org_id,
-                tax_id,
-                info["version"],
-                file_digest,
-                SOURCE_COMMIT_TIME,
-                tax_obs,
-                decision_id,
-                _idem(revision, "cls", "taxonomy_version", tax_key, info["version"]),
-            ),
-        ).fetchone()[0]
-        add_component("taxonomy_version", tax_version_id)
-        record_facts(
-            observation_id=tax_obs,
-            kind="taxonomy_version",
-            entity_id=str(tax_version_id),
-            version_id=str(tax_version_id),
-            fields={"version_label": info["version"]},
-            key=_idem(revision, "fact", "taxonomy_version", tax_key, info["version"]),
-        )
-        for cat in info["categories"]:
-            cat_id = query_rows(editor_conn,
-                """SELECT cls.create_taxonomy_category(p_token=>%s, p_organization_id=>%s::uuid,
-                    p_taxonomy_version_id=>%s::uuid, p_code=>%s, p_name=>%s, p_definition=>%s,
-                    p_ordinal=>%s, p_parent_category_id=>NULL::uuid, p_observation_id=>%s::uuid,
+        with editor_conn.atomic() as taxonomy_conn:
+            tax_id = query_rows(taxonomy_conn,
+                """SELECT cls.create_taxonomy(p_token=>%s, p_organization_id=>%s::uuid,
+                    p_taxonomy_key=>%s, p_name=>%s, p_purpose=>'BMSTU public taxonomy source',
+                    p_publisher_ref=>%s, p_status=>'active', p_observation_id=>%s::uuid,
                     p_decision_id=>%s::uuid, p_idempotency_key=>%s)""",
                 (
                     editor_token,
                     org_id,
-                    tax_version_id,
-                    cat["code"],
-                    cat["name"],
-                    cat["definition"],
-                    cat["ordinal"],
+                    info["key"],
+                    f"{info['key']} ({len(info['categories'])} categories)",
+                    f"github.com/artemnoor/andromeda@{revision}",
                     tax_obs,
                     decision_id,
-                    _idem(revision, "cls", "taxonomy_category", tax_key, cat["code"]),
+                    _idem(revision, "cls", "taxonomy", tax_key),
                 ),
             ).fetchone()[0]
-            add_component("taxonomy_category", cat_id)
+            tax_version_id = query_rows(taxonomy_conn,
+                """SELECT cls.create_taxonomy_version(p_token=>%s, p_organization_id=>%s::uuid,
+                    p_taxonomy_id=>%s::uuid, p_version_label=>%s, p_definition_digest=>%s,
+                    p_published_at=>%s, p_status=>'published', p_observation_id=>%s::uuid,
+                    p_decision_id=>%s::uuid, p_idempotency_key=>%s)""",
+                (
+                    editor_token,
+                    org_id,
+                    tax_id,
+                    info["version"],
+                    file_digest,
+                    SOURCE_COMMIT_TIME,
+                    tax_obs,
+                    decision_id,
+                    _idem(revision, "cls", "taxonomy_version", tax_key, info["version"]),
+                ),
+            ).fetchone()[0]
+            add_component("taxonomy_version", tax_version_id)
             record_facts(
                 observation_id=tax_obs,
-                kind="taxonomy_category",
-                entity_id=str(cat_id),
-                version_id=str(cat_id),
-                fields={"code": cat["code"]},
-                key=_idem(revision, "fact", "taxonomy_category", tax_key, cat["code"]),
+                kind="taxonomy_version",
+                entity_id=str(tax_version_id),
+                version_id=str(tax_version_id),
+                fields={"version_label": info["version"]},
+                key=_idem(revision, "fact", "taxonomy_version", tax_key, info["version"]),
             )
+            for cat in info["categories"]:
+                cat_id = query_rows(taxonomy_conn,
+                    """SELECT cls.create_taxonomy_category(p_token=>%s, p_organization_id=>%s::uuid,
+                        p_taxonomy_version_id=>%s::uuid, p_code=>%s, p_name=>%s, p_definition=>%s,
+                        p_ordinal=>%s, p_parent_category_id=>NULL::uuid, p_observation_id=>%s::uuid,
+                        p_decision_id=>%s::uuid, p_idempotency_key=>%s)""",
+                    (
+                        editor_token,
+                        org_id,
+                        tax_version_id,
+                        cat["code"],
+                        cat["name"],
+                        cat["definition"],
+                        cat["ordinal"],
+                        tax_obs,
+                        decision_id,
+                        _idem(revision, "cls", "taxonomy_category", tax_key, cat["code"]),
+                    ),
+                ).fetchone()[0]
+                add_component("taxonomy_category", cat_id)
+                record_facts(
+                    observation_id=tax_obs,
+                    kind="taxonomy_category",
+                    entity_id=str(cat_id),
+                    version_id=str(cat_id),
+                    fields={"code": cat["code"]},
+                    key=_idem(revision, "fact", "taxonomy_category", tax_key, cat["code"]),
+                )
         taxonomies_report[tax_key] = {
             "taxonomy_id": str(tax_id),
             "version_id": str(tax_version_id),

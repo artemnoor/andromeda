@@ -8,6 +8,7 @@ from uuid import uuid4
 
 import pytest
 from auth_helpers import seed_provenance
+from extension_approvals import approve_types
 from remediation_helpers import make_org
 from test_0513_extensions import _publish, _roles
 
@@ -290,6 +291,7 @@ def test_compose_ordinary_tables_then_publish_and_replay(db):
     with db.admin() as c:
         c.execute("SET ROLE andromeda_db2_owner")
         bundle.install(c)
+    approve_types(db, org, *bundle.contracts)
     evidence = {}
     for key in sorted(KEYS):
         row = seed_provenance(db, org["org_id"], org["roles"], label=key)

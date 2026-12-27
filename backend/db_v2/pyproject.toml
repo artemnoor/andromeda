@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "andromeda-db2"
 dynamic = ["version"]
-description = "Andromeda DB 2.0 isolated academic core, admissions and curriculum"
+description = "Andromeda DB 2.0 academic core, admissions, curriculum and release-bound catalogue"
 requires-python = ">=3.11"
 dependencies = [
   "jsonschema>=4,<5",
@@ -26,7 +26,7 @@ version = {attr = "andromeda_db2.__version__"}
 include = ["andromeda_db2", "andromeda_db2.*"]
 
 [tool.setuptools.package-data]
-andromeda_db2 = ["adm/*.toml", "adm/*.json", "sql/*.sql", "sql/*.json", "models/*.json", "migrations/script.py.mako"]
+andromeda_db2 = ["adm/*.toml", "adm/*.json", "sql/*.sql", "sql/*.json", "models/*.json", "migrations/script.py.mako", "sandbox/relay.mjs"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

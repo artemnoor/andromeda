@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 import pytest
 from andromeda_api.application.importer.mapping import project_bundle
 from andromeda_api.application.operations.releases import export_release_bundle
+from andromeda_api.application.publication import prepare_release_archive
 from andromeda_api.application.settings import load_settings
 from andromeda_db.repositories.release_publication import (
     publish_projection as commit_projection,
@@ -312,6 +313,7 @@ def test_authenticated_directus_viewer_navigation_and_release_data(tmp_path: Pat
             encoding="utf-8",
         )
         next_projection = project_bundle(str(exported_path))
+        prepare_release_archive(next_projection)
         committed = commit_projection(engine, settings, next_projection)
         assert committed["outcome"] == "committed"
         assert committed["active_release_id"] != str(base_release_id)

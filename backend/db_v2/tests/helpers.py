@@ -1,11 +1,13 @@
 """Shared helpers for PostgreSQL 16.12 integration tests of DB 2.0."""
 from __future__ import annotations
 
+import json
 import os
 import secrets
 import subprocess
 import sys
 from dataclasses import dataclass
+from importlib.resources import files
 from pathlib import Path
 
 import psycopg
@@ -21,6 +23,11 @@ from andromeda_db2.config import (
 )
 
 DB_V2_ROOT = Path(__file__).resolve().parents[1]
+# This chain is independently pinned and checked against Alembic in
+# test_remediation_orm_contract. Historical fixtures still pin their own revisions.
+EXPECTED_HEAD = json.loads(
+    files("andromeda_db2").joinpath("models", "schema-contract.json").read_text(encoding="utf-8")
+)["migration_chain"][-1]
 
 
 def pg_bin_dir() -> Path:

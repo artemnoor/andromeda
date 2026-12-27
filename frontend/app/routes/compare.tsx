@@ -15,6 +15,7 @@ import { ProgramIdentity } from "@/features/catalog/program-identity";
 import { DepartmentList } from "@/shared/ui/department-badge";
 import admissionStyles from "@/features/catalog/admission-facts.module.css";
 import { AcademicReleaseMismatchError } from "@/shared/api/client";
+import { academicCatalog } from "@/features/catalog/academic-catalog";
 import { CategoryChart, buildComparisonCategories, percentage, classificationIsComplete, type ComparisonCategory } from "@/features/comparison/category-chart";
 import { MatrixCourseEntry, MatrixMissingCell } from "@/features/comparison/matrix-course-entry";
 import { formatMetric, SERIES_COLORS } from "@/features/comparison/presentation";
@@ -105,7 +106,7 @@ function SelectionCards({
           <h2 id="selection-title">Выбранные программы</h2>
         </div>
         <div className={styles.selectionActions}>
-          <Link viewTransition className={styles.button} to="/programs">Изменить выбор</Link>
+          <Link viewTransition className={styles.button} to={academicCatalog()}>Изменить выбор</Link>
         </div>
       </div>
       {storageUnavailable ? <p className={styles.warning} role="alert">Не удалось сохранить выбор в браузере. Сохрани ссылку на сравнение, чтобы вернуться к нему.</p> : null}
@@ -199,7 +200,7 @@ function CategoryComparison({ data }: { data: LoadedProgramComparison }) {
         <header className={styles.categoryHead}>
           <div>
             <h2 className={styles.categoryTitle} id="category-title">Куда уходит учебное время</h2>
-            <p className={styles.categoryCopy}>Категории определены автоматически; часть назначений требует проверки. Доли рассчитаны по часам основной программы.</p>
+            <p className={styles.categoryCopy}>{import.meta.env.VITE_ANDROMEDA_DB2 === "1" ? "Доли рассчитаны по известным часам основной программы. Профтест учитывает только часы дисциплин, распознанных по названию (title-rules-v1)." : "Категории определены автоматически; часть назначений требует проверки. Доли рассчитаны по часам основной программы."}</p>
           </div>
         </header>
         {data.taxonomyUnavailable ? <p className={styles.warning}>Для этих классификаций не удалось подтвердить одну версию таксономии. Дисциплины сохранены в таблице, но сравнимые категории не рассчитываются.</p> : null}
@@ -470,7 +471,7 @@ export default function CompareRoute() {
           <section className={styles.state}>
             <h2>Добавь программы для сравнения</h2>
             <p>Найди программы в поиске выше или выбери их в каталоге. Выбор сохранится в этом браузере.</p>
-            <Link viewTransition className={`${styles.button} ${styles.buttonBlue}`} to="/programs">Открыть каталог</Link>
+            <Link viewTransition className={`${styles.button} ${styles.buttonBlue}`} to={academicCatalog()}>Открыть каталог</Link>
           </section>
         ) : null}
         {isLoading ? <ComparisonSkeleton /> : null}

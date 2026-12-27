@@ -13,6 +13,7 @@ import { buildCurriculumComparison, selectLatestVerifiedPlans } from "./model";
 import { normalizeCatalogProgram, type CatalogProgram } from "@/features/catalog/model";
 import { getProgramAdmission } from "@/features/catalog/admission-api";
 import { buildAdmissionSummary, type AdmissionSummary } from "@/features/catalog/admission-model";
+import { db2 } from "@/shared/api/mode";
 
 declare global {
   interface Window {
@@ -40,6 +41,7 @@ function measureComparisonStage(stage: string): void {
 
 export interface LoadedProgramComparison {
   readonly releaseKey: string;
+  readonly releaseActivatedAt?: string;
   readonly programs: readonly CatalogProgram[];
   readonly invalidSelectionKeys: readonly string[];
   readonly curriculum: ReturnType<typeof buildCurriculumComparison>;
@@ -273,6 +275,7 @@ export async function loadProgramComparison(
 
   return {
     releaseKey: catalog.release.release_key,
+    ...(db2 && { releaseActivatedAt: activeAfterRead.activated_at }),
     programs: selectedPrograms,
     invalidSelectionKeys,
     curriculum,

@@ -1,3 +1,4 @@
+import { storageKey } from "@/shared/browser-state/storage";
 import {
   ACTIVITY_OPTIONS,
   MAX_AVOID,
@@ -24,7 +25,7 @@ export interface FlowState extends FlowSnapshot {
   readonly history: readonly FlowSnapshot[];
 }
 
-const SESSION_KEY = "andromeda.prof-test.session.v1";
+const SESSION_KEY = storageKey("andromeda.prof-test.session.v1");
 const MAX_SERIALIZED_LENGTH = 32_768;
 const MAX_HISTORY = 3 + MAX_COMPARISONS;
 const choices = new Set<number>(PAIR_CHOICES.map(({ value }) => value));

@@ -1,3 +1,6 @@
+import { storageKey } from "@/shared/browser-state/storage";
+import { db2, requireDB2 } from "@/shared/api/mode";
+import { QUESTIONNAIRE_VERSION } from "./questionnaire";
 import type { ProfTestData } from "./api";
 import {
   ACTIVITY_OPTIONS,
@@ -19,7 +22,7 @@ export const RESULT_SNAPSHOT_SCHEMA_VERSION = 1;
 /** Keep this in sync with `MAX_SNAPSHOT_BYTES` in the API application layer. */
 export const MAX_RESULT_SNAPSHOT_BYTES = 48 * 1024;
 export const RESULT_LINK_KEY = "result";
-const SHARE_STORAGE_KEY = "andromeda.prof-test.result-share.v1";
+const SHARE_STORAGE_KEY = storageKey("andromeda.prof-test.result-share.v1");
 const MAX_STORED_SIGNATURE_LENGTH = 4_096;
 
 export interface ResultPreferenceItem {
@@ -217,7 +220,8 @@ function categoryTitle(categories: ReadonlyMap<string, SubjectCategory>, code: s
 }
 
 function roundShare(value: number): number {
-  return Math.round(value * 10_000) / 10_000;
+  // Keep the exact fraction in DB2 snapshots. Round only when displaying it.
+  return db2 ? value : Math.round(value * 10_000) / 10_000;
 }
 
 export function buildResultSnapshot(input: {
@@ -329,22 +333,30 @@ function fitSnapshotBudget(snapshot: ResultSnapshot): ResultSnapshot {
 }
 
 function apiBase(): string {
+  if (db2) return "";
   return ((import.meta.env.VITE_API_BASE_URL as string | undefined) ?? "").replace(/\/$/, "");
 }
 
-async function postJson(path: string, body: unknown): Promise<{ status: number; value: unknown }> {
+async function postJson(path: string, body: unknown, startedAt?: string, signal?: AbortSignal): Promise<{ status: number; value: unknown }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15_000);
   let response: Response;
   try {
     response = await fetch(`${apiBase()}${path}`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      ...(db2 && { redirect: "error" }),
+      headers: {
+        "Content-Type": "application/json", Accept: "application/json",
+        ...(db2 && startedAt && {
+          "X-Andromeda-Profile-Version": QUESTIONNAIRE_VERSION,
+          "X-Andromeda-Started-At": startedAt,
+        }),
+      },
       body: JSON.stringify(body),
       cache: "no-store",
       credentials: "omit",
       referrerPolicy: "no-referrer",
-      signal: controller.signal,
+      signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
     });
   } catch (error) {
     if (controller.signal.aborted) throw new ResultShareError("request_timeout", "The result request timed out.");
@@ -352,6 +364,7 @@ async function postJson(path: string, body: unknown): Promise<{ status: number; 
   } finally {
     clearTimeout(timer);
   }
+  requireDB2(response);
   let value: unknown = null;
   try {
     value = await response.json();
@@ -368,9 +381,9 @@ async function postJson(path: string, body: unknown): Promise<{ status: number; 
   return { status: response.status, value };
 }
 
-export async function saveProfTestResult(token: string, snapshot: ResultSnapshot): Promise<"created" | "existing"> {
+export async function saveProfTestResult(token: string, snapshot: ResultSnapshot, startedAt?: string): Promise<"created" | "existing"> {
   if (!RESULT_TOKEN_PATTERN.test(token)) throw new ResultShareError("invalid_token", "The result token is invalid.");
-  const { value } = await postJson("/api/v1/prof-test/results", { token, snapshot });
+  const { value } = await postJson("/api/v1/prof-test/results", { token, snapshot }, startedAt);
   const status = value && typeof value === "object" ? (value as { status?: unknown }).status : null;
   if (status !== "created" && status !== "existing") {
     throw new ResultShareError("contract_error", "The save response is invalid.");
@@ -378,9 +391,9 @@ export async function saveProfTestResult(token: string, snapshot: ResultSnapshot
   return status;
 }
 
-export async function resolveProfTestResult(token: string): Promise<ResultSnapshot> {
+export async function resolveProfTestResult(token: string, signal?: AbortSignal): Promise<ResultSnapshot> {
   if (!RESULT_TOKEN_PATTERN.test(token)) throw new ResultShareError("invalid_token", "The result token is invalid.");
-  const { value } = await postJson("/api/v1/prof-test/results/resolve", { token });
+  const { value } = await postJson("/api/v1/prof-test/results/resolve", { token }, undefined, signal);
   const snapshot = value && typeof value === "object" ? (value as { snapshot?: unknown }).snapshot : null;
   if (!isResultSnapshot(snapshot)) {
     throw new ResultShareError("contract_error", "The saved result has an invalid shape.");

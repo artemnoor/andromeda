@@ -1,0 +1,3 @@
+{
+  "cls.taxonomy_category i taxonomy_position": "CREATE UNIQUE INDEX taxonomy_position ON cls.taxonomy_category USING btree (taxonomy_version_id, ordinal)"
+}

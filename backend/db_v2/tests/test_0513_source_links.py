@@ -4,6 +4,7 @@ from datetime import date
 from uuid import UUID, uuid4
 
 import pytest
+from extension_approvals import approve_types
 from remediation_helpers import make_org
 from test_0513_extensions import ASSET, _roles
 from test_0513_files import FILE
@@ -131,6 +132,7 @@ def test_bound_writer_matches_normalized_organization(db):
     with db.admin() as owner:
         owner.execute("SET LOCAL ROLE andromeda_db2_owner")
         ASSET.install(owner)
+    approve_types(db, org, ASSET)
     with (
         db.connect("importer", autocommit=True) as i,
         db.connect("editor", autocommit=True) as e,

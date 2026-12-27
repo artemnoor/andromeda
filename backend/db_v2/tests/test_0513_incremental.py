@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import pytest
 from auth_helpers import seed_provenance
+from extension_approvals import approve_types
 from remediation_helpers import make_org
 from test_0513_extensions import _publish, _roles
 from test_0513_layout import DATA, LAYOUT, SCHEMA
@@ -143,6 +144,7 @@ def test_load_books_without_rewriting_shelves_and_correct_one_book(db, tmp_path)
     with db.admin() as c:
         c.execute("SET LOCAL ROLE andromeda_db2_owner")
         bundle.install(c)
+    approve_types(db, org, *bundle.contracts)
 
     def inputs(path, label, known=None):
         evidence = seed_provenance(db, oid, org["roles"], label=label)
