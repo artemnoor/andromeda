@@ -22,6 +22,8 @@ from pydantic import (
     StringConstraints,
 )
 
+from andromeda_api.application.errors import RESULT_NOT_FOUND
+
 TOKEN_BYTES = 32
 TOKEN_LENGTH = 43
 TOKEN_PATTERN = r"^[A-Za-z0-9_-]{43}$"
@@ -283,9 +285,7 @@ class ProfTestResultService:
         digest = token_sha256(token)
         payload = self._store.resolve(token_sha256=digest)
         if payload is None:
-            raise ProfTestResultError(
-                404, "result_not_found", "The saved result was not found."
-            )
+            raise ProfTestResultError(*RESULT_NOT_FOUND)
         try:
             snapshot = ProfTestResultSnapshot.model_validate(payload)
         except ValueError as error:

@@ -22,6 +22,11 @@ from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from andromeda_api.application.errors import (
+    DB2_UNAVAILABLE,
+    INVALID_IDENTITY,
+    RESULT_NOT_FOUND,
+)
 from andromeda_api.application.queries import ApiReadError
 from andromeda_api.profiling import (
     new_request_profile,
@@ -45,7 +50,12 @@ class _BeforeDelivery(Exception):
 
     def __init__(self, status: int):
         super().__init__("delivery_closed")
-        self.status = status
+        # Only known expiration responses may cross the SDK/API boundary.
+        # Unknown codes and a lost transaction return a generic failure.
+        self.failure = {
+            INVALID_IDENTITY.status: INVALID_IDENTITY,
+            RESULT_NOT_FOUND.status: RESULT_NOT_FOUND,
+        }.get(status, DB2_UNAVAILABLE)
 
 
 async def _check_delivery(request: Request, started: bool) -> None:
@@ -120,21 +130,21 @@ class _RequestContext:
                         headers[name] = value
             if guarded:
                 await _check_delivery(request, started=not starting)
+            # Do not place logging, callbacks or other blocking work between
+            # the last authorization check and handoff to the ASGI server.
+            await send(message)
             if starting and self.mode == "db2":
                 logger.info(
                     "db2_response request_id=%s release=%s status=%s elapsed_ms=%.3f",
                     request_id, getattr(request.state, "release", "-"),
                     message["status"], (perf_counter_ns() - started_at) / 1e6,
                 )
-            await send(message)
 
         if self.mode == "db2" and request.method == "POST":
             allowed = await request.app.state.result_quota.allows(path)
             if allowed is not True:
                 if allowed is None:
-                    response = _error_response(
-                        request, 503, "database_unavailable", "DB 2.0 is unavailable."
-                    )
+                    response = _error_response(request, *DB2_UNAVAILABLE)
                 else:
                     response = _error_response(
                         request, 429, "result_quota", "Please retry later."
@@ -148,12 +158,7 @@ class _RequestContext:
             for field in ("release", "source"):
                 if hasattr(request.state, field):
                     delattr(request.state, field)
-            code, detail = {
-                401: ("invalid_identity", "The DB 2.0 operation was not completed."),
-                404: ("result_not_found", "The saved result was not found."),
-                503: ("database_unavailable", "DB 2.0 is unavailable."),
-            }[denied.status]
-            await _error_response(request, denied.status, code, detail)(scope, receive, traced)
+            await _error_response(request, *denied.failure)(scope, receive, traced)
 
 
 async def _expire_shares(pool, stopped: asyncio.Event) -> None:

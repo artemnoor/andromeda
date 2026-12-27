@@ -80,6 +80,49 @@ _ATTEMPT = (
 )
 
 
+_RESULT_FUNCTIONS = (
+    "compat.resolve_result(text)",
+    "compat.save_result(text,text,text)",
+    _ATTEMPT,
+    "compat.resolve_for_delivery(text)",
+)
+
+
+def _result_permissions(conn):
+    # Older 0026/0027 archives lack later functions. Only fixed signatures
+    # from the SDK are considered, never identifiers supplied by an archive.
+    rows = conn.execute(
+        """SELECT name, has_function_privilege(
+               'andromeda_db2_reader', to_regprocedure(name), 'EXECUTE')
+           FROM unnest(%s::text[]) AS functions(name)""",
+        (list(_RESULT_FUNCTIONS),),
+    ).fetchall()
+    grants = {name: allowed for name, allowed in rows if allowed is not None}
+    need(
+        set(_RESULT_FUNCTIONS[:2]) <= grants.keys(),
+        "Missing result store functions",
+    )
+    return grants
+
+
+def _results_sealed(conn):
+    grants = _result_permissions(conn)
+    need(len(set(grants.values())) == 1, "Inconsistent result store permissions")
+    return not any(grants.values())
+
+
+def _set_result_seal(conn, *, sealed):
+    current = _result_permissions(conn)
+    names = [sql.SQL(sig) for sig in _RESULT_FUNCTIONS if sig in current]
+    change = (
+        "REVOKE EXECUTE ON FUNCTION {} FROM andromeda_db2_reader"
+        if sealed
+        else "GRANT EXECUTE ON FUNCTION {} TO andromeda_db2_reader"
+    )
+    conn.execute(sql.SQL(change).format(sql.SQL(", ").join(names)))
+    need(_results_sealed(conn) == sealed, "Result store permission change failed")
+
+
 def _has_attempts(conn):
     return conn.execute(
         "SELECT to_regprocedure(%s) IS NOT NULL", (_ATTEMPT,)
@@ -495,14 +538,7 @@ class Sandbox:
                     "SELECT EXISTS(SELECT FROM compat.result WHERE status='active')"
                 ).fetchone()[0]
             ):
-                conn.execute("""REVOKE EXECUTE ON FUNCTION compat.resolve_result(text),
-                             compat.save_result(text,text,text) FROM andromeda_db2_reader""")
-                if _has_attempts(conn):
-                    conn.execute(
-                        "REVOKE EXECUTE ON FUNCTION "
-                        + _ATTEMPT
-                        + " FROM andromeda_db2_reader"
-                    )
+                _set_result_seal(conn, sealed=True)
                 self.local["results_sealed"] = True
         self.persist()
         self.verify()
@@ -543,6 +579,8 @@ class Sandbox:
                     "SELECT to_regclass('compat.decision_event') IS NOT NULL"
                 ).fetchone()[0]:
                     conn.execute("LOCK TABLE compat.decision_event IN SHARE MODE")
+            need(_results_sealed(recovered), "Restored links must be sealed before reconciliation")
+            need(not _results_sealed(origin), "Source links have not been reconciled")
             _compare_publication(origin, recovered)
             latest = {row[0]: row[1:] for row in origin.execute(columns)}
             copies = recovered.execute(columns).fetchall()
@@ -610,11 +648,7 @@ class Sandbox:
                         == recovered.execute(query, (ids,)).fetchall(),
                         "Profile attribution differed. Shares remain sealed.",
                     )
-                recovered.execute(
-                    "GRANT EXECUTE ON FUNCTION " + _ATTEMPT + " TO andromeda_db2_reader"
-                )
-            recovered.execute("""GRANT EXECUTE ON FUNCTION compat.resolve_result(text),
-                               compat.save_result(text,text,text) TO andromeda_db2_reader""")
+            _set_result_seal(recovered, sealed=False)
         self.local["results_sealed"] = False
         self.persist()
         return {"matched": len(copies), "changed": changed, "reopened": True}

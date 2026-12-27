@@ -13,6 +13,7 @@ from typing import Any
 import anyio
 from fastapi import Request
 
+from andromeda_api.application.errors import DB2_INCOMPLETE_MESSAGE
 from andromeda_api.application.prof_test_results import (
     ProfTestResultError,
     ProfTestResultStoreUnavailable,
@@ -71,7 +72,7 @@ def configure(app) -> None:
                 "error": {
                     "code": code,
                     "request_id": request.state.request_id,
-                    "message": "The DB 2.0 operation was not completed.",
+                    "message": DB2_INCOMPLETE_MESSAGE,
                 }
             },
         )

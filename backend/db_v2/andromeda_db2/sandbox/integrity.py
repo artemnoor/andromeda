@@ -8,7 +8,7 @@ from time import perf_counter
 
 from psycopg import sql
 
-from . import Sandbox, need
+from . import Sandbox, _results_sealed, need
 
 
 def snapshot(s: Sandbox):
@@ -147,9 +147,6 @@ def diagnostics(s: Sandbox):
             "v1_records": loaded,
             "v1_withdrawn": bool(withdrawn),
             "profile_results": results,
-            "profile_links_sealed": not db.execute("""SELECT has_function_privilege(
-                'andromeda_db2_reader','compat.resolve_result(text)','EXECUTE')""").fetchone()[
-                0
-            ],
+            "profile_links_sealed": _results_sealed(db),
             "database_bytes": size,
         }

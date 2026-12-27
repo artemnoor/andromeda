@@ -85,3 +85,30 @@ def test_each_live_frame_reaches_the_transport():
     assert dict(sent[0]["headers"])[b"x-release-id"] == b"synthetic-release"
     assert [m["body"] for m in sent[1:]] == [bytes([i]) for i in range(3)]
     assert not sent[-1]["more_body"]
+
+
+def test_logging_cannot_delay_the_checked_start(monkeypatch):
+    # A slow synchronous handler must only run after the server has received
+    # the headers. If the deadline passes during logging, withhold the body.
+    sent = []
+    observed = []
+
+    def log_start(*args):
+        observed.append([frame["type"] for frame in sent])
+
+    monkeypatch.setattr("andromeda_api.main.logger.info", log_start)
+    with pytest.raises(RuntimeError, match="^delivery_closed$"):
+        asyncio.run(exercise([Guard([LIVE, 0])], sent))
+    assert observed == [["http.response.start"]]
+    assert len(sent) == 1 and sent[0]["status"] == 200
+
+
+@pytest.mark.parametrize("unsupported", [200, 418])
+def test_unrecognized_delivery_status_is_unavailable_without_trace(unsupported):
+    sent = []
+    asyncio.run(exercise([Guard([0], unsupported)], sent))
+    start, body = sent
+    assert start["status"] == 503
+    headers = dict(start["headers"])
+    assert b"x-release-id" not in headers and b"x-source-id" not in headers
+    assert json.loads(body["body"])["error"]["code"] == "database_unavailable"
