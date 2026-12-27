@@ -72,8 +72,24 @@ def origin(port):
     return "http://127.0.0.1:" + str(port)
 
 
+def wait_port_release(port: int, *, timeout: float = 10.0) -> None:
+    """Verify that the next launch can bind before reporting shutdown."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            check_port(port)
+            return
+        except OSError as exc:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError(
+                    f"Local port {port} is still occupied after shutdown"
+                ) from exc
+            time.sleep(min(0.02, remaining))
+
+
 @contextlib.contextmanager
-def child(cmd, cwd, env, log):
+def child(cmd, cwd, env, log, *, listener: int | None = None):
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     with log.open("ab") as dest:
         proc = subprocess.Popen(
@@ -95,6 +111,10 @@ def child(cmd, cwd, env, log):
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait()
+            # A Windows venv launcher may exit before its Python service has
+            # closed the listening socket. Never signal unrelated processes.
+            if listener is not None:
+                wait_port_release(listener)
 
 
 def ready(proc, base, expected):
@@ -166,14 +186,18 @@ def serve_api(
             if quiet:
                 cmd.extend(["--log-level", "warning"])
             name = "api.log" if workers == 1 else f"api-{index}.log"
-            servers.append(stack.enter_context(child(cmd, s.home, env, s.home / name)))
+            servers.append(
+                stack.enter_context(
+                    child(cmd, s.home, env, s.home / name, listener=target)
+                )
+            )
         for server, target in zip(servers, ports, strict=True):
             ready(server, origin(target), expected)
         if workers > 1:
             relay = Path(__file__).with_name("relay.mjs")
             cmd = [node(), str(relay), str(port), *map(str, ports)]
             listener = stack.enter_context(
-                child(cmd, s.home, local_env(), s.home / "relay.log")
+                child(cmd, s.home, local_env(), s.home / "relay.log", listener=port)
             )
             ready(listener, origin(port), expected)
             servers.append(listener)
@@ -243,7 +267,9 @@ def application(
             str(web_port),
             "--strictPort",
         ]
-        with child(cmd, web, serving, s.home / "web.log") as frontend:
+        with child(
+            cmd, web, serving, s.home / "web.log", listener=web_port
+        ) as frontend:
             ready(frontend, site, expected)
             yield api, site, (*servers, frontend)
 

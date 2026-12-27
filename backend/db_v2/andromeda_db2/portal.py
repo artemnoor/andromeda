@@ -234,6 +234,12 @@ class Portal:
     def history(self, id, release_id):
         return self._read(id, historical=_identifier(release_id))
 
+    def withdrawal(self, id, release_id):
+        """Read a specific withdrawal under current historical access rights."""
+        return self._read_call(
+            "SELECT portal.withdrawal_at(%s,%s,%s)", id, _identifier(release_id)
+        )
+
     def evaluate(self, id, choices, release_id):
         if not isinstance(choices, dict):
             raise PortalError(422, "invalid_selection")
@@ -301,8 +307,20 @@ class Portal:
             "publish", expected_release_id, command_id, card=id, correction=correction
         )
 
-    def revoke(self, id, expected_release_id, command_id):
-        return self._activate("revoke", expected_release_id, command_id, card=id)
+    def revoke(self, id, expected_release_id, command_id, reason):
+        """Withdraw a card with an explicit reason, visible only in the audit history."""
+        if not isinstance(reason, str) or "\x00" in reason:
+            raise PortalError(422, "invalid_withdrawal_reason")
+        reason = reason.strip()
+        if not 1 <= len(reason) <= 500 or reason.casefold() == "portal revoke":
+            raise PortalError(422, "invalid_withdrawal_reason")
+        return self._activate(
+            "revoke",
+            expected_release_id,
+            command_id,
+            card=id,
+            correction={"reason": reason},
+        )
 
     def rollback(self, id, expected_release_id, command_id, restore_from):
         return self._activate(

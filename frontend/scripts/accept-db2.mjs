@@ -20,6 +20,13 @@ let step = "browser";
 const browserEnv = Object.fromEntries(Object.entries(env).filter(([key]) => !/^DB2_/i.test(key)));
 const browser = await chromium.launch({ headless: true, env: browserEnv });
 let saves = 0;
+function traceResponse(response, dropped = false) {
+  const url = new URL(response.url());
+  if (!url.pathname.startsWith("/api/")) return;
+  const h = response.headers();
+  evidence.requests.push({ path: url.pathname, status: response.status(), mode: h["x-db-mode"], request: h["x-request-id"],
+    release: h["x-release-id"], source: h["x-source-id"], noStore: h["cache-control"]?.includes("no-store"), ...(dropped && { dropped: true }) });
+}
 async function isolatedContext() {
   const context = await browser.newContext({ serviceWorkers: "block", locale: "ru-RU", reducedMotion: "reduce" });
   await context.route("**/*", route => {
@@ -34,11 +41,7 @@ async function isolatedContext() {
     if (new URL(request.url()).pathname === "/api/v1/prof-test/results" && request.method() === "POST") saves++;
   });
   context.on("response", response => {
-    const url = new URL(response.url());
-    if (!url.pathname.startsWith("/api/")) return;
-    const h = response.headers();
-    evidence.requests.push({ path: url.pathname, status: response.status(), mode: h["x-db-mode"], request: h["x-request-id"],
-      release: h["x-release-id"], source: h["x-source-id"], noStore: h["cache-control"]?.includes("no-store") });
+    traceResponse(response);
   });
   context.on("page", page => page.on("pageerror", () => { evidence.pageErrors++; }));
   return context;
@@ -277,7 +280,7 @@ async function edit() {
   await token.fill("");
   await expect(history).toHaveCount(0);
   finish();
-  step = "revocation";
+  step = "lost-revoke-receipt";
   await go("/editor?id=" + encodeURIComponent(revoked), rival);
   await button("Загрузить карточку", rival).click();
   await expect(rival.locator("[data-release]")).toHaveAttribute("data-release", published);
@@ -289,9 +292,59 @@ async function edit() {
   await load.click();
   await visible(admin.locator("[data-release]"));
   await token.fill(editor);
+  const reason = "Учебная проверка отзыва перед повторной сверкой набора 2024 года";
+  await expect(button("Снять с публикации", admin)).toBeDisabled();
+  await admin.getByLabel("Причина снятия с публикации").fill(reason);
+  const revokePath = "/api/v2/programs/" + encodeURIComponent(revoked) + "/revoke";
+  const revokeUrl = origin + revokePath;
+  let dropped, firstBody;
+  await admin.route(revokeUrl, async route => {
+    try {
+      firstBody = route.request().postData();
+      dropped = await route.fetch({ maxRedirects: 0 });
+      traceResponse(dropped, true);
+    } finally {
+      await route.abort("connectionreset");
+    }
+  }, { times: 1 });
   admin.once("dialog", dialog => dialog.accept());
   await button("Снять с публикации", admin).click();
+  await visible(admin.getByText(/Подтверждение не получено/));
+  await expect(admin.locator("[data-receipt]")).toHaveCount(0);
+  assert.equal(dropped.status(), 200);
+  const original = await dropped.json();
+  assert.equal(original.action, "revoke");
+  assert.equal(original.id, revoked);
+  assert.equal(original.replayed, false);
+  assert.equal(original.release_id, dropped.headers()["x-release-id"]);
+  const command = JSON.parse(firstBody);
+  assert.ok(command.command_id);
+  assert.equal(command.expected_release_id, published);
+  assert.equal(command.reason, reason);
+  const refreshed = admin.waitForResponse(origin + "/api/v2/programs/" + encodeURIComponent(revoked));
+  await admin.evaluate(() => window.dispatchEvent(new Event("focus")));
+  assert.equal((await refreshed).status(), 404);
+  await visible(admin.getByText("Карточка недоступна в этом выпуске.", { exact: true }));
+  await expect(admin.locator("[data-release]")).toHaveCount(0);
+  finish();
+  step = "revocation";
+  const repeated = admin.waitForResponse(revokeUrl);
+  await button("Повторить ту же команду", admin).click();
+  const replay = await repeated;
+  assert.equal(replay.status(), 200);
+  assert.equal(replay.request().postData(), firstBody);
+  assert.deepEqual(await replay.json(), { ...original, replayed: true });
+  const firstRequest = dropped.headers()["x-request-id"];
+  const retryRequest = replay.headers()["x-request-id"];
+  assert.notEqual(firstRequest, retryRequest);
+  assert.equal(evidence.requests.filter(r => r.path === revokePath).length, 2);
+  evidence.revokeReplay = { release_id: original.release_id, firstRequest, retryRequest, identical: true, replayed: true };
+  await visible(admin.getByText("Повтор ранее выполненной команды."));
+  await expect(button("Повторить ту же команду", admin)).toHaveCount(0);
   await visible(admin.locator("[data-receipt]"));
+  const withdrawn = await admin.locator("[data-receipt]").getAttribute("data-receipt");
+  assert.ok(withdrawn && withdrawn !== published);
+  assert.equal(withdrawn, original.release_id);
   await visible(page.getByText("Карточка недоступна в этом выпуске."));
   assert.equal(await page.locator("[data-release]").count(), 0);
   finish();
@@ -316,6 +369,36 @@ async function edit() {
   await visible(history);
   assert.equal(await history.locator("[data-release]").getAttribute("data-release"), published);
   await admin.close();
+  finish();
+  step = "withdrawal-history";
+  const auditContext = await isolatedContext();
+  const audit = await auditContext.newPage();
+  await go("/editor?id=" + encodeURIComponent(revoked), audit);
+  const auditKey = audit.locator('input[type="password"]');
+  await auditKey.fill(reviewer);
+  await audit.getByLabel("Идентификатор выпуска").fill(withdrawn);
+  const auditPath = "/api/v2/programs/" + revoked + "/history/" + withdrawn + "/withdrawal";
+  const pending = audit.waitForResponse(response => new URL(response.url()).pathname === auditPath);
+  await button("Проверить снятие с публикации", audit).click();
+  const response = await pending;
+  assert.equal(response.status(), 200);
+  const record = await response.json();
+  assert.equal(record.id, revoked);
+  assert.equal(record.release_id, withdrawn);
+  assert.equal(record.previous_release_id, published);
+  assert.equal(record.reason_status, "recorded");
+  assert.equal(record.reason, reason);
+  assert.equal(record.source_sha256, response.headers()["x-source-id"]);
+  assert.equal(response.headers()["x-release-id"], withdrawn);
+  assert.ok(record.decision_id);
+  const panel = audit.getByRole("region", { name: "Снятие с публикации" });
+  for (const value of [reason, withdrawn, published, record.decision_id, record.source_sha256]) {
+    await visible(panel.getByText(value, { exact: true }));
+  }
+  await auditKey.fill("");
+  await expect(panel).toHaveCount(0);
+  await auditContext.close();
+  evidence.withdrawal = { release_id: withdrawn, decision_id: record.decision_id, previous_release_id: published };
   finish();
 }
 

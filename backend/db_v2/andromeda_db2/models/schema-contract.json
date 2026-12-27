@@ -38,7 +38,9 @@
     "0034_integrity",
     "0035_taxonomy_order",
     "0036_receipt_contract",
-    "0037_evidence_order"
+    "0037_evidence_order",
+    "0038_withdrawal_reason",
+    "0039_taxonomy_guard"
   ],
   "create_all_policy": "forbidden_for_deployment",
   "orm_scope": [

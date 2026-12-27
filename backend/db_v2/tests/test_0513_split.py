@@ -154,27 +154,52 @@ def test_all_split_domains_and_replay(db):
             "joint_program",
             "joint_agreement",
         }
+        calls = {}
         for kind, (source, fields) in cases.items():
             receipt = _reserve(c, org, kind, source, dec)
             target = receipt["target_ids"][0]
             args = (c, tok, oid, kind, receipt, target)
             with pytest.raises(ValueError, match="unexpected"):
                 materialize_split(*args, **basis, **fields, idempotency_key="never")
-            with pytest.raises(
-                (psycopg.errors.InsufficientPrivilege, psycopg.IntegrityError)
-            ):
-                materialize_split(
-                    *args,
-                    **(
-                        basis
-                        | fields
-                        | {"observation_id": other["prov"]["observation_id"]}
+            calls[kind] = (args, fields)
+
+        # A category split cannot append to the already committed v1. A rejected
+        # request must leave its reservation available for the correct v2.
+        args, category = calls["taxonomy_category"]
+        with pytest.raises(
+            psycopg.errors.CheckViolation, match="taxonomy_membership_closed"
+        ):
+            materialize_split(*args, **basis, **category)
+        results = {}
+        with c.transaction():
+            for kind, (args, fields) in calls.items():
+                if kind == "taxonomy_category":
+                    fields["taxonomy_version_id"] = results["taxonomy_version"][
+                        "entity_id"
+                    ]
+                with (
+                    pytest.raises(
+                        (psycopg.errors.InsufficientPrivilege, psycopg.IntegrityError)
                     ),
-                )
-            result = materialize_split(*args, **basis, **fields)
+                    c.transaction(),
+                ):
+                    materialize_split(
+                        *args,
+                        **(
+                            basis
+                            | fields
+                            | {"observation_id": other["prov"]["observation_id"]}
+                        ),
+                    )
+                results[kind] = materialize_split(*args, **basis, **fields)
+
+        # Replay every receipt only after commit, when both versions are sealed.
+        for kind, (args, fields) in calls.items():
+            target = args[-1]
+            result = results[kind]
             assert (
                 result["entity_id"] == target
-                and result["change_id"] == receipt["change_id"]
+                and result["change_id"] == args[-2]["change_id"]
             )
             assert result["version_id"] and result == materialize_split(
                 *args, **basis, **fields
@@ -191,6 +216,93 @@ def test_all_split_domains_and_replay(db):
                     ).fetchone()[0]
                     == target
                 )
+
+        with db.admin() as admin:
+            for version, member in (
+                (ds["taxonomy"]["version_id"], ds["taxonomy"]["category_id"]),
+                (
+                    results["taxonomy_version"]["entity_id"],
+                    results["taxonomy_category"]["entity_id"],
+                ),
+            ):
+                assert admin.execute(
+                    "SELECT id::text FROM cls.taxonomy_category WHERE taxonomy_version_id=%s",
+                    (version,),
+                ).fetchall() == [(member,)]
+
+
+def test_taxonomy_split_all_targets_rollback_and_reverse_replay(db):
+    org = make_org(db, "split-pair")
+    source = add_full_dataset(db, org)["taxonomy"]
+    tok, oid = org["roles"]["editor"]["token"], org["org_id"]
+    basis = {key: org["prov"][key] for key in ("observation_id", "decision_id")}
+    dec = _decision(db, org, "split")
+    with db.admin() as root:
+        digest = root.execute(
+            "SELECT sha256 FROM prv.source_artifact WHERE id=%s",
+            (org["prov"]["artifact_id"],),
+        ).fetchone()[0]
+    with db.connect("editor", autocommit=True) as c:
+        versions = _reserve(c, org, "taxonomy_version", source["version_id"], dec)
+        categories = _reserve(c, org, "taxonomy_category", source["category_id"], dec)
+
+    def branch(conn, index):
+        version = materialize_split(
+            conn,
+            tok,
+            oid,
+            "taxonomy_version",
+            versions,
+            versions["target_ids"][index],
+            taxonomy_id=source["taxonomy_id"],
+            version_label=f"branch-{index}",
+            definition_digest=digest,
+            **basis,
+        )
+        category = materialize_split(
+            conn,
+            tok,
+            oid,
+            "taxonomy_category",
+            categories,
+            categories["target_ids"][index],
+            taxonomy_version_id=version["entity_id"],
+            code="A",
+            name="Entry",
+            definition=f"Branch {index}",
+            ordinal=1,
+            **basis,
+        )
+        return version, category
+
+    def members():
+        with db.admin() as root:
+            assert root.execute(
+                "SELECT count(*) FROM cls.taxonomy_build"
+            ).fetchone() == (0,)
+            return set(
+                root.execute(
+                    """SELECT c.taxonomy_version_id::text,c.id::text FROM cls.taxonomy_category c
+                JOIN cls.taxonomy_version v ON v.id=c.taxonomy_version_id
+                WHERE v.taxonomy_id=%s""",
+                    (source["taxonomy_id"],),
+                ).fetchall()
+            )
+
+    original = {(source["version_id"], source["category_id"])}
+    with db.connect("editor", autocommit=False) as c:
+        attempted = [branch(c, index) for index in (0, 1)]
+        c.rollback()
+    assert members() == original
+    with db.connect("editor", autocommit=False) as c:
+        assert [branch(c, index) for index in (1, 0)] == attempted[::-1]
+    expected = original | set(
+        zip(versions["target_ids"], categories["target_ids"], strict=True)
+    )
+    assert len(expected) == 3 and members() == expected
+    with db.connect("editor", autocommit=True) as c:
+        assert [branch(c, index) for index in (0, 1)] == attempted
+    assert members() == expected
 
 
 def test_split_joint_paths_and_revocation(db):

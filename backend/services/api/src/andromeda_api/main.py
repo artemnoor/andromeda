@@ -128,6 +128,18 @@ async def _lifespan(app: FastAPI):
     stopped = asyncio.Event()
     cleanup = asyncio.create_task(_expire_shares(editor, stopped)) if editor else None
     try:
+        startup_slots = getattr(app.state, "db2_startup_slots", 0)
+        reader = pools.get("ANDROMEDA_DB2_DSN")
+        if startup_slots and reader is not None:
+            from andromeda_api.dependencies.db2 import prepare_readers
+
+            start = perf_counter_ns()
+            prepared = await asyncio.to_thread(prepare_readers, reader, startup_slots)
+            logger.log(
+                logging.INFO if prepared else logging.WARNING,
+                "db2_reader_startup slots=%d prepared=%s elapsed_ms=%.3f",
+                startup_slots, prepared, (perf_counter_ns() - start) / 1e6,
+            )
         yield
     finally:
         if cleanup:

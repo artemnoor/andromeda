@@ -8,6 +8,7 @@ export type Evaluation = Schemas["Evaluation"];
 export type Catalog = Schemas["PortalCatalog"];
 export type Correction = Schemas["Correction"];
 export type Receipt = Schemas["Mutation"];
+export type Withdrawal = Schemas["Withdrawal"];
 export type Choices = Record<string, string[]>;
 
 export class PortalError extends Error {
@@ -105,6 +106,19 @@ export async function history(id: string, release_id: string, token: string, sig
   return record;
 }
 
+export async function withdrawal(id: string, release_id: string, token: string, signal: AbortSignal): Promise<Withdrawal> {
+  const response = await client.GET("/api/v2/programs/{id}/history/{release_id}/withdrawal", {
+    params: { path: { id, release_id } }, headers: auth(token), signal,
+  });
+  const record = verify(response, release_id);
+  const headers = response.response.headers;
+  if (record.id !== id || headers.get("X-Source-Id") !== record.source_sha256 ||
+      !headers.get("X-Request-Id") || !headers.get("Cache-Control")?.includes("no-store") ||
+      !(record.reason_status === "recorded" && record.reason?.trim() ||
+        record.reason_status === "legacy_unknown" && record.reason === null)) throw new PortalError(502);
+  return record;
+}
+
 export async function evaluateHistory(item: Card, token: string, choices: Choices, signal: AbortSignal): Promise<Evaluation> {
   const result = verify(await client.POST("/api/v2/programs/{id}/history/{release_id}/evaluate", {
     params: { path: { id: item.id, release_id: item.release_id } }, headers: auth(token), body: { choices }, signal,
@@ -113,14 +127,15 @@ export async function evaluateHistory(item: Card, token: string, choices: Choice
   return result;
 }
 
-export async function change(item: Card, token: string, command_id: string, correction: Correction | null): Promise<Receipt> {
+export async function change(item: Card, token: string, command_id: string, action: Correction | { reason: string }): Promise<Receipt> {
   const request = {
     params: { path: { id: item.id } }, headers: auth(token), signal: AbortSignal.timeout(15000),
     body: { expected_release_id: item.release_id, command_id },
   };
-  const result = correction
-    ? verify(await client.POST("/api/v2/programs/{id}/publish", { ...request, body: { ...request.body, correction } }))
-    : verify(await client.POST("/api/v2/programs/{id}/revoke", request));
-  if (result.id !== item.id || result.action !== (correction ? "publish" : "revoke")) throw new PortalError(502);
+  const publishing = !("reason" in action);
+  const result = publishing
+    ? verify(await client.POST("/api/v2/programs/{id}/publish", { ...request, body: { ...request.body, correction: action } }))
+    : verify(await client.POST("/api/v2/programs/{id}/revoke", { ...request, body: { ...request.body, reason: action.reason } }));
+  if (result.id !== item.id || result.action !== (publishing ? "publish" : "revoke")) throw new PortalError(502);
   return result;
 }

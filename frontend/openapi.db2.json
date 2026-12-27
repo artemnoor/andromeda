@@ -971,27 +971,6 @@
         "title": "Choices",
         "type": "object"
       },
-      "Command": {
-        "additionalProperties": false,
-        "properties": {
-          "command_id": {
-            "format": "uuid",
-            "title": "Command Id",
-            "type": "string"
-          },
-          "expected_release_id": {
-            "format": "uuid",
-            "title": "Expected Release Id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "expected_release_id",
-          "command_id"
-        ],
-        "title": "Command",
-        "type": "object"
-      },
       "CompetitionPoolRecord": {
         "additionalProperties": false,
         "properties": {
@@ -4784,6 +4763,35 @@
         "title": "ResolveResultResponse",
         "type": "object"
       },
+      "RevokeCommand": {
+        "additionalProperties": false,
+        "properties": {
+          "command_id": {
+            "format": "uuid",
+            "title": "Command Id",
+            "type": "string"
+          },
+          "expected_release_id": {
+            "format": "uuid",
+            "title": "Expected Release Id",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Trimmed reason for withdrawal. The legacy placeholder Portal revoke is reserved.",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_release_id",
+          "command_id",
+          "reason"
+        ],
+        "title": "RevokeCommand",
+        "type": "object"
+      },
       "SaveResultResponse": {
         "additionalProperties": false,
         "properties": {
@@ -6170,6 +6178,71 @@
           "type"
         ],
         "title": "ValidationError",
+        "type": "object"
+      },
+      "Withdrawal": {
+        "additionalProperties": false,
+        "properties": {
+          "decision_id": {
+            "format": "uuid",
+            "title": "Decision Id",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "previous_release_id": {
+            "format": "uuid",
+            "title": "Previous Release Id",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "reason_status": {
+            "enum": [
+              "recorded",
+              "legacy_unknown"
+            ],
+            "title": "Reason Status",
+            "type": "string"
+          },
+          "recorded_at": {
+            "format": "date-time",
+            "title": "Recorded At",
+            "type": "string"
+          },
+          "release_id": {
+            "format": "uuid",
+            "title": "Release Id",
+            "type": "string"
+          },
+          "source_sha256": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Source Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "release_id",
+          "previous_release_id",
+          "decision_id",
+          "recorded_at",
+          "reason",
+          "reason_status",
+          "source_sha256"
+        ],
+        "title": "Withdrawal",
         "type": "object"
       }
     },
@@ -9310,6 +9383,140 @@
         ]
       }
     },
+    "/api/v2/programs/{id}/history/{release_id}/withdrawal": {
+      "get": {
+        "description": "Read the withdrawal decision with scoped history authorization.",
+        "operationId": "withdrawal_api_v2_programs__id__history__release_id__withdrawal_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "release_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Release Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Withdrawal"
+                }
+              }
+            },
+            "description": "Successful Response",
+            "headers": {
+              "X-DB-Mode": {
+                "description": "db2",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Release-Id": {
+                "description": "Catalog UUID or BMSTU compatibility release key",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "Request correlation identifier",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Source-Id": {
+                "description": "SHA-256 of the catalog manifest, card source, or BMSTU bundle",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Missing or invalid identity"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Identity does not have the requested scope"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Program unavailable in this publication"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Stale release, unavailable plan, or conflicting command"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Publication or database unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Withdrawal",
+        "tags": [
+          "DB 2.0"
+        ]
+      }
+    },
     "/api/v2/programs/{id}/publish": {
       "post": {
         "description": "Publish a sourced note against an expected release. Reuse command_id for retries.",
@@ -9462,7 +9669,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Command"
+                "$ref": "#/components/schemas/RevokeCommand"
               }
             }
           },

@@ -634,6 +634,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v2/programs/{id}/history/{release_id}/withdrawal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Withdrawal
+         * @description Read the withdrawal decision with scoped history authorization.
+         */
+        get: operations["withdrawal_api_v2_programs__id__history__release_id__withdrawal_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v2/programs/{id}/publish": {
         parameters: {
             query?: never;
@@ -947,19 +967,6 @@ export interface components {
              * Format: uuid
              */
             release_id: string;
-        };
-        /** Command */
-        Command: {
-            /**
-             * Command Id
-             * Format: uuid
-             */
-            command_id: string;
-            /**
-             * Expected Release Id
-             * Format: uuid
-             */
-            expected_release_id: string;
         };
         /** CompetitionPoolRecord */
         CompetitionPoolRecord: {
@@ -2028,6 +2035,24 @@ export interface components {
         ResolveResultResponse: {
             snapshot: components["schemas"]["ProfTestResultSnapshot"];
         };
+        /** RevokeCommand */
+        RevokeCommand: {
+            /**
+             * Command Id
+             * Format: uuid
+             */
+            command_id: string;
+            /**
+             * Expected Release Id
+             * Format: uuid
+             */
+            expected_release_id: string;
+            /**
+             * Reason
+             * @description Trimmed reason for withdrawal. The legacy placeholder Portal revoke is reserved.
+             */
+            reason: string;
+        };
         /** SaveResultResponse */
         SaveResultResponse: {
             /**
@@ -2426,6 +2451,40 @@ export interface components {
             msg: string;
             /** Error Type */
             type: string;
+        };
+        /** Withdrawal */
+        Withdrawal: {
+            /**
+             * Decision Id
+             * Format: uuid
+             */
+            decision_id: string;
+            /** Id */
+            id: string;
+            /**
+             * Previous Release Id
+             * Format: uuid
+             */
+            previous_release_id: string;
+            /** Reason */
+            reason: string | null;
+            /**
+             * Reason Status
+             * @enum {string}
+             */
+            reason_status: "recorded" | "legacy_unknown";
+            /**
+             * Recorded At
+             * Format: date-time
+             */
+            recorded_at: string;
+            /**
+             * Release Id
+             * Format: uuid
+             */
+            release_id: string;
+            /** Source Sha256 */
+            source_sha256: string;
         };
     };
     responses: never;
@@ -3998,6 +4057,91 @@ export interface operations {
             };
         };
     };
+    withdrawal_api_v2_programs__id__history__release_id__withdrawal_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                release_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    /** @description db2 */
+                    "X-DB-Mode"?: string;
+                    /** @description Catalog UUID or BMSTU compatibility release key */
+                    "X-Release-Id"?: string;
+                    /** @description Request correlation identifier */
+                    "X-Request-Id"?: string;
+                    /** @description SHA-256 of the catalog manifest, card source, or BMSTU bundle */
+                    "X-Source-Id"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Withdrawal"];
+                };
+            };
+            /** @description Missing or invalid identity */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorEnvelope"];
+                };
+            };
+            /** @description Identity does not have the requested scope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorEnvelope"];
+                };
+            };
+            /** @description Program unavailable in this publication */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorEnvelope"];
+                };
+            };
+            /** @description Stale release, unavailable plan, or conflicting command */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorEnvelope"];
+                };
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorEnvelope"];
+                };
+            };
+            /** @description Publication or database unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorEnvelope"];
+                };
+            };
+        };
+    };
     publish_api_v2_programs__id__publish_post: {
         parameters: {
             query?: never;
@@ -4097,7 +4241,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["Command"];
+                "application/json": components["schemas"]["RevokeCommand"];
             };
         };
         responses: {

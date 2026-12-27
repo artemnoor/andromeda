@@ -6,6 +6,7 @@ from datetime import date
 
 import psycopg
 import pytest
+from helpers import EXPECTED_HEAD
 from test_0512_legacy import _upgrade
 from test_0512_legacy import legacy as legacy  # noqa: PLC0414
 from test_adm import Lab, manifest, u
@@ -292,4 +293,4 @@ def test_preexisting_active_revision_is_verified_without_rewriting_history(
         (head,) = root.execute(
             "SELECT version_num FROM db2_meta.alembic_version_db2"
         ).fetchone()
-        assert head == ("0037_evidence_order" if valid else "0033_vocabulary_order")
+        assert head == (EXPECTED_HEAD if valid else "0033_vocabulary_order")

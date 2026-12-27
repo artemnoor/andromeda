@@ -395,7 +395,7 @@ def test_abort_late_command_rollback_history_and_stale_retries(db):
         key,
         dict(lab.correction, note="conflict"),
     )
-    error(409, lab.editor.revoke, lab.id, base, uuid4())
+    error(409, lab.editor.revoke, lab.id, base, uuid4(), "Conflicting change")
     error(422, lab.editor.install, lab.org, lab.approve(), changed, uuid4())
     rolled = lab.editor.rollback(lab.id, changed, uuid4(), base)
     assert rolled["release_id"] not in (base, changed)
@@ -419,7 +419,7 @@ def test_withdrawal_serializes_readers_and_invalidates_current(db):
         with ThreadPoolExecutor(max_workers=4) as threads:
             with db.connect("editor") as conn, conn.transaction():
                 receipt = Portal(conn, lab.keys["editor"]["token"]).revoke(
-                    lab.id, base, uuid4()
+                    lab.id, base, uuid4(), "Evidence under review"
                 )
                 pending = threads.submit(error, 404, consumer.program, lab.id)
                 with db.connect("reader") as blocked:
@@ -699,7 +699,7 @@ def test_incremental_listing_matches_recomputation_and_historical_versions(db):
         lab.editor.history(lab.id, release)["editorial"]["note"]
         == lab.correction["note"]
     )
-    lab.editor.revoke(lab.id, revision, uuid4())
+    lab.editor.revoke(lab.id, revision, uuid4(), "Superseded source")
     compare()
     with db.admin() as root:
         root.execute("UPDATE portal.list_item SET body=body - 'name'")
@@ -740,7 +740,9 @@ def test_like_named_programs_bind_to_the_exact_entities(db):
     )
     assert lab.reader.program(a["id"])["release_id"] == base
     assert lab.reader.program(a["id"])["program_version_id"] == a["program_version_id"]
-    changed = lab.editor.revoke(lab.id, base, uuid4())["release_id"]
+    changed = lab.editor.revoke(
+        lab.id, base, uuid4(), "Correcting the program identity"
+    )["release_id"]
     with pytest.raises(QuarantinedExtract) as duplicate:
         rebind(lab, [dict(rows[0], id="second-key")])
     assert duplicate.value.status_code == 422
@@ -1173,7 +1175,9 @@ def test_catalog_never_silently_drops_a_plan_from_issued_pages(db, restricted):
     )
     assert lab.editor.history(lab.id, prior) == original
     error(409, lab.reader.catalog, **cursor)
-    revoked = lab.editor.revoke(lab.id, current, uuid4())["release_id"]
+    revoked = lab.editor.revoke(lab.id, current, uuid4(), "Plan pending review")[
+        "release_id"
+    ]
     assert lab.reader.catalog()["release_id"] == revoked
     assert [r["id"] for r in lab.reader.catalog()["items"]] == ["before-a", "before-b"]
     error(404, lab.reader.program, lab.id)
@@ -1638,7 +1642,9 @@ def test_offer_batch_semantic_aliases_do_not_merge_raw_values(db):
         lab.reader.program(original["id"])["admission"][0]["exams"][0]["minimum"] == 60
     )
     error(404, lab.reader.program, "north2")
-    withdrawn = lab.editor.revoke(original["id"], release, uuid4())["release_id"]
+    withdrawn = lab.editor.revoke(
+        original["id"], release, uuid4(), "Conflicting title"
+    )["release_id"]
     error(422, lab.editor.install, lab.org, competing, withdrawn, uuid4())
     for label in (
         "Северный",
@@ -1753,12 +1759,15 @@ def test_offer_batch_upgrade_refuses_ambiguous_live_rows_and_pending_reviews(
             "SELECT to_regprocedure('portal.require_offer_keys(uuid,jsonb)')"
         ).fetchone() == (None,)
     assert lab.reader.program("second") == original
-    after = lab.editor.revoke("second", old, uuid4())["release_id"]
+    # Both withdrawals are issued before the reason field exists (0027).
+    after = lab.editor._activate("revoke", old, uuid4(), card="second")["release_id"]
     # With one conflicting tombstone still in use, the other ID cannot be
     # treated as a legitimate continuation of that offer.
     with pytest.raises(AssertionError, match="identity_conflict"):
         _upgrade(db.migrator_dsn, name, "0028_offer_identity")
-    after = lab.editor.revoke(first["id"], after, uuid4())["release_id"]
+    after = lab.editor._activate("revoke", after, uuid4(), card=first["id"])[
+        "release_id"
+    ]
     current = lab.reader.program(keep["id"])
     for _ in range(2):
         _upgrade(db.migrator_dsn, name, "0028_offer_identity")
@@ -1812,7 +1821,9 @@ def test_offer_batch_authorized_resupply_retains_each_source_spelling(db):
         rebind(lab, [dict(latest, id="fresh-spacing")])
     assert rival.value.receipt["issue"] == "identity_conflict"
     # An equivalent spelling is not evidence that a withdrawn source was corrected.
-    withdrawn = lab.editor.revoke(lab.id, new, uuid4())["release_id"]
+    withdrawn = lab.editor.revoke(lab.id, new, uuid4(), "Reconciliation in progress")[
+        "release_id"
+    ]
     lab.bound = rebind(lab, [dict(latest, campus="ВЕРХНИЙ\u00a0ГОРОД")])
     error(422, lab.install, withdrawn)
     error(404, lab.reader.program, lab.id)

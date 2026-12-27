@@ -14,3 +14,11 @@ frontend/openapi.json linguist-generated=true
 frontend/src/shared/api/schema.d.ts linguist-generated=true
 frontend/openapi.json text eol=lf
 frontend/src/shared/api/schema.d.ts text eol=lf
+
+# Preserve the byte identity of the reviewed BMSTU bundle on Windows.
+backend/data/bmstu-2026/README.md text eol=lf
+backend/data/bmstu-2026/admission_plan_source_comparison.json text eol=lf
+backend/data/bmstu-2026/manual_review.csv text eol=lf
+backend/data/bmstu-2026/report.md text eol=lf
+backend/data/bmstu-2026/user_confirmed_study_plan_links.json text eol=lf
+backend/data/bmstu-2026/validation_report.json text eol=lf

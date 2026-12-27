@@ -90,9 +90,11 @@ def configure(app) -> None:
     workers = int(os.environ.get("ANDROMEDA_DB2_API_WORKERS", "1"))
     if workers not in (1, 2, 4):
         raise ValueError("The isolated API supports one, two or four local workers")
+    readers = 24 // workers
+    app.state.db2_startup_slots = readers if workers > 1 else 0
     app.state.db2_dsns = {
-        name: LocalPool(value, size // workers)
-        for name, size in (("ANDROMEDA_DB2_DSN", 24), ("ANDROMEDA_DB2_EDITOR_DSN", 4))
+        name: LocalPool(value, size)
+        for name, size in (("ANDROMEDA_DB2_DSN", readers), ("ANDROMEDA_DB2_EDITOR_DSN", 4 // workers))
         if (value := os.environ.get(name))
     }
     app.state.result_quota = ResultQuota(app.state.db2_dsns.get("ANDROMEDA_DB2_DSN"))
@@ -100,6 +102,25 @@ def configure(app) -> None:
     app.dependency_overrides[get_queries] = queries
     app.dependency_overrides[get_prof_test_result_repository] = result_store
     app.include_router(router)
+
+
+def prepare_readers(pool, count: int) -> bool:
+    """Check independent connections without reading or caching any catalogue data."""
+    import psycopg
+    from andromeda_db2.config import ROLE_READER
+    from andromeda_db2.portal import PortalError
+    from andromeda_db2.transport import transaction
+
+    try:
+        # Keep earlier slots checked out while opening the next one. Always
+        # release them, including on a failed role check or partial startup.
+        with ExitStack() as held:
+            for _ in range(count):
+                held.enter_context(transaction(pool, ROLE_READER))
+    except (psycopg.Error, PortalError):
+        # The API can still return 503 and retry on the next live request.
+        return False
+    return True
 
 
 async def emission(request: Request) -> AsyncIterator[None]:
@@ -127,7 +148,9 @@ def portal(request: Request, credential: str | None = None):
 def trace(request: Request, data: dict) -> Any:
     request.state.release = str(data["release_id"])
     request.state.source = (
-        data.get("source", {}).get("sha256") or data["manifest_sha256"]
+        data.get("source", {}).get("sha256")
+        or data.get("source_sha256")
+        or data["manifest_sha256"]
     )
     return data
 

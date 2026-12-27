@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
 from andromeda_contracts.api.v1.models import ApiErrorEnvelope
 from fastapi import APIRouter, Depends, Query, Request, Response, Security
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
 
 from andromeda_api.application.compat_queries import CompatQueries
 from andromeda_api.application.queries import ApiReadError
@@ -265,6 +266,37 @@ class PublishCommand(Command):
     correction: Correction
 
 
+class RevokeCommand(Command):
+    reason: str = Field(
+        strict=True,
+        min_length=1,
+        max_length=500,
+        description="Trimmed reason for withdrawal. The legacy placeholder Portal revoke is reserved.",
+    )
+
+    @field_validator("reason", mode="before")
+    @classmethod
+    def normalize_reason(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        value = value.strip()
+        if value.casefold() == "portal revoke" or "\x00" in value:
+            raise ValueError("Invalid withdrawal reason.")
+        return value
+
+
+class Withdrawal(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str
+    release_id: UUID
+    previous_release_id: UUID
+    decision_id: UUID
+    recorded_at: datetime
+    reason: str | None
+    reason_status: Literal["recorded", "legacy_unknown"]
+    source_sha256: Digest
+
+
 class Mutation(BaseModel):
     release_id: UUID
     id: str
@@ -356,6 +388,12 @@ def history(request: Request, id: str, release_id: UUID, admin: Admin) -> Card:
     return trace(request, admin.history(id, str(release_id)))
 
 
+@programs.get("/{id}/history/{release_id}/withdrawal")
+def withdrawal(request: Request, id: str, release_id: UUID, admin: Admin) -> Withdrawal:
+    """Read the withdrawal decision with scoped history authorization."""
+    return trace(request, admin.withdrawal(id, str(release_id)))
+
+
 @programs.post("/{id}/history/{release_id}/evaluate")
 def evaluate_history(
     request: Request,
@@ -374,7 +412,7 @@ def publish(request: Request, id: str, data: PublishCommand, admin: Admin) -> Mu
 
 
 @programs.post("/{id}/revoke")
-def revoke(request: Request, id: str, data: Command, admin: Admin) -> Mutation:
+def revoke(request: Request, id: str, data: RevokeCommand, admin: Admin) -> Mutation:
     return trace(request, admin.revoke(id, **data.model_dump(mode="json")))
 
 

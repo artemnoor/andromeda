@@ -105,8 +105,9 @@ def test_historical_and_editor_commands_require_one_credential(monkeypatch):
     with TestClient(create_app()) as client:
         for endpoint, body in (
             (f"history/{release}", None),
+            (f"history/{release}/withdrawal", None),
             (f"history/{release}/evaluate", {"choices": {}}),
-            ("revoke", command),
+            ("revoke", {**command, "reason": "incorrect source"}),
             (
                 "publish",
                 {
@@ -164,9 +165,103 @@ def test_portal_status_and_error_envelope(monkeypatch, status):
         assert "no-store" in response.headers["cache-control"]
 
 
+def test_withdrawal_contract_and_privacy(monkeypatch, caplog):
+    from unittest.mock import Mock
+    from uuid import uuid4
+
+    from andromeda_api.routers import v2
+    from andromeda_db2.portal import PortalError
+
+    monkeypatch.setenv("ANDROMEDA_DATA_MODE", "db2")
+    monkeypatch.delenv("ANDROMEDA_DB2_DSN", raising=False)
+    monkeypatch.delenv("ANDROMEDA_DB2_EDITOR_DSN", raising=False)
+    admin = Mock(spec=["revoke", "withdrawal"])
+    factory = Mock(return_value=admin)
+    monkeypatch.setattr(v2, "portal", factory)
+    release = str(uuid4())
+    command = {"expected_release_id": str(uuid4()), "command_id": str(uuid4())}
+    path = "/api/v2/programs/test/"
+    history = path + f"history/{release}/withdrawal"
+    reason = "private-" + "я" * 492
+    credential = uuid4().hex
+    with TestClient(create_app()) as client:
+        assert client.get(history).status_code == 401
+        factory.assert_not_called()
+        client.headers["Authorization"] = "Bearer " + credential
+        for fields in (
+            {},
+            {"reason": None},
+            {"reason": 1},
+            {"reason": " \t\n"},
+            {"reason": "  PoRtAl ReVoKe  "},
+            {"reason": reason + "x"},
+            {"reason": reason, "extra": True},
+            {"reason": "private-\x00"},
+        ):
+            response = client.post(path + "revoke", json={**command, **fields})
+            assert response.status_code == 422
+            assert "private-" not in response.text
+        admin.revoke.assert_not_called()
+        mutation = {
+            "release_id": release,
+            "id": "test",
+            "action": "revoke",
+            "replayed": False,
+        }
+        admin.revoke.return_value = {**mutation, "manifest_sha256": "a" * 64}
+        response = client.post(
+            path + "revoke", json={**command, "reason": f" {reason}\n"}
+        )
+        assert response.status_code == 200
+        assert response.json() == mutation
+        admin.revoke.assert_called_once_with("test", **command, reason=reason)
+        for status in (403, 404):
+            admin.withdrawal.side_effect = PortalError(status, "unavailable")
+            response = client.get(history)
+            assert response.status_code == status
+            assert "private-" not in response.text
+            assert "x-release-id" not in response.headers
+            assert "x-source-id" not in response.headers
+            assert "no-store" in response.headers["cache-control"]
+        admin.withdrawal.side_effect = None
+        for status, value in (("recorded", reason), ("legacy_unknown", None)):
+            decision = {
+                "id": "test",
+                "release_id": release,
+                "previous_release_id": command["expected_release_id"],
+                "decision_id": str(uuid4()),
+                "recorded_at": "2026-01-01T10:00:00Z",
+                "reason": value,
+                "reason_status": status,
+                "source_sha256": "b" * 64,
+            }
+            admin.withdrawal.return_value = decision
+            response = client.get(history)
+            assert response.status_code == 200
+            assert response.json() == decision
+            assert response.headers["x-release-id"] == release
+            assert response.headers["x-source-id"] == "b" * 64
+            assert response.headers["x-request-id"]
+            assert "no-store" in response.headers["cache-control"]
+            admin.withdrawal.assert_called_with("test", release)
+            assert factory.call_args.args[1] == credential
+    assert "private-" not in caplog.text
+
+
 def test_openapi_switch_is_reversible(monkeypatch):
     monkeypatch.setenv("ANDROMEDA_DATA_MODE", "db2")
-    current = create_app().openapi()["paths"]
+    document = create_app().openapi()
+    current = document["paths"]
+    schemas = document["components"]["schemas"]
+    command = schemas["RevokeCommand"]
+    assert set(command["required"]) == {"command_id", "expected_release_id", "reason"}
+    assert command["additionalProperties"] is False
+    reason = command["properties"]["reason"]
+    assert reason["type"] == "string"
+    assert (reason["minLength"], reason["maxLength"]) == (1, 500)
+    assert "reason" not in schemas["Card"]["properties"]
+    assert "reason" not in schemas["Mutation"]["properties"]
+    assert "reason" in schemas["Withdrawal"]["required"]
     monkeypatch.setenv("ANDROMEDA_DATA_MODE", "db1")
     previous = create_app().openapi()["paths"]
     assert {k: v for k, v in current.items() if k.startswith("/api/v1/")} == previous
@@ -178,16 +273,18 @@ def test_openapi_switch_is_reversible(monkeypatch):
         "/api/v2/programs/{id}/publish",
         "/api/v2/programs/{id}/revoke",
         "/api/v2/programs/{id}/history/{release_id}",
+        "/api/v2/programs/{id}/history/{release_id}/withdrawal",
         "/api/v2/prof-test/profiles",
         "/api/v2/programs/{id}/history/{release_id}/evaluate",
     }
     for suffix in (
         "history/{release_id}",
+        "history/{release_id}/withdrawal",
         "history/{release_id}/evaluate",
         "publish",
         "revoke",
     ):
-        verb = "get" if suffix == "history/{release_id}" else "post"
+        verb = "get" if suffix.endswith(("{release_id}", "/withdrawal")) else "post"
         assert current["/api/v2/programs/{id}/" + suffix][verb]["security"]
 
 
@@ -241,3 +338,64 @@ def test_result_ceiling_is_local_bounded_and_resets(monkeypatch):
 
         monkeypatch.setattr(compat, "take_result_slot", unavailable)
         assert peer.post(path, json={}).status_code == 503
+
+
+@pytest.mark.parametrize(("workers", "slots"), [(1, 0), (2, 12), (4, 6)])
+def test_reader_startup_binds_each_local_slot_once(monkeypatch, workers, slots):
+    from contextlib import contextmanager
+
+    from andromeda_db2 import transport
+    from andromeda_db2.config import ROLE_READER
+
+    monkeypatch.setenv("ANDROMEDA_DATA_MODE", "db2")
+    monkeypatch.setenv("ANDROMEDA_DB2_DSN", "unused")
+    monkeypatch.delenv("ANDROMEDA_DB2_EDITOR_DSN", raising=False)
+    monkeypatch.setenv("ANDROMEDA_DB2_API_WORKERS", str(workers))
+    active = []
+    observed = []
+
+    @contextmanager
+    def checkout(pool, role):
+        assert role == ROLE_READER
+        active.append(pool)
+        observed.append(len(active))
+        try:
+            yield
+        finally:
+            assert active.pop() is pool
+
+    monkeypatch.setattr(transport, "transaction", checkout)
+    with TestClient(create_app()) as client:
+        assert client.app.state.engine is None
+        assert observed == list(range(1, slots + 1))
+        assert not active
+
+
+def test_partial_pool_startup_releases_every_slot_and_keeps_db1_off(monkeypatch, caplog):
+    from contextlib import contextmanager
+
+    import psycopg
+    from andromeda_db2 import transport
+
+    monkeypatch.setenv("ANDROMEDA_DATA_MODE", "db2")
+    monkeypatch.setenv("ANDROMEDA_DB2_DSN", "unused")
+    monkeypatch.delenv("ANDROMEDA_DB2_EDITOR_DSN", raising=False)
+    monkeypatch.setenv("ANDROMEDA_DB2_API_WORKERS", "4")
+    active = []
+
+    @contextmanager
+    def unavailable(pool, role):
+        if len(active) == 2:
+            raise psycopg.OperationalError("isolated diagnostic detail")
+        active.append(pool)
+        try:
+            yield
+        finally:
+            active.pop()
+
+    monkeypatch.setattr(transport, "transaction", unavailable)
+    with TestClient(create_app()) as client:
+        assert not active
+        assert client.app.state.engine is None
+        assert "prepared=False" in caplog.text
+        assert "isolated diagnostic detail" not in caplog.text

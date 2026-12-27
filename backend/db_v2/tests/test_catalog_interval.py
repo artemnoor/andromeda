@@ -189,11 +189,15 @@ def test_invalid_active_catalogue_blocks_upgrade_until_withdrawn(legacy):
             "SELECT to_regprocedure('portal.require_common_period(portal.card,date,date)')"
         ).fetchone() == (None,)
     assert lab.reader.program(row["id"]) == original
-    lab.editor.revoke(row["id"], base, uuid4())
+    # The previous, 0030 server cannot accept a reason payload yet.
+    old = lab.editor._activate("revoke", base, uuid4(), card=row["id"])
     _upgrade(legacy.migrator_dsn, legacy.database, "head")
     _upgrade(legacy.migrator_dsn, legacy.database, "head")
     error(404, lab.reader.program, row["id"])
     assert lab.editor.history(row["id"], base) == original
+    event = lab.editor.withdrawal(row["id"], old["release_id"])
+    assert event["reason_status"] == "legacy_unknown"
+    assert event["reason"] is None
     assert lab.importer.stage(lab.org, uuid4(), [row])["issue"] == "academic_scope"
 
 
