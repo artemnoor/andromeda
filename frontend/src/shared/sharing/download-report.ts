@@ -24,7 +24,7 @@ async function verifyRelease(expected: string) {
 }
 
 /** All charts are PDF vectors; text remains selectable and legible when zoomed. */
-export async function downloadReport(report: PdfReport): Promise<void> {
+export async function downloadReport(report: PdfReport, verifyLink?: () => Promise<boolean>): Promise<void> {
   if (db2) await verifyRelease(report.releaseKey);
   fonts ??= Promise.all([fontData("/assets/fonts/NotoSans-Regular.ttf"), fontData("/assets/fonts/NotoSans-Bold.ttf")]).catch(error => { fonts = undefined; throw error; });
   const [normal, bold] = await fonts;
@@ -270,7 +270,9 @@ export async function downloadReport(report: PdfReport): Promise<void> {
   if (db2) {
     await verifyRelease(report.releaseKey);
     // The prof-test panel can invalidate the embedded link during this request.
-    if (link && link !== report.link) throw new Error("Result link expired while exporting PDF");
+    if (link && ((verifyLink && !(await verifyLink())) || link !== report.link)) {
+      throw new Error("Result link expired while exporting PDF");
+    }
   }
   const url = URL.createObjectURL(attachment);
   const anchor = document.createElement("a");

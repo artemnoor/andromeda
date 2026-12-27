@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 import { db2 } from "@/shared/api/mode";
+import { resolveProfTestResult } from "./result-share";
 import type { PdfReport } from "@/shared/sharing/report-model";
 import styles from "./result-share.module.css";
 
@@ -25,8 +26,21 @@ export function ResultSharePanel({
   const [qrFailed, setQrFailed] = useState(false);
   const [notice, setNotice] = useState<string | { link: string; text: string }>("");
   const [pdfBusy, setPdfBusy] = useState(false);
+  const [firstDeadline, setFirstDeadline] = useState<number>();
+  const [retryExpired, setRetryExpired] = useState(false);
+  // An idempotent retry may return a copy committed before the response was
+  // lost. Check at the earliest possible expiry, even between normal polls.
+  useEffect(() => {
+    if (!firstDeadline) return;
+    const timer = window.setTimeout(() => {
+      setFirstDeadline(undefined);
+      setRetryExpired(true);
+      if (state.status === "ready" && state.owner && firstDeadline < state.owner.expiresAt) onRetry();
+    }, Math.max(0, firstDeadline - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [firstDeadline, state, onRetry]);
   const fieldRef = useRef<HTMLInputElement>(null);
-  const link = state.status === "ready" ? state.link : "";
+  const link = state.status === "ready" && !retryExpired ? state.link : "";
   const message = typeof notice === "string" ? notice : notice.link === link ? notice.text : "";
   const activeLink = useRef("");
   useLayoutEffect(() => {
@@ -63,8 +77,21 @@ export function ResultSharePanel({
     return () => { cancelled = true; };
   }, [link]);
 
+  async function confirmLink() {
+    if (!db2 || state.status !== "ready" || !state.owner) return true;
+    if (!link || activeLink.current !== link) return false;
+    try {
+      if (Date.now() < state.owner.expiresAt) {
+        await resolveProfTestResult(state.owner.token);
+        if (Date.now() < state.owner.expiresAt && activeLink.current === link) return true;
+      }
+    } catch { /* Recheck through the page's normal missing/temporary error UI. */ }
+    if (activeLink.current === link) onRetry();
+    return false;
+  }
+
   async function copyLink() {
-    if (!link || (state.status === "ready" && state.owner && Date.now() >= state.owner.expiresAt)) return;
+    if (!link || (db2 && !(await confirmLink()))) return;
     let copied = false;
     try {
       await navigator.clipboard.writeText(link);
@@ -97,9 +124,10 @@ export function ResultSharePanel({
       // PDF renderer actually reads the URL, even if the panel was unmounted.
       if (db2 && state.status === "ready" && state.owner) {
         const { expiresAt } = state.owner;
-        await downloadReport({ ...report, get link() {
+        if (!(await confirmLink())) await downloadReport({ ...report, link: "" });
+        else await downloadReport({ ...report, get link() {
           return activeLink.current === link && Date.now() < expiresAt ? link : "";
-        } });
+        } }, confirmLink);
       } else {
         await downloadReport(report);
       }
@@ -117,7 +145,7 @@ export function ResultSharePanel({
         <p className={styles.kicker}>{db2 ? "PDF И ССЫЛКА" : "ССЫЛКА НА РЕЗУЛЬТАТ"}</p>
         <h2 className={styles.heading} id="result-share-title">Сохранить результат</h2>
         <p className={styles.description}>
-          {db2 ? state.status === "ready"
+          {db2 ? link
             ? "Ссылка действует один час с момента создания. Ответы и рекомендации видны всем, у кого она есть."
             : "PDF можно скачать без ссылки. Если создать ссылку, на сервере сохранятся ответы, предпочтения и рекомендации. Ссылка будет действовать один час. Результат увидит любой, у кого она есть."
             : "Короткая ссылка откроет сохранённые рекомендации на другом устройстве без входа в аккаунт. Имя, email и баллы не сохраняются."}
@@ -136,12 +164,16 @@ export function ResultSharePanel({
       {state.status === "error" ? (
         <div className={styles.errorBox} role="status">
           <p>{state.message}</p>
-          <p className={styles.errorHint}>Результаты ниже доступны полностью. Ссылку можно попробовать сохранить ещё раз.</p>
-          {state.retryable ? <button className={styles.button} type="button" onClick={onRetry}>Повторить сохранение</button> : null}
+          {retryExpired ? <p className={styles.errorHint}>С первой попытки прошёл час. Сохрани PDF и обнови страницу, чтобы создать новую ссылку.</p> : <>
+            <p className={styles.errorHint}>Результаты ниже доступны полностью. Ссылку можно попробовать сохранить ещё раз.</p>
+            {state.retryable ? <button className={styles.button} type="button" onClick={onRetry}>Повторить сохранение</button> : null}
+          </>}
         </div>
       ) : null}
 
-      {state.status === "ready" ? (
+      {state.status === "ready" && retryExpired &&
+        <p role="status">С первой попытки прошёл час. Ссылка скрыта. PDF можно скачать без неё.</p>}
+      {state.status === "ready" && link ? (
         <div className={styles.readyGrid}>
           <div className={styles.qrColumn}>
             {qrSource && !qrFailed ? (
@@ -176,7 +208,11 @@ export function ResultSharePanel({
 
       <div className={styles.actions}>
         {db2 && state.status === "idle" &&
-          <button className={styles.buttonPrimary} type="button" onClick={onCreate}>Создать ссылку на час</button>}
+          <button className={styles.buttonPrimary} type="button" onClick={() => {
+            setFirstDeadline(Date.now() + 3_600_000);
+            setRetryExpired(false);
+            onCreate();
+          }}>Создать ссылку на час</button>}
         <button className={styles.button} type="button" onClick={() => void downloadPdf()} disabled={pdfBusy} aria-busy={pdfBusy}>
           {pdfBusy ? "Готовим PDF…" : "Скачать PDF"}
         </button>

@@ -89,7 +89,7 @@ it("keeps a valid link on return and stops sharing a revoked one without losing 
   await act(async () => { window.dispatchEvent(new Event("focus")); });
   expect(link()).toBe(original);
   await click("Скачать PDF");
-  expect(download).toHaveBeenCalledWith({ link: original });
+  expect(download.mock.calls.at(-1)?.[0]).toEqual({ link: original });
   await click("Скопировать ссылку");
   expect(screen.getByText(/Ссылка (скопирована|выделена)/)).toBeVisible();
   resolve.mockRejectedValue(new ResultShareError("result_not_found", "gone", 404));
@@ -141,4 +141,53 @@ it("does not restore the old QR after a delayed check finishes behind a revocati
   expect(screen.queryByAltText(qr)).toBeNull();
   expect(screen.getByText(create)).toBeVisible();
   expect(save).toHaveBeenCalledOnce();
+});
+
+it("bounds an existing save by the original attempt after a lost response", async () => {
+  await act(() => vi.advanceTimersByTimeAsync(3_600_000));
+  save.mockRejectedValueOnce(new ResultShareError("request_timeout", "lost"));
+  await click(create);
+  await act(() => vi.advanceTimersByTimeAsync(3_590_000));
+  save.mockResolvedValueOnce("existing");
+  await click("Повторить сохранение");
+  expect(save.mock.calls.at(-1)?.[0]).toBe(save.mock.calls.at(-2)?.[0]);
+  expect(screen.getByAltText(qr)).toBeVisible();
+  let reject!: (error: Error) => void;
+  resolve.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+  await act(() => vi.advanceTimersByTimeAsync(10_001));
+  expect(screen.queryByAltText(qr)).toBeNull();
+  await act(async () => reject(new ResultShareError("result_not_found", "gone", 404)));
+  expect(screen.getByText(create)).toBeVisible();
+});
+
+it("stops offering retries after the original hour when the response was lost", async () => {
+  await act(() => vi.advanceTimersByTimeAsync(3_600_000));
+  save.mockRejectedValueOnce(new ResultShareError("request_timeout", "lost"));
+  await click(create);
+  await act(() => vi.advanceTimersByTimeAsync(3_600_000));
+  expect(screen.queryByText("Повторить сохранение")).toBeNull();
+  expect(screen.getByText(/С первой попытки прошёл час/)).toBeVisible();
+  expect(save).toHaveBeenCalledTimes(2);
+});
+
+it("does not copy a link removed since the last poll", async () => {
+  const writeText = vi.fn();
+  const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  try {
+    resolve.mockRejectedValue(new ResultShareError("result_not_found", "gone", 404));
+    await click("Скопировать ссылку");
+    expect(writeText).not.toHaveBeenCalled();
+    expect(screen.queryByAltText(qr)).toBeNull();
+  } finally {
+    if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+    else Reflect.deleteProperty(navigator, "clipboard");
+  }
+});
+
+it("exports without a removed link before the next poll", async () => {
+  resolve.mockRejectedValue(new ResultShareError("result_not_found", "gone", 404));
+  await click("Скачать PDF");
+  expect(download).toHaveBeenCalledWith({ link: "" });
+  expect(screen.queryByAltText(qr)).toBeNull();
 });

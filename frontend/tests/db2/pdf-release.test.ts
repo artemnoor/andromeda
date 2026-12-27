@@ -98,3 +98,12 @@ it("retains DB1 export without any release request", async () => {
   expect(click).toHaveBeenCalledOnce();
   expect(release).not.toHaveBeenCalled();
 });
+
+it("blocks a link withdrawn while the report was being rendered", async () => {
+  const { downloadReport, report, create, click } = await setup();
+  const verifyLink = vi.fn(async () => false);
+  await expect(downloadReport({ ...report, link: "https://example.org/" }, verifyLink)).rejects.toThrow();
+  expect(verifyLink).toHaveBeenCalledOnce();
+  expect(create).not.toHaveBeenCalled();
+  expect(click).not.toHaveBeenCalled();
+});
