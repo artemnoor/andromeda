@@ -28,6 +28,10 @@ def register(metadata):
         UniqueConstraint("taxonomy_version_id", "id", name="taxonomy_category_taxonomy_version_id_id_key")
     )
 
+    t.append_constraint(
+        UniqueConstraint("taxonomy_version_id", "ordinal", name="taxonomy_position")
+    )
+
     t = metadata.tables["cls.taxonomy_version"]
     Index("cls_taxonomy_version_taxonomy_idx", t.c.taxonomy_id, t.c.status)
     t.append_constraint(

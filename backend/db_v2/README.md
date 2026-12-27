@@ -1,6 +1,6 @@
 # Andromeda DB 2.0 — isolated physical implementation
 
-## Integration RC · 0.4.0rc8 · 0034_integrity
+## Integration RC · 0.4.0rc9 · 0035_taxonomy_order
 
 [Install the application, run acceptance and restore a local backup](INTEGRATION.ru.md).
 The SDK and ten additional migrations provide the reviewed university catalogue,

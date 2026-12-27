@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, Query, Request, Response, Security
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
+from andromeda_api.application.compat_queries import CompatQueries
 from andromeda_api.application.queries import ApiReadError
 from andromeda_api.application.seat_aggregation import (
     SeatAnswer,
@@ -383,7 +384,9 @@ router.include_router(programs)
 @router.get("/prof-test/profiles")
 def profiles(reader: Annotated[object, Depends(compat_reader)]) -> ProfileSnapshot:
     """Read provisional title-based profiles for the active v1 BMSTU release."""
-    return {**reader.get("profiles", "current"), "release": reader.metadata}
+    # PostgreSQL JSON omits trailing fractional zeros. Match the v1 release DTO.
+    release = CompatQueries(reader).release().model_dump(mode="json")
+    return {**reader.get("profiles", "current"), "release": release}
 
 
 @router.post(

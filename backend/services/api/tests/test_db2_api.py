@@ -41,6 +41,59 @@ def test_unconfigured_db2_fails_closed(monkeypatch):
         assert client.app.state.engine is None
 
 
+@pytest.mark.parametrize(
+    ("postgres_time", "wire_time"),
+    [
+        ("2026-12-27T05:55:54.15466+03:00", "2026-12-27T05:55:54.154660+03:00"),
+        ("2026-12-27T02:55:54.1+00:00", "2026-12-27T02:55:54.100000Z"),
+        ("2026-12-27T02:55:54+00:00", "2026-12-27T02:55:54Z"),
+    ],
+)
+def test_profile_release_matches_v1_wire_format(monkeypatch, postgres_time, wire_time):
+    from types import SimpleNamespace
+
+    from andromeda_api.application.compat_queries import CompatQueries
+    from andromeda_api.dependencies.db2 import compat_reader
+    from andromeda_api.dependencies.queries import get_queries
+
+    monkeypatch.setenv("ANDROMEDA_DATA_MODE", "db2")
+    monkeypatch.delenv("ANDROMEDA_DB2_DSN", raising=False)
+    monkeypatch.delenv("ANDROMEDA_DB2_EDITOR_DSN", raising=False)
+    metadata = {
+        "release_key": "fixture",
+        "source_bundle_sha256": "a" * 64,
+        "mapper_version": "fixture",
+        "activated_at": postgres_time,
+        "reconciliation_status": "passed",
+        "schema_revision": "fixture",
+    }
+    profile = {
+        "schema_version": 2,
+        "method": "fixture",
+        "taxonomy": {},
+        "source_curriculum_sha256": "b" * 64,
+        "program_count": 0,
+        "selected_plan_count": 0,
+        "unavailable_program_count": 0,
+        "total_curriculum_rows": 0,
+        "classified_rows": 0,
+        "assigned_rows": 0,
+        "review_rows": 0,
+        "unmapped_rows": 0,
+        "profiles": [],
+    }
+    reader = SimpleNamespace(metadata=metadata, get=lambda kind, key: profile)
+    app = create_app()
+    app.dependency_overrides[get_queries] = lambda: CompatQueries(reader)
+    app.dependency_overrides[compat_reader] = lambda: reader
+    with TestClient(app) as client:
+        release = client.get("/api/v1/release")
+        profiles = client.get("/api/v2/prof-test/profiles")
+        assert release.status_code == profiles.status_code == 200
+        assert release.json() == {**metadata, "activated_at": wire_time}
+        assert profiles.json()["release"] == release.json()
+
+
 def test_historical_and_editor_commands_require_one_credential(monkeypatch):
     from uuid import uuid4
 
