@@ -48,7 +48,7 @@ def test_orm_schema_contract_authority_and_alembic_guard(db):
         "0012_extension", "0013_registry", "0014_manifest", "0015_receipts",
         "0016_dependencies", "0017_temporal_basis", "0018_admission",
         "0019_adm_contract", "0020_adm_temporal", "0021_adm_selection", "0022_adm_exam_evidence",
-        "0023_adm_disclosure", "0024_curriculum", "0025_portal", "0026_compat", "0027_review", "0028_offer_identity", "0029_catalog_coherence", "0030_registry_gate", "0031_catalog_interval", "0032_registry_order", "0033_vocabulary_order", "0034_integrity", "0035_taxonomy_order",
+        "0023_adm_disclosure", "0024_curriculum", "0025_portal", "0026_compat", "0027_review", "0028_offer_identity", "0029_catalog_coherence", "0030_registry_gate", "0031_catalog_interval", "0032_registry_order", "0033_vocabulary_order", "0034_integrity", "0035_taxonomy_order", "0036_receipt_contract",
     ]
     assert contract["alembic_autogenerate"]["include_object"].endswith("autogen.include_object")
     assert "check_constraints" in contract["sql_managed_exceptions"]
@@ -117,7 +117,7 @@ def test_orm_schema_contract_authority_and_alembic_guard(db):
                 expected.append((table.fullname, kinds[type(con)], list(con.columns.keys()), refs))
         assert sorted(actual) == sorted(expected)
         frozen = {}
-        for snapshot in ("pg16-contract.json", "pg16-curriculum-contract.json", "pg16-portal-contract.json", "pg16-review-contract.json", "pg16-registry-contract.json", "pg16-integrity-contract.json", "pg16-taxonomy-order-contract.json"):
+        for snapshot in ("pg16-contract.json", "pg16-curriculum-contract.json", "pg16-portal-contract.json", "pg16-review-contract.json", "pg16-registry-contract.json", "pg16-integrity-contract.json", "pg16-taxonomy-order-contract.json", "pg16-receipt-contract.json"):
             frozen.update(json.loads(Path(__file__).with_name(snapshot).read_text(encoding="utf8")))
         assert _physical_contract(conn, schemas) == frozen
         # Alembic can overlook predicate drift. Round-trip every mapped

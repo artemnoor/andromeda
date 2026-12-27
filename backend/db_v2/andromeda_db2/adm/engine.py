@@ -81,10 +81,12 @@ def seats(allocations, query, relations, *, proof, corpus_checksum, now):
         # Mirror validate_seat_query: null selects the alias, while false
         # and empty values remain explicit input to the failed validation.
         targets = query.get("target_ids")
+        if targets is None:
+            targets = query.get("query_targets")
         context = query.get("context")
         return {
             "query_kind": query["query_kind"],
-            "query_targets": query.get("query_targets") if targets is None else targets,
+            "query_targets": targets,
             "context": query.get("query_context") if context is None else context,
             "rule_version": "seat-aggregation-v3",
             "status": "invalid_context",
@@ -96,7 +98,8 @@ def seats(allocations, query, relations, *, proof, corpus_checksum, now):
             "coverage_completeness": "invalid_context",
             "union_completeness": "invalid_context",
             "covered_targets": [],
-            "missing_targets": [],
+            "missing_targets": list(targets),
+            "uncertain_scope": [],
             "included_allocations": [],
             "excluded_allocations": [],
             "reasons": [exc.code],
@@ -105,6 +108,7 @@ def seats(allocations, query, relations, *, proof, corpus_checksum, now):
         _typed_allocations(allocations),
         {**query, "target_ids": request["targets"], "context": request["context"]},
         relations,
+        proof_scope=proof.get("scope") if isinstance(proof, dict) else None,
     )
     result.update(
         rule_version="seat-aggregation-v3",
@@ -114,13 +118,22 @@ def seats(allocations, query, relations, *, proof, corpus_checksum, now):
         excluded_allocations=result.get("excluded", []),
         corpus_checksum=corpus_checksum,
     )
-    if proof:
+    # The arithmetic knows which targets have rows. A non-exact v3 answer
+    # cannot attest full coverage from that fact alone. Retain any established
+    # partial partition (e.g. AP-26) and the separate union completeness.
+    if result["status"] != "exact" and not result["missing_targets"]:
         result.update(
-            completeness_proof_ref=proof.get("id"),
-            completeness_proof_digest=completeness_proof_digest(proof),
-            completeness_proof=proof,
+            covered_targets=[],
+            missing_targets=sorted(set(request["targets"])),
+            coverage_completeness="unknown",
         )
     try:
+        if isinstance(proof, dict) and proof:
+            result.update(
+                completeness_proof_ref=proof.get("id"),
+                completeness_proof_digest=completeness_proof_digest(proof),
+                completeness_proof=proof,
+            )
         if result["status"] == "exact" and now is None:
             raise GuardError("missing_evaluation_time")
         validate_seat_aggregate_result(result, now=now)
@@ -132,6 +145,9 @@ def seats(allocations, query, relations, *, proof, corpus_checksum, now):
             lower_bound=None,
             upper_bound=None,
             completeness="unknown",
+            coverage_completeness="unknown",
+            covered_targets=[],
+            missing_targets=sorted(set(request["targets"])),
             aggregation_status="indeterminate",
             status="indeterminate",
         )

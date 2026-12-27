@@ -292,4 +292,4 @@ def test_preexisting_active_revision_is_verified_without_rewriting_history(
         (head,) = root.execute(
             "SELECT version_num FROM db2_meta.alembic_version_db2"
         ).fetchone()
-        assert head == ("0035_taxonomy_order" if valid else "0033_vocabulary_order")
+        assert head == ("0036_receipt_contract" if valid else "0033_vocabulary_order")

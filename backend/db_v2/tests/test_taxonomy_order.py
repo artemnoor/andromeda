@@ -163,7 +163,7 @@ def test_existing_positions_preserved_on_upgrade_or_rejection(legacy, valid):
     with legacy.admin() as root:
         assert root.execute(
             "SELECT version_num FROM db2_meta.alembic_version_db2"
-        ).fetchone() == (("0035_taxonomy_order" if valid else "0034_integrity"),)
+        ).fetchone() == (("0036_receipt_contract" if valid else "0034_integrity"),)
     with legacy.connect("editor", autocommit=False) as conn:
         assert _category(args, conn, version, "A", 1) == first
 

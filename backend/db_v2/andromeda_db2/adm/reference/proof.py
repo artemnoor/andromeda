@@ -4,6 +4,8 @@ import re
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
+from .place_aggregation import CONTEXT_DIMS, known_context_ref
+
 ALLOWED_QUERY_KINDS = {
     "pool_capacity",
     "accessible_competition_capacity",
@@ -51,7 +53,11 @@ def _parse_date(v: Any, field: str = "date") -> date:
         return v
     if isinstance(v, str):
         try:
-            return date.fromisoformat(v[:10])
+            if len(v) > 10:
+                if v[10] not in "Tt ":
+                    raise ValueError
+                return datetime.fromisoformat(v).date()
+            return date.fromisoformat(v)
         except ValueError:
             _fail(f"invalid_{field}", f"{v!r} is not ISO date")
     _fail(f"invalid_{field}", repr(v))
@@ -118,6 +124,52 @@ def canonical_value_digest(value: Any) -> str:
 
 
 # --- Seat aggregation contract guards -------------------------------------
+_CONTEXT_KEYS = {*CONTEXT_DIMS, "as_of"}
+_SCOPE_KEYS = _CONTEXT_KEYS | {"target_refs"}
+
+
+def _seat_context(data: dict) -> dict:
+    nested = [data[k] for k in ("context", "query_context") if data.get(k) is not None]
+    for ctx in nested:
+        if not isinstance(ctx, dict):
+            _fail("invalid_context", "context must be object")
+        if ctx.keys() - _CONTEXT_KEYS:
+            _fail("unsupported_query_context", "unknown context dimension")
+    if len(nested) == 2 and nested[0].keys() != nested[1].keys():
+        _fail("conflicting_query_context", "context aliases disagree")
+    result = {}
+    for key in (*CONTEXT_DIMS, "as_of"):
+        values = [ctx[key] for ctx in nested if key in ctx]
+        values.extend(data[k] for k in (key, f"query_{key}") if k in data)
+        for value in values:
+            if isinstance(value, dict) and value.get("status") == "known":
+                value = value.get("value")
+            if key != "as_of" and not known_context_ref(value):
+                _fail(f"unknown_query_context:{key}", "known reference required")
+            if key in result and result[key] != value:
+                _fail(f"conflicting_query_context:{key}", "different filter values")
+            result[key] = value
+    return result
+
+
+def _seat_targets(data: dict, names: tuple[str, ...]) -> list[str]:
+    selected = None
+    for name in names:
+        refs = data.get(name)
+        if refs is None:
+            continue
+        if not isinstance(refs, list) or not refs:
+            _fail("missing_query_targets", "non-empty list required")
+        if not all(known_context_ref(ref) for ref in refs):
+            _fail("invalid_query_targets", "known targets required")
+        if selected is not None and set(refs) != set(selected):
+            _fail("conflicting_query_context:targets", "target aliases disagree")
+        selected = refs
+    if selected is None:
+        _fail("missing_query_targets", "non-empty list required")
+    return selected
+
+
 def validate_seat_query(query: dict) -> dict:
     if not isinstance(query, dict):
         _fail("invalid_query", "query must be object")
@@ -130,35 +182,14 @@ def validate_seat_query(query: dict) -> dict:
         _fail("missing_query_kind", "query_kind is mandatory; no default allowed")
     if not isinstance(query_kind, str) or query_kind not in ALLOWED_QUERY_KINDS:
         _fail("unsupported_query_kind", repr(query_kind))
-    targets = query.get("target_ids")
-    if targets is None:
-        targets = query.get("query_targets")
-    if not isinstance(targets, list) or len(targets) == 0:
-        _fail(
-            "missing_query_targets", "target_ids/query_targets must be non-empty list"
-        )
-    ctx = query.get("context")
-    if ctx is None:
-        ctx = query.get("query_context")
-    if ctx is None:
-        ctx = {}
-    if not isinstance(ctx, dict):
-        _fail("invalid_context", "context must be object")
-    campaign = ctx.get("campaign_ref", query.get("campaign_ref"))
-    if (
-        campaign in (None, "", "unknown")
-        or (
-            isinstance(campaign, str)
-            and campaign.strip().lower() in {"unknown", "not_stated", "?"}
-        )
-        or (
-            isinstance(campaign, str)
-            and "unknown" in campaign.strip().lower()
-            and len(campaign.strip()) < 16
-        )
+    targets = _seat_targets(query, ("target_ids", "query_targets"))
+    ctx = _seat_context(query)
+    campaign = ctx.get("campaign_ref")
+    if campaign is None or (
+        "unknown" in campaign.strip().lower() and len(campaign.strip()) < 16
     ):
         _fail("missing_query_context:campaign_ref", "known campaign_ref required")
-    as_of = ctx.get("as_of", query.get("as_of"))
+    as_of = ctx.get("as_of")
     if as_of in (None, "", "unknown"):
         _fail("missing_query_context:as_of", "valid as_of required")
     _parse_date(as_of, "query_context:as_of")
@@ -170,7 +201,7 @@ def _proof_eval_time(result: dict, now: Any) -> datetime:
         return _parse_dt(now, "now")
     if result.get("computed_at") is not None:
         return _parse_dt(result.get("computed_at"), "computed_at")
-    as_of = (result.get("context") or {}).get("as_of") or result.get("as_of")
+    as_of = _seat_context(result).get("as_of")
     d = _parse_date(as_of, "query_context:as_of")
     # validity date as_of includes the whole calendar day; proof confirmed during
     # that day is fresh, anything after the day is not.
@@ -183,7 +214,7 @@ def validate_completeness_proof(
     if not isinstance(proof, dict):
         _fail("invalid_completeness_proof", "proof must be object")
     status = proof.get("proof_status")
-    if status not in COMPLETENESS_PROOF_STATUSES:
+    if not isinstance(status, str) or status not in COMPLETENESS_PROOF_STATUSES:
         _fail("invalid_proof_status", repr(status))
     for fld in (
         "id",
@@ -201,18 +232,23 @@ def validate_completeness_proof(
     scope = proof.get("scope")
     if not isinstance(scope, dict) or not scope:
         _fail("missing_proof_scope", "scope object required")
+    if scope.keys() - _SCOPE_KEYS:
+        _fail("invalid_proof_scope", "unsupported scope dimension")
+    for dim in CONTEXT_DIMS:
+        if dim in scope and not known_context_ref(scope[dim]):
+            _fail("invalid_proof_scope", f"known {dim} required")
     if not _nonempty_str(scope.get("campaign_ref")):
         _fail("missing_proof_scope", "scope.campaign_ref required")
     targets = scope.get("target_refs")
     if (
         not isinstance(targets, list)
         or not targets
-        or not all(_nonempty_str(t) for t in targets)
+        or not all(known_context_ref(t) for t in targets)
     ):
         _fail("missing_proof_scope", "scope.target_refs non-empty list required")
     if scope.get("as_of") is None:
         _fail("missing_proof_scope", "scope.as_of required")
-    _parse_date(scope.get("as_of"), "proof_scope:as_of")
+    scope_date = _parse_date(scope.get("as_of"), "proof_scope:as_of")
     checksum = proof.get("corpus_checksum")
     if not _is_sha256(checksum):
         _fail(
@@ -252,19 +288,19 @@ def validate_completeness_proof(
     invalidated_at = None
     if proof.get("invalidated_at") is not None:
         invalidated_at = _parse_dt(proof.get("invalidated_at"), "proof_invalidated_at")
-    if expected_scope:
-        if expected_scope.get("campaign_ref") is not None and expected_scope.get(
-            "campaign_ref"
-        ) != scope.get("campaign_ref"):
-            _fail("completeness_proof_scope_mismatch", "campaign_ref mismatch")
-        if expected_scope.get("target_refs") is not None and set(
-            expected_scope.get("target_refs") or []
-        ) != set(targets):
-            _fail("completeness_proof_scope_mismatch", "target_refs mismatch")
+    if expected_scope is not None:
         if (
-            expected_scope.get("as_of") is not None
-            and str(expected_scope.get("as_of"))[:10] != str(scope.get("as_of"))[:10]
+            not isinstance(expected_scope, dict)
+            or scope.keys() != expected_scope.keys()
         ):
+            _fail("completeness_proof_scope_mismatch", "scope dimensions differ")
+        for dim in CONTEXT_DIMS:
+            if scope.get(dim) != expected_scope.get(dim):
+                _fail("completeness_proof_scope_mismatch", f"{dim} mismatch")
+        expected_targets = _seat_targets(expected_scope, ("target_refs",))
+        if set(expected_targets) != set(targets):
+            _fail("completeness_proof_scope_mismatch", "target_refs mismatch")
+        if _parse_date(expected_scope["as_of"], "query_context:as_of") != scope_date:
             _fail("completeness_proof_scope_mismatch", "as_of mismatch")
     if status == "complete":
         if proof.get("superseded_by_ref"):
@@ -353,6 +389,26 @@ def completeness_proof_allows_exact(
     return not (checked.get("superseded_by_ref") or checked.get("contradiction_refs"))
 
 
+def _validate_v3_coverage(result: dict, exact: bool) -> None:
+    targets = set(_seat_targets(result, ("query_targets", "targets", "target_ids")))
+    missing = result.get("missing_targets")
+    if (
+        not isinstance(missing, list)
+        or not all(known_context_ref(ref) for ref in missing)
+        or not set(missing) <= targets
+        or bool(missing) == exact
+        or (not exact and result.get("coverage_completeness") == "complete")
+    ):
+        _fail("invalid_target_coverage", "missing targets disagree with status")
+    covered = result.get("covered_targets")
+    if "covered_targets" in result and (
+        not isinstance(covered, list)
+        or not all(known_context_ref(ref) for ref in covered)
+        or set(covered) != targets - set(missing)
+    ):
+        _fail("invalid_target_coverage", "covered targets disagree with scope")
+
+
 def validate_seat_aggregate_result(
     result: dict, proofs: dict | None = None, *, now: Any = None
 ) -> dict:
@@ -369,7 +425,14 @@ def validate_seat_aggregate_result(
     status = result.get("aggregation_status")
     if status not in ALLOWED_AGGREGATE_STATUSES:
         _fail("invalid_aggregation_status", repr(status))
+    if "status" in result and result["status"] != status:
+        _fail("conflicting_aggregation_status", "status aliases disagree")
     ctx = result.get("context") or result.get("query_context") or {}
+    if status == "invalid_context":
+        # The diagnostic retains the original malformed input for the caller.
+        ctx = {}
+    elif status == "exact" and rule_version == "seat-aggregation-v3":
+        ctx = _seat_context(result)
     if not isinstance(ctx, dict):
         _fail("invalid_context", "context must be object")
     campaign = ctx.get("campaign_ref") or result.get("campaign_ref")
@@ -398,7 +461,15 @@ def validate_seat_aggregate_result(
         if not isinstance(value, int) or isinstance(value, bool) or value < 0:
             _fail("exact_invalid_value", "exact value must be non-negative integer")
         if rule_version == "seat-aggregation-v3":
-            targets = result.get("query_targets") or result.get("targets") or []
+            if (
+                result.get("uncertain_scope", []) != []
+                or result.get("conflict_pairs", []) != []
+            ):
+                _fail("exact_with_uncertainty", "unresolved scope or conflicts")
+            for key in ("lower_bound", "upper_bound"):
+                bound = result.get(key)
+                if bound is not None and (type(bound) is not int or bound != value):
+                    _fail("exact_invalid_bound", "bound disagrees with exact value")
             proof_ref = result.get("completeness_proof_ref")
             if not _nonempty_str(proof_ref):
                 _fail(
@@ -406,8 +477,17 @@ def validate_seat_aggregate_result(
                     "v3 exact requires completeness_proof_ref",
                 )
             proof = result.get("completeness_proof")
-            if proof is None and proofs:
-                proof = proofs.get(proof_ref)
+            if proofs is not None and proof_ref in proofs:
+                # A stale embedded copy must not mask external invalidation.
+                current = proofs[proof_ref]
+                if proof is not None and (
+                    not isinstance(proof, dict)
+                    or not isinstance(current, dict)
+                    or completeness_proof_digest(proof)
+                    != completeness_proof_digest(current)
+                ):
+                    _fail("completeness_proof_digest_mismatch", "proof copies disagree")
+                proof = current
             if not isinstance(proof, dict):
                 _fail(
                     "completeness_proof_missing", "referenced proof object unavailable"
@@ -427,11 +507,8 @@ def validate_seat_aggregate_result(
                     "completeness_proof_checksum_mismatch",
                     "result corpus_checksum != proof corpus_checksum",
                 )
-            expected_scope = {
-                "campaign_ref": campaign,
-                "target_refs": targets,
-                "as_of": as_of,
-            }
+            targets = _seat_targets(result, ("query_targets", "targets", "target_ids"))
+            expected_scope = {**ctx, "target_refs": targets}
             eval_now = _proof_eval_time(result, now)
             checked = validate_completeness_proof(
                 proof, now=eval_now, expected_scope=expected_scope
@@ -474,4 +551,6 @@ def validate_seat_aggregate_result(
                     "missing_lower_bound",
                     "partial_lower_bound requires non-negative lower_bound",
                 )
+    if rule_version == "seat-aggregation-v3":
+        _validate_v3_coverage(result, status == "exact")
     return result
