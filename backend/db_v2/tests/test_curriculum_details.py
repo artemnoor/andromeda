@@ -266,14 +266,15 @@ def test_run_is_not_approval(observed, imported_db, imported_base):
     org, roles = imported_base["organization_id"], imported_base["roles"]
     prov = seed_provenance(imported_db, org, roles, payload=source("plan").payload)
     tax = create_taxonomy(imported_db, org, roles, prov, key="academic-test")
-    version = str(
-        create_taxonomy_version(
-            imported_db, org, roles, prov, taxonomy_id=tax, digest=source("plan").sha256
+    with imported_db.connect("editor", autocommit=False) as conn:
+        version = str(
+            create_taxonomy_version(
+                imported_db, org, roles, prov, connection=conn, taxonomy_id=tax, digest=source("plan").sha256
+            )
         )
-    )
-    cat = str(
-        create_category(imported_db, org, roles, prov, version_id=version, code="A")
-    )
+        cat = str(
+            create_category(imported_db, org, roles, prov, connection=conn, version_id=version, code="A")
+        )
     clients, target, first = observed
     writer, reader = clients["reviewer"], clients["reader"]
     edition = target["edition"]

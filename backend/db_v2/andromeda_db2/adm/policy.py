@@ -121,6 +121,22 @@ def quote(rows, *, scope, valid_on, known_at):
     row = candidates[0]
     if not row.get("evidence") or not row.get("decision"):
         return {"status": "unverified"}
+    # Legacy rows carry prior approval as a precondition. An explicit
+    # contrary review must win even if the source quotes a precise amount.
+    review = row.get("review_status", row.get("status", "accepted"))
+    if (
+        not isinstance(review, str)
+        or review not in {"accepted", "unverified", "disputed", "retracted"}
+        or ("status" in row and row["status"] != review)
+    ):
+        raise ValueError("invalid_price_review")
+    if review != "accepted":
+        return {
+            "status": review,
+            "reason": "statement_review",
+            "evidence": row["evidence"],
+            "decision": row["decision"],
+        }
     if row["state"] != "known":
         if row.get("amount") is not None or row["state"] not in {
             "not_stated",

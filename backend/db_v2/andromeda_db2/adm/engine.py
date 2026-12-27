@@ -78,10 +78,14 @@ def seats(allocations, query, relations, *, proof, corpus_checksum, now):
             raise
         # A bad filter is an explained query result. Invalid query kinds and empty
         # target collections remain input errors.
+        # Mirror validate_seat_query: null selects the alias, while false
+        # and empty values remain explicit input to the failed validation.
+        targets = query.get("target_ids")
+        context = query.get("context")
         return {
             "query_kind": query["query_kind"],
-            "query_targets": query.get("target_ids", query.get("query_targets")),
-            "context": query.get("context", query.get("query_context")),
+            "query_targets": query.get("query_targets") if targets is None else targets,
+            "context": query.get("query_context") if context is None else context,
             "rule_version": "seat-aggregation-v3",
             "status": "invalid_context",
             "aggregation_status": "invalid_context",

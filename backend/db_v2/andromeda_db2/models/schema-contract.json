@@ -34,7 +34,8 @@
     "0030_registry_gate",
     "0031_catalog_interval",
     "0032_registry_order",
-    "0033_vocabulary_order"
+    "0033_vocabulary_order",
+    "0034_integrity"
   ],
   "create_all_policy": "forbidden_for_deployment",
   "orm_scope": [

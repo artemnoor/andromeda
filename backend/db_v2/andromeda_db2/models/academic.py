@@ -75,6 +75,14 @@ class TaxonomyVersion(Base):
     decision_id = Column(UUID(as_uuid=True), ForeignKey("gov.editorial_decision.id"), nullable=False)
 
 
+class TaxonomyBuild(Base):
+    """Transaction-local membership marker cleared by the deferred trigger."""
+
+    __tablename__ = "taxonomy_build"
+    __table_args__: ClassVar[dict] = {"schema": "cls"}
+    version_id = Column(UUID(as_uuid=True), ForeignKey("cls.taxonomy_version.id"), primary_key=True)
+
+
 class TaxonomyCategory(Base):
     __tablename__ = "taxonomy_category"
     __table_args__: ClassVar[dict] = {"schema": "cls"}
