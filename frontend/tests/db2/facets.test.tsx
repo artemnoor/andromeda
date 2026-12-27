@@ -1,6 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router";
+import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { Subjects } from "@/features/cohorts/plan";
 import { catalog, type Card, type Catalog } from "@/features/cohorts/api";
@@ -16,6 +16,14 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
+function openCatalog(entry: string) {
+  const router = createMemoryRouter(
+    [{ path: "/programs", element: <LivePrograms loaderData={null}/> }],
+    { initialEntries: [entry] },
+  );
+  render(<RouterProvider router={router}/>);
+}
+
 function result(visible: boolean) {
   return {
     items: [], release_id: visible ? "first" : "second",
@@ -28,9 +36,7 @@ function result(visible: boolean) {
 
 it("keeps both active URL filters visible when their last offering is withdrawn", async () => {
   vi.mocked(catalog).mockResolvedValueOnce(result(true)).mockResolvedValue(result(false));
-  render(<MemoryRouter initialEntries={["/programs?organization=nn&year=2025"]}>
-    <LivePrograms loaderData={null}/>
-  </MemoryRouter>);
+  openCatalog("/programs?organization=nn&year=2025");
   await screen.findByText("first");
   const university = screen.getByRole("combobox", { name: /Вуз/ });
   const year = screen.getByRole("combobox", { name: /Год набора/ });
@@ -55,9 +61,7 @@ it("keeps both active URL filters visible when their last offering is withdrawn"
 
 it("shows the numeric year sent to the API for a bookmarked padded year", async () => {
   vi.mocked(catalog).mockResolvedValue(result(true));
-  render(<MemoryRouter initialEntries={["/programs?year=02025"]}>
-    <LivePrograms loaderData={null}/>
-  </MemoryRouter>);
+  openCatalog("/programs?year=02025");
   await screen.findByText("first");
   const year = screen.getByRole("combobox", { name: /Год набора/ });
   expect(year).toHaveDisplayValue("2025");
@@ -99,9 +103,7 @@ it("offers the same search in the academic catalogue without portal paging or ot
   vi.mocked(catalog).mockResolvedValue(result(true));
   const q = "01.03.02 + ИУ&год";
   const params = new URLSearchParams({ q, after: "last", expected_release_id: "one", year: "2025" });
-  render(<MemoryRouter initialEntries={["/programs?" + params]}>
-    <LivePrograms loaderData={null}/>
-  </MemoryRouter>);
+  openCatalog("/programs?" + params);
   await screen.findByText("first");
   const name = "Искать в каталоге МГТУ";
   const link = () => screen.getByRole("link", { name }).getAttribute("href")!;
@@ -113,11 +115,38 @@ it("offers the same search in the academic catalogue without portal paging or ot
   expect(screen.queryByRole("link", { name })).not.toBeInTheDocument();
 });
 
+it("does not let a pending search replace a slow switch to the academic catalogue", async () => {
+  vi.mocked(catalog).mockResolvedValue(result(true));
+  let resolve!: (value: null) => void;
+  const delayed = new Promise<null>(done => { resolve = done; });
+  const router = createMemoryRouter([{
+    path: "/programs",
+    element: <LivePrograms loaderData={null}/>,
+    loader: ({ request }) => new URL(request.url).searchParams.has("scope") ? delayed : null,
+  }], { initialEntries: ["/programs?q=09"], hydrationData: { loaderData: { "0": null } } });
+  render(<RouterProvider router={router}/>);
+  await screen.findByText("first");
+  const input = screen.getByRole("searchbox");
+  vi.useFakeTimers();
+  try {
+    fireEvent.change(input, { target: { value: "01.03.03" } });
+    const target = "?q=01.03.03&scope=bmstu";
+    fireEvent.click(screen.getByRole("link", { name: "Искать в каталоге МГТУ" }));
+    expect(router.state.navigation.location?.search).toBe(target);
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    expect(router.state.navigation.location?.search).toBe(target);
+    await act(async () => { resolve(null); });
+    expect(router.state.location.search).toBe(target);
+  } finally {
+    resolve(null);
+    router.dispose();
+    vi.useRealTimers();
+  }
+});
+
 it.each(["organization", "year"] as const)("combines rapid changes beginning with %s and drops pagination", async first => {
   vi.mocked(catalog).mockResolvedValue(result(true));
-  render(<MemoryRouter initialEntries={["/programs?after=card&expected_release_id=release&q=09"]}>
-    <LivePrograms loaderData={null}/>
-  </MemoryRouter>);
+  openCatalog("/programs?after=card&expected_release_id=release&q=09");
   await screen.findByText("first");
   const org = screen.getByRole("combobox", { name: /Вуз/ });
   const year = screen.getByRole("combobox", { name: /Год набора/ });
@@ -140,9 +169,7 @@ it.each(["organization", "year"] as const)("combines rapid changes beginning wit
 
 it("combines a pending text edit with both filters and resets every field", async () => {
   vi.mocked(catalog).mockResolvedValue(result(true));
-  render(<MemoryRouter initialEntries={["/programs"]}>
-    <LivePrograms loaderData={null}/>
-  </MemoryRouter>);
+  openCatalog("/programs");
   await screen.findByText("first");
   const org = screen.getByRole("combobox", { name: /Вуз/ });
   const year = screen.getByRole("combobox", { name: /Год набора/ });
@@ -163,9 +190,7 @@ it("combines a pending text edit with both filters and resets every field", asyn
 
 it("keeps a quick clear of either filter while the other one is cleared", async () => {
   vi.mocked(catalog).mockResolvedValue(result(true));
-  render(<MemoryRouter initialEntries={["/programs?organization=nn&year=2025&q=09"]}>
-    <LivePrograms loaderData={null}/>
-  </MemoryRouter>);
+  openCatalog("/programs?organization=nn&year=2025&q=09");
   await screen.findByText("first");
   const org = screen.getByRole("combobox", { name: /Вуз/ });
   const year = screen.getByRole("combobox", { name: /Год набора/ });

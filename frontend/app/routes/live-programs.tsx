@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link, useLocation, useSearchParams, type ClientLoaderFunctionArgs, type ShouldRevalidateFunctionArgs } from "react-router";
+import { Link, useLocation, useNavigation, useSearchParams, type ClientLoaderFunctionArgs, type ShouldRevalidateFunctionArgs } from "react-router";
 import ProgramsRoute, { clientLoader as academicLoader } from "./programs";
 import { academicCatalog } from "@/features/catalog/academic-catalog";
 import { useComparisonSelection } from "@/shared/browser-state/hooks";
@@ -68,8 +68,11 @@ function Cohorts() {
   const requestedYear = active?.year ?? currentYear;
   const pending = query !== search || currentOrg !== organization || currentYear !== requestedYear;
   const typing = active?.typing;
+  const { state: navigation } = useNavigation();
   useEffect(() => {
-    if (!pending) return;
+    // A loader can keep the old catalogue mounted. Its delayed URL update
+    // must not cancel an in-progress navigation to another release or page.
+    if (!pending || navigation !== "idle") return;
     const commit = () => {
       const next = firstPage(params);
       for (const [name, value] of Object.entries({ q: search, organization, year: requestedYear })) {
@@ -84,7 +87,7 @@ function Cohorts() {
     }
     const timeout = window.setTimeout(commit, 180);
     return () => window.clearTimeout(timeout);
-  }, [location, organization, params, pending, requestedYear, search, setParams, typing]);
+  }, [location, navigation, organization, params, pending, requestedYear, search, setParams, typing]);
   const page = pending ? undefined : data?.value;
   // Match the numeric filter sent by catalog() even for a padded bookmark.
   const numericYear = Number(requestedYear);
