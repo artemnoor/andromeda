@@ -291,6 +291,40 @@ async function recheckAfterDisconnect() {
   finish();
 }
 
+// A matching card can already be visible in the previous list when a select
+// changes. Wait for the new URL, its API response and that exact ordered list.
+// A temporary loading state must never count as a successful negative check.
+async function setCatalogFilter(field, value, organization, year = null, q = null) {
+  const match = url => url.searchParams.get("organization") === organization
+    && url.searchParams.get("year") === year && url.searchParams.get("q") === q
+    && !url.searchParams.has("after") && !url.searchParams.has("expected_release_id");
+  const check = { field, value, stage: "response" };
+  (evidence.filters ??= []).push(check);
+  const [response] = await Promise.all([
+    page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.origin === origin && url.pathname === "/api/v2/programs" && match(url);
+    }),
+    page.getByRole("combobox", { name: field === "year" ? "Год набора" : "Вуз", exact: true }).selectOption(value),
+  ]);
+  assert.equal(response.status(), 200);
+  const batch = await response.json();
+  check.stage = "payload";
+  assert.ok(batch.release_id && batch.manifest_sha256 && batch.items.length);
+  assert.equal(response.headers()["x-release-id"], batch.release_id);
+  assert.equal(response.headers()["x-source-id"], batch.manifest_sha256);
+  assert.ok(batch.items.every(item => item.organization === organization
+    && (!year || String(item.cohort) === year) && item.release_id === batch.release_id));
+  check.stage = "display";
+  await expect(page).toHaveURL(url => url.pathname === "/programs" && match(url));
+  const ids = batch.items.map(item => item.id);
+  await expect.poll(() => page.locator("[data-cohort]").evaluateAll(rows => rows.map(row => row.dataset.cohort)),
+    { timeout: 20000 }).toEqual(ids);
+  await expect(page.locator("small code").filter({ hasText: batch.release_id }).first()).toHaveText(batch.release_id);
+  check.count = ids.length;
+  check.stage = "complete";
+}
+
 async function polytechnic() {
   step = "polytechnic-search";
   await page.setViewportSize({ width: 390, height: 844 });
@@ -300,11 +334,11 @@ async function polytechnic() {
     await page.getByRole("link", { name: "Следующая страница" }).press("Enter");
     await visible(page.getByRole("link", { name: "К началу списка" }));
   }
-  await page.locator("select").nth(0).selectOption("spb");
+  await setCatalogFilter("organization", "spb", "spb");
   await expect.poll(() => new URL(page.url()).searchParams.get("organization")).toBe("spb");
   for (const key of ["after", "expected_release_id"]) assert.ok(!new URL(page.url()).searchParams.has(key));
   await visible(cohort("spb-se-2026"));
-  await page.locator("select").nth(1).selectOption("2026");
+  await setCatalogFilter("year", "2026", "spb", "2026");
   await visible(cohort("spb-se-2026"));
   await expect(page.locator("[data-cohort]:not([data-cohort^='spb-'])")).toHaveCount(0);
   await expect(page.locator("[data-cohort]:not([data-cohort$='-2026'])")).toHaveCount(0);
@@ -497,9 +531,9 @@ async function university() {
     await expect(search).toHaveValue(term);
   }
   await visible(cohort(target));
-  await page.locator("select").nth(0).selectOption("nn");
+  await setCatalogFilter("organization", "nn", "nn", null, "09.03.04");
   await visible(cohort(target));
-  await page.locator("select").nth(1).selectOption("2025");
+  await setCatalogFilter("year", "2025", "nn", "2025", "09.03.04");
   await visible(cohort(target));
   assert.equal(await cohort(revoked).count(), 0);
   finish();
