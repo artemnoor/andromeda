@@ -13,33 +13,37 @@ const after = env.DB2_AFTER_REVOKE === "1";
 const editor = env.DB2_EDITOR_TOKEN;
 const reviewer = env.DB2_REVIEWER_TOKEN;
 if (!readOnly && env.DB2_SPB_ONLY !== "1" && env.DB2_PROFILE_ONLY !== "1" && (!editor || !reviewer || editor === reviewer)) throw Error("Two distinct local test roles are required");
-const note = "Для сверки учебного плана используйте лист «План», строки 63–71.";
+const note = "Для сверки трёх групп выбора Б1.В.ДВ.01–03 используйте лист «План», строки 62–72.";
 const startedAt = performance.now();
 const evidence = { checks: [], requests: [], pageErrors: 0, forbidden: 0, elapsedMs: 0, timingsMs: {} };
 let step = "browser";
 const browserEnv = Object.fromEntries(Object.entries(env).filter(([key]) => !/^DB2_/i.test(key)));
 const browser = await chromium.launch({ headless: true, env: browserEnv });
-const context = await browser.newContext({ serviceWorkers: "block", locale: "ru-RU", reducedMotion: "reduce" });
-await context.route("**/*", route => {
-  const url = new URL(route.request().url());
-  if (url.origin !== origin || url.pathname === "/data/prof-test-profile-snapshot.json" || url.pathname.startsWith("/insights/")) {
-    evidence.forbidden++;
-    return route.abort();
-  }
-  return route.continue();
-});
 let saves = 0;
-context.on("request", request => {
-  if (new URL(request.url()).pathname === "/api/v1/prof-test/results" && request.method() === "POST") saves++;
-});
-context.on("response", response => {
-  const url = new URL(response.url());
-  if (!url.pathname.startsWith("/api/")) return;
-  const h = response.headers();
-  evidence.requests.push({ path: url.pathname, status: response.status(), mode: h["x-db-mode"], request: h["x-request-id"],
-    release: h["x-release-id"], source: h["x-source-id"], noStore: h["cache-control"]?.includes("no-store") });
-});
-context.on("page", page => page.on("pageerror", () => { evidence.pageErrors++; }));
+async function isolatedContext() {
+  const context = await browser.newContext({ serviceWorkers: "block", locale: "ru-RU", reducedMotion: "reduce" });
+  await context.route("**/*", route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin || url.pathname === "/data/prof-test-profile-snapshot.json" || url.pathname.startsWith("/insights/")) {
+      evidence.forbidden++;
+      return route.abort();
+    }
+    return route.continue();
+  });
+  context.on("request", request => {
+    if (new URL(request.url()).pathname === "/api/v1/prof-test/results" && request.method() === "POST") saves++;
+  });
+  context.on("response", response => {
+    const url = new URL(response.url());
+    if (!url.pathname.startsWith("/api/")) return;
+    const h = response.headers();
+    evidence.requests.push({ path: url.pathname, status: response.status(), mode: h["x-db-mode"], request: h["x-request-id"],
+      release: h["x-release-id"], source: h["x-source-id"], noStore: h["cache-control"]?.includes("no-store") });
+  });
+  context.on("page", page => page.on("pageerror", () => { evidence.pageErrors++; }));
+  return context;
+}
+const context = await isolatedContext();
 const page = await context.newPage();
 page.setDefaultTimeout(20000);
 const visible = locator => expect(locator).toBeVisible({ timeout: 20000 });
@@ -134,7 +138,7 @@ async function edit() {
   await load.click();
   const previous = await admin.locator("[data-release]").getAttribute("data-release");
   await token.fill(reviewer);
-  await admin.getByLabel("Уточнённая координата источника").fill("План!A63:CY71");
+  await admin.getByLabel("Уточнённая координата источника").fill("План!A62:CY72");
   await admin.getByLabel("Публичное пояснение").fill(note);
   await button("Опубликовать уточнение", admin).click();
   await visible(admin.getByRole("alert"));
@@ -163,6 +167,23 @@ async function edit() {
   await visible(archived);
   await expect(archived.locator("[data-release]")).toHaveAttribute("data-release", previous);
   finish();
+  // A different browser profile does not receive the editor's BroadcastChannel.
+  step = "other-reader";
+  const separate = await isolatedContext();
+  const rival = await separate.newPage();
+  const contenderNote = "Выбор Б1.В.ДВ.03 включает строку 72.";
+  await go("/editor?id=" + encodeURIComponent(target), rival);
+  await button("Загрузить карточку", rival).click();
+  await expect(rival.locator("[data-release]")).toHaveAttribute("data-release", previous);
+  await rival.locator('input[type="password"]').fill(editor);
+  await rival.getByLabel("Публичное пояснение").fill(contenderNote);
+  const remote = await separate.newPage();
+  remote.setDefaultTimeout(20000);
+  await go(detail(target), remote);
+  const remoteChoice = remote.getByRole("checkbox", { name: /План!A66:CY66/ });
+  await visible(remoteChoice);
+  await expect(remote.locator("[data-release]")).toHaveAttribute("data-release", previous);
+  finish();
   step = "editor-publication";
   await token.fill(editor);
   await button("Опубликовать уточнение", admin).click();
@@ -173,6 +194,40 @@ async function edit() {
   assert.equal(await page.locator("[data-release]").getAttribute("data-release"), published);
   evidence.previous = previous;
   evidence.published = published;
+  finish();
+  step = "other-reader-conflict";
+  const rejected = remote.waitForResponse(response =>
+    new URL(response.url()).pathname === "/api/v2/programs/" + target + "/evaluate");
+  await remoteChoice.click();
+  assert.equal((await rejected).status(), 409);
+  await expect(remote.locator("[data-release]")).toHaveAttribute("data-release", published, { timeout: 20000 });
+  await visible(remote.getByText(note, { exact: true }));
+  await expect(remoteChoice).not.toBeChecked();
+  await remote.close();
+  finish();
+  step = "competing-correction";
+  const conflict = rival.waitForResponse(response =>
+    new URL(response.url()).pathname === "/api/v2/programs/" + target + "/publish");
+  await button("Опубликовать уточнение", rival).click();
+  assert.equal((await conflict).status(), 409);
+  await visible(rival.getByText(/Черновик устарел/));
+  await expect(button("Опубликовать уточнение", rival)).toBeDisabled();
+  await button("Сохранить в этой вкладке", rival).click();
+  await visible(button("Удалить копию", rival));
+  finish();
+  step = "restore-conflict";
+  await rival.reload();
+  await button("Загрузить карточку", rival).click();
+  await expect(rival.locator('input[type="password"]')).toHaveValue("");
+  await expect(rival.locator("[data-release]")).toHaveAttribute("data-release", published);
+  await button("Вернуть черновик", rival).click();
+  await expect(rival.getByLabel("Публичное пояснение")).toHaveValue(contenderNote);
+  await expect(rival.getByLabel("Уточнённая координата источника")).toHaveValue("План!A62:CY72");
+  await rival.locator('input[type="password"]').fill(editor);
+  await expect(button("Опубликовать уточнение", rival)).toBeDisabled();
+  await button("Сбросить правки", rival).click();
+  await expect(button("Удалить копию", rival)).toHaveCount(0);
+  await expect(rival.getByLabel("Публичное пояснение")).toHaveValue(note);
   finish();
   step = "keep-requested-history";
   const liveEditor = observer.locator("form").filter({ has: observer.locator('input[name="locator"]') });
@@ -209,11 +264,25 @@ async function edit() {
   await visible(history.locator('[data-ground="' + expectedGround + '"]').first());
   assert.ok(evidence.requests.some(r => r.path.endsWith("/history/" + previous + "/evaluate") && r.release === previous));
   finish();
+  step = "reset-history";
+  const reopened = admin.waitForResponse(response =>
+    new URL(response.url()).pathname === "/api/v2/programs/" + target + "/history/" + previous);
+  await button("Сбросить выбор", history).click();
+  assert.equal((await reopened).status(), 200);
+  await expect(history.locator("[data-release]")).toHaveAttribute("data-release", previous);
+  await expect(history.getByRole("checkbox", { name: /План!A66:CY66/ })).not.toBeChecked();
+  await expect(history.getByText(note, { exact: true })).toHaveCount(0);
+  finish();
   step = "clear-history";
   await token.fill("");
   await expect(history).toHaveCount(0);
   finish();
   step = "revocation";
+  await go("/editor?id=" + encodeURIComponent(revoked), rival);
+  await button("Загрузить карточку", rival).click();
+  await expect(rival.locator("[data-release]")).toHaveAttribute("data-release", published);
+  await rival.locator('input[type="password"]').fill(editor);
+  await rival.getByLabel("Публичное пояснение").fill("Сверить год выпуска с титулом.");
   await go(detail(revoked));
   await visible(page.locator("[data-release]"));
   await admin.getByLabel("Идентификатор программы").fill(revoked);
@@ -225,6 +294,23 @@ async function edit() {
   await visible(admin.locator("[data-receipt]"));
   await visible(page.getByText("Карточка недоступна в этом выпуске."));
   assert.equal(await page.locator("[data-release]").count(), 0);
+  finish();
+  step = "other-editor-withdrawal";
+  const invalid = rival.waitForResponse(response =>
+    new URL(response.url()).pathname === "/api/v2/programs/" + revoked + "/publish");
+  await button("Опубликовать уточнение", rival).click();
+  assert.equal((await invalid).status(), 409);
+  await visible(rival.getByText("Карточка недоступна в этом выпуске.", { exact: true }));
+  await expect(rival.locator("[data-release]")).toHaveCount(0);
+  await expect(rival.getByLabel("Публичное пояснение")).toHaveCount(0);
+  await expect(button("Опубликовать уточнение", rival)).toHaveCount(0);
+  await button("Сохранить в этой вкладке", rival).click();
+  await expect(button("Вернуть черновик", rival)).toHaveCount(0);
+  await button("Удалить копию", rival).click();
+  await expect(button("Удалить копию", rival)).toHaveCount(0);
+  await separate.close();
+  finish();
+  step = "history-after-withdrawal";
   await token.fill(reviewer);
   await button("Открыть историю", admin).click();
   await visible(history);
@@ -611,6 +697,10 @@ async function university() {
   await visible(ground.first());
   await visible(page.getByText(/B\/01\.5/).first());
   await visible(ground.first().getByText(/Частичное соответствие/));
+  await option(71).uncheck();
+  await option(72).check();
+  await visible(page.getByText(/Внутри групп требования выполнены/));
+  await visible(ground.first());
   await option(67).check();
   await visible(page.getByText(/Выбор несовместим/));
   assert.equal(await ground.count(), 0);
@@ -669,6 +759,15 @@ try {
   for (const r of evidence.requests) {
     assert.ok(r.mode === "db2" && r.request && r.noStore);
     if (r.status < 300) assert.ok(r.release && r.source);
+    else if (r.status === 409 && r.path === "/api/v2/programs/" + target + "/evaluate") {
+      assert.ok(evidence.checks.includes("other-reader-conflict"));
+    }
+    else if (r.status === 409 && r.path === "/api/v2/programs/" + target + "/publish") {
+      assert.ok(evidence.checks.includes("competing-correction") && evidence.checks.includes("restore-conflict"));
+    }
+    else if (r.status === 409 && r.path === "/api/v2/programs/" + revoked + "/publish") {
+      assert.ok(evidence.checks.includes("other-editor-withdrawal"));
+    }
     else if (r.status === 409) {
       assert.equal(r.path, "/api/v2/programs");
       assert.ok(evidence.checks.includes("stale-continuation"));

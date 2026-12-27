@@ -123,11 +123,13 @@ export function Careers({ career }: { career: Evaluation["career"] }) {
   </section>;
 }
 
-function Applied({ item, choices, historical }: { item: Card; choices: Choices; historical: string | undefined }) {
+type ChoiceSource = { item: Card; historical?: string | undefined; invalidate: () => void };
+
+function Applied({ item, choices, historical, invalidate }: ChoiceSource & { choices: Choices }) {
   const request = useCallback((signal: AbortSignal) =>
     historical === undefined ? evaluate(item, choices, signal)
       : evaluateHistory(item, historical, choices, signal), [item, choices, historical]);
-  const result = useLive(request);
+  const result = useLive(request, historical === undefined, invalidate);
   if (!result?.value) return result?.error ? <p role="alert">{result.error}</p> : <p role="status">Проверяем выбор…</p>;
   const evaluation = result.value;
   return <>
@@ -137,7 +139,7 @@ function Applied({ item, choices, historical }: { item: Card; choices: Choices; 
   </>;
 }
 
-export function Choice({ item, plan, historical }: { item: Card; plan: Plan; historical?: string }) {
+export function Choice({ item, plan, historical, invalidate }: ChoiceSource & { plan: Plan }) {
   const [selection, setSelection] = useState<Choices>({});
   const options = new Map(plan.elements.map(e => [e.locator, e]));
   if (!plan.choice_groups.length) return <Careers career={plan.career}/>;
@@ -156,13 +158,14 @@ export function Choice({ item, plan, historical }: { item: Card; plan: Plan; his
             const next = event.target.checked ? [...previous, locator] : previous.filter(id => id !== locator);
             const updated = { ...selection, [group.key]: next };
             if (!next.length) delete updated[group.key];
-            setSelection(updated);
+            if (Object.keys(updated).length) setSelection(updated);
+            else invalidate();
           }}/>
         <span>{options.get(locator)?.title} <small>{locator}</small></span>
       </label>)}
     </fieldset>)}
-    <button className={ui.button} onClick={() => setSelection({})}>Сбросить выбор</button>
-    {Object.keys(selection).length ? <Applied item={item} choices={selection} historical={historical}/> :
+    <button className={ui.button} onClick={invalidate}>Сбросить выбор</button>
+    {Object.keys(selection).length ? <Applied item={item} choices={selection} historical={historical} invalidate={invalidate}/> :
       <><p>{states.program_opportunities}</p><Careers career={plan.career}/></>}
   </section>;
 }

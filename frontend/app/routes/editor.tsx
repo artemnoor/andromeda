@@ -3,6 +3,7 @@ import { Link, useSearchParams } from "react-router";
 import { card, change, history, message, PortalError, type Receipt } from "@/features/cohorts/api";
 import { Admission, CheckedView, details, Evidence, Frame, Identity } from "@/features/cohorts/common";
 import { useLive, useLiveView } from "@/features/cohorts/use-live";
+import { deleteConflict, readConflict, saveConflict, type Edit } from "@/features/cohorts/conflict";
 import { Choice, Subjects } from "@/features/cohorts/plan";
 import ui from "@/features/cohorts/cohorts.module.css";
 import styles from "@/features/catalog/programs.module.css";
@@ -18,8 +19,36 @@ export default function Editor() {
   const current = result?.value;
   const release = manualRelease ?? current?.release_id ?? "";
   // Only edits survive a refresh. Untouched fields always come from the live card.
-  const [draft, setDraft] = useState<{ base: string; note?: string; locator?: string }>();
-  const stale = draft && draft.base !== current?.release_id;
+  const [draft, setDraft] = useState<Edit>();
+  const [saved, setSaved] = useState<Edit>();
+  const [restored, setRestored] = useState(false);
+  const [usingCopy, setUsingCopy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const stale = draft && (restored || draft.base !== current?.release_id);
+  function forget() {
+    if (!saved) return;
+    if (!deleteConflict(id.trim())) {
+      setNotice("Не удалось удалить копию черновика из этой вкладки.");
+      return;
+    }
+    setSaved(undefined);
+    setUsingCopy(false);
+    setNotice("");
+  }
+  function keep(edit: Edit) {
+    const key = token.trim();
+    if (key && (edit.note?.includes(key) || edit.locator?.includes(key))) {
+      setNotice("Уберите ключ доступа из публичных полей.");
+      return;
+    }
+    if (!saveConflict(id.trim(), edit)) {
+      setNotice("Не удалось сохранить черновик. Оставьте вкладку открытой.");
+      return;
+    }
+    setSaved(edit);
+    setUsingCopy(true);
+    setNotice("");
+  }
   const [previous, setPrevious] = useState<{ id: string; release: string }>();
   const [receipt, setReceipt] = useState<Receipt>();
   const [error, setError] = useState("");
@@ -45,6 +74,8 @@ export default function Editor() {
     setPrevious(undefined);
     setReceipt(undefined);
     setRelease(undefined);
+    setSaved(readConflict(id.trim()));
+    setNotice("");
     setQuery({ id: id.trim() });
   }
   function publish(event: FormEvent<HTMLFormElement>) {
@@ -64,6 +95,8 @@ export default function Editor() {
       setReceipt(result);
       setRelease(release);
       setQuery(undefined);
+      if (usingCopy) forget();
+      setRestored(false);
       setDraft(undefined);
       setRetry(undefined);
       if (typeof BroadcastChannel === "function") {
@@ -83,6 +116,10 @@ export default function Editor() {
           setQuery(undefined);
           setRelease(undefined);
           setDraft(undefined);
+          setSaved(undefined);
+          setUsingCopy(false);
+          setRestored(false);
+          setNotice("");
           setError("");
           setReceipt(undefined);
           setPrevious(undefined);
@@ -95,13 +132,36 @@ export default function Editor() {
       }}/></label>
       {query && !result && <p role="status">Проверяем текущую карточку…</p>}
       {result?.error && <p role="alert">{result.error}</p>}
+      {notice && <p role="status">{notice}</p>}
+      {draft && !saved && ((current && stale) || result?.error) && <div>
+        <p>Можно сохранить введённые публичные поля и номер исходного выпуска на случай перезагрузки страницы.</p>
+        <button type="button" className={ui.button} onClick={() => keep(draft)}>Сохранить в этой вкладке</button>
+      </div>}
+      {saved && <div>
+        <p>В этой вкладке сохранена копия правки. После закрытия вкладки она может исчезнуть.</p>
+        {current && !draft && <button type="button" className={ui.button} onClick={() => {
+          setDraft(saved);
+          setUsingCopy(true);
+          setRestored(true);
+        }}>Вернуть черновик</button>}
+        <button type="button" className={ui.button} onClick={forget}>Удалить копию</button>
+      </div>}
       {current && <form className={ui.section} key={current.release_id} onSubmit={publish}>
         <Identity item={current}/>
         <Evidence item={current}/>
         {stale && <div role="alert">
           <p>Черновик устарел. Сверьте правки с текущей карточкой перед публикацией.</p>
-          <button type="button" className={ui.button} onClick={() => { setError(""); setDraft({ ...draft, base: current.release_id }); }}>Правки сверены с новым выпуском</button>
-          <button type="button" className={ui.button} onClick={() => { setError(""); setDraft(undefined); }}>Сбросить правки</button>
+          <button type="button" className={ui.button} onClick={() => {
+            setError("");
+            setRestored(false);
+            setDraft({ ...draft, base: current.release_id });
+          }}>Правки сверены с новым выпуском</button>
+          <button type="button" className={ui.button} onClick={() => {
+            setError("");
+            if (usingCopy) forget();
+            setRestored(false);
+            setDraft(undefined);
+          }}>Сбросить правки</button>
         </div>}
         <label>Уточнённая координата источника<input name="locator" required maxLength={240}
           value={draft?.locator ?? current.editorial?.locator ?? current.source.locator}
@@ -150,6 +210,6 @@ function HistoryPanel({ query, token }: { query: { id: string; release: string }
       <Identity item={previous}/>
       <Evidence item={previous}/>
       <Admission item={previous}/>
-      {previous.plan && <><Subjects plan={previous.plan}/><Choice item={previous} plan={previous.plan} historical={token}/></>}
+      {previous.plan && <><Subjects plan={previous.plan}/><Choice item={previous} plan={previous.plan} historical={token} invalidate={result.invalidate}/></>}
     </section></CheckedView>;
 }

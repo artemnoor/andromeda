@@ -1,19 +1,22 @@
-import { useEffect, useState } from "react";
-import { message } from "./api";
+import { useEffect, useReducer, useState } from "react";
+import { message, PortalError } from "./api";
 
 type Result<T> = { value: T; error?: never } | { error: string; value?: never };
 
 /** No stale reads after URL/selection changes, tab restore or a local publication.
  * Recheck visible documents every 30 seconds. A failed refresh replaces the view. */
-export function useLive<T>(load: ((signal: AbortSignal) => Promise<T>) | null, followPortal = true) {
-  const result = useLiveView(load, followPortal);
+export function useLive<T>(load: ((signal: AbortSignal) => Promise<T>) | null, followPortal = true, invalidateParent?: () => void) {
+  const result = useLiveView(load, followPortal, invalidateParent);
   return result?.checking ? undefined : result?.response;
 }
 
 /** Stateful views may keep controls mounted while hidden. Never display their
  * previous response during a check, after a failed check or for a different URL. */
-export function useLiveView<T>(load: ((signal: AbortSignal) => Promise<T>) | null, followPortal = true) {
-  const [result, setResult] = useState<{ load: typeof load; response: Result<T>; checking?: boolean }>();
+export function useLiveView<T>(load: ((signal: AbortSignal) => Promise<T>) | null, followPortal = true, invalidateParent?: () => void) {
+  // Invalidate all in-flight reads of this resource, even those that finish
+  // after a child request has established a conflict or loss of access.
+  const [generation, invalidate] = useReducer((current: number) => current + 1, 0);
+  const [result, setResult] = useState<{ generation: number; load: typeof load; response: Result<T>; checking?: boolean }>();
   useEffect(() => {
     if (!load) return;
     const requestData = load;
@@ -27,9 +30,16 @@ export function useLiveView<T>(load: ((signal: AbortSignal) => Promise<T>) | nul
       active = request;
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(20000)]);
       requestData(signal).then(value => {
-        if (!request.signal.aborted) setResult({ load, response: { value } });
+        if (!request.signal.aborted) setResult({ generation, load, response: { value } });
       }).catch(error => {
-        if (!request.signal.aborted) setResult({ load, response: { error: message(error) } });
+        if (request.signal.aborted) return;
+        // A validation error concerns only the selection. Other failures
+        // require a new authoritative read before showing the card again.
+        if (invalidateParent && !(error instanceof PortalError && error.status === 422)) {
+          invalidateParent();
+          return;
+        }
+        setResult({ generation, load, response: { error: message(error) } });
       }).finally(() => {
         if (active === request) {
           active = undefined;
@@ -77,6 +87,6 @@ export function useLiveView<T>(load: ((signal: AbortSignal) => Promise<T>) | nul
       document.removeEventListener("visibilitychange", visibility);
       window.clearInterval(timer);
     };
-  }, [load, followPortal]);
-  return result?.load === load ? result : undefined;
+  }, [load, followPortal, generation, invalidateParent]);
+  return result?.load === load && result.generation === generation ? { ...result, invalidate } : undefined;
 }

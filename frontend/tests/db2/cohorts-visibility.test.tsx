@@ -2,7 +2,7 @@ import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
-import { card, evaluate, history, PortalError, type Card, type Evaluation } from "@/features/cohorts/api";
+import { card, evaluate, evaluateHistory, history, PortalError, type Card, type Evaluation } from "@/features/cohorts/api";
 import { useLive } from "@/features/cohorts/use-live";
 import { AcademicGuard } from "@/features/cohorts/common";
 import { getActiveRelease } from "@/shared/api/client";
@@ -11,7 +11,7 @@ import Editor from "~/routes/editor";
 
 vi.mock("@/features/cohorts/api", async importOriginal => ({
   ...await importOriginal<typeof import("@/features/cohorts/api")>(),
-  card: vi.fn(), history: vi.fn(), evaluate: vi.fn(),
+  card: vi.fn(), history: vi.fn(), evaluate: vi.fn(), evaluateHistory: vi.fn(),
 }));
 vi.mock("@/shared/api/client", () => ({ getActiveRelease: vi.fn() }));
 vi.mock("@/widgets/andromeda-navigation/andromeda-header", () => ({ AndromedaHeader: () => null }));
@@ -170,4 +170,70 @@ it("coalesces focus after visibility but supersedes that check on publication", 
   expect(load.mock.calls[1]![0].aborted).toBe(true);
   await act(async () => late.resolve("old"));
   expect(screen.getByText(/Карточка недоступна/)).toBeVisible();
+});
+
+it.each([404, 409, 503])("drops the whole live card when evaluation rejects it (%s)", async status => {
+  const update = pending<Card>();
+  vi.mocked(card).mockResolvedValueOnce(item).mockReturnValueOnce(update.promise);
+  vi.mocked(evaluate).mockRejectedValueOnce(new PortalError(status));
+  render(<MemoryRouter><Cohort/></MemoryRouter>);
+  fireEvent.click(await screen.findByRole("checkbox"));
+  await act(async () => {});
+  expect(screen.queryByText(item.name)).toBeNull();
+  expect(screen.queryByText("Сбросить выбор")).toBeNull();
+  expect(card).toHaveBeenCalledTimes(2);
+  if (status === 409) {
+    await act(async () => update.resolve({ ...item, release_id: "B", name: "Новая редакция" }));
+    expect(await screen.findByText("Новая редакция")).toBeVisible();
+    expect(screen.getByRole("checkbox")).not.toBeChecked();
+  } else {
+    await act(async () => update.reject(new PortalError(status)));
+    expect(screen.queryByText(item.name)).toBeNull();
+    expect(screen.getByRole("alert")).toBeVisible();
+  }
+});
+
+it.each([401, 403])("drops history after an evaluation access denial (%s)", async status => {
+  const update = pending<Card>();
+  vi.mocked(card).mockResolvedValue(item);
+  vi.mocked(history).mockResolvedValueOnce(item).mockReturnValueOnce(update.promise);
+  vi.mocked(evaluateHistory).mockRejectedValueOnce(new PortalError(status));
+  render(<MemoryRouter initialEntries={["/editor?id=test"]}><Editor/></MemoryRouter>);
+  fireEvent.click(screen.getByText("Загрузить карточку"));
+  fireEvent.change(await screen.findByLabelText("Публичное пояснение"), { target: { value: "Черновик" } });
+  fireEvent.change(screen.getByLabelText(/Ключ редактора/), { target: { value: "fixture" } });
+  fireEvent.click(screen.getByText("Открыть историю"));
+  fireEvent.click(await screen.findByRole("checkbox"));
+  await act(async () => {});
+  expect(screen.queryByText("Исторический выпуск")).toBeNull();
+  expect(screen.queryByText("Сбросить выбор")).toBeNull();
+  await act(async () => update.reject(new PortalError(status)));
+  expect(screen.getByRole("alert")).toBeVisible();
+  expect(screen.getByDisplayValue("Черновик")).toBeVisible();
+  expect(history).toHaveBeenCalledTimes(2);
+  expect(card).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the selection editable after a validation error", async () => {
+  vi.mocked(card).mockResolvedValue(item);
+  vi.mocked(evaluate).mockRejectedValueOnce(new PortalError(422));
+  render(<MemoryRouter><Cohort/></MemoryRouter>);
+  fireEvent.click(await screen.findByRole("checkbox"));
+  await screen.findByRole("alert");
+  fireEvent.click(screen.getByText("Сбросить выбор"));
+  expect(await screen.findByText(item.name)).toBeVisible();
+  expect(card).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole("checkbox")).not.toBeChecked();
+});
+
+it("ignores an aborted request that fails after a selection reset", async () => {
+  const old = pending<Evaluation>();
+  vi.mocked(card).mockResolvedValue(item);
+  vi.mocked(evaluate).mockReturnValueOnce(old.promise);
+  render(<MemoryRouter><Cohort/></MemoryRouter>);
+  fireEvent.click(await screen.findByRole("checkbox"));
+  fireEvent.click(screen.getByText("Сбросить выбор"));
+  await act(async () => old.reject(new PortalError(409)));
+  expect(card).toHaveBeenCalledTimes(2);
+  expect(screen.getByText(item.name)).toBeVisible();
 });

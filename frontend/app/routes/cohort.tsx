@@ -26,7 +26,7 @@ export default function Cohort() {
     <Evidence item={item}/>
     <Admission item={item}/>
     {item.plan ? <div key={item.id + item.release_id}>
-      <Choice item={item} plan={item.plan}/>
+      <Choice item={item} plan={item.plan} invalidate={result.invalidate}/>
       <Subjects plan={item.plan}/>
     </div> : <p>{item.coverage === "outline" ? "Опубликована только схема." : "Полный учебный план не подтверждён."}</p>}
     <Link className={ui.button} to={"/editor?id=" + encodeURIComponent(item.id)}>Редактирование и история</Link>
