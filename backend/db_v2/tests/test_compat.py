@@ -256,7 +256,7 @@ def test_bad_version_checksum_and_withdrawal(profile_db):
         store.save(**dict(_request(), payload_sha256="0" * 64))
     assert store.save(**_request()) == "created"
     key = {"token_sha256": _request()["token_sha256"]}
-    withdraw(editor, "release")
+    withdraw(editor, "release", "Retire the verified test snapshot")
     with pytest.raises(CompatibilityUnavailable):
         store.resolve(**key)
     assert delete_result(editor, **key)

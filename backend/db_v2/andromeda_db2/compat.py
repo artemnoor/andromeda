@@ -21,6 +21,7 @@ from .config import (
     ROLE_EDITOR,
     ROLE_IMPORTER,
     ROLE_READER,
+    ROLE_REVIEWER,
 )
 from .portal import PortalError
 from .transport import LocalPool, transaction
@@ -82,9 +83,22 @@ def install(dsn: str | LocalPool, source_digest: str, records: list[dict]) -> di
         ).fetchone()[0]
 
 
-def withdraw(dsn: str | LocalPool, release_key: str) -> None:
+def withdraw(dsn: str | LocalPool, release_key: str, reason: str) -> dict:
+    """Permanently withdraw one release, identifying retries by login and reason."""
+    if not isinstance(reason, str) or "\x00" in reason:
+        raise ValueError("An explicit text reason is required")
     with _connect(dsn, ROLE_EDITOR) as conn:
-        conn.execute("SELECT compat.withdraw(%s)", (release_key,))
+        return conn.execute(
+            "SELECT compat.withdraw(%s,%s)", (release_key, reason)
+        ).fetchone()[0]
+
+
+def publication_history(dsn: str | LocalPool, release_key: str) -> list[dict]:
+    """Reviewer-only service decisions. Never forward the actor or reason publicly."""
+    with _connect(dsn, ROLE_REVIEWER) as conn:
+        return conn.execute(
+            "SELECT compat.publication_history(%s)", (release_key,)
+        ).fetchone()[0]
 
 
 class Snapshot:

@@ -7,6 +7,7 @@ import secrets
 import subprocess
 import sys
 from dataclasses import dataclass
+from importlib.resources import files
 from pathlib import Path
 
 import psycopg
@@ -25,7 +26,7 @@ DB_V2_ROOT = Path(__file__).resolve().parents[1]
 # This chain is independently pinned and checked against Alembic in
 # test_remediation_orm_contract. Historical fixtures still pin their own revisions.
 EXPECTED_HEAD = json.loads(
-    (DB_V2_ROOT / "andromeda_db2/models/schema-contract.json").read_text(encoding="utf-8")
+    files("andromeda_db2").joinpath("models", "schema-contract.json").read_text(encoding="utf-8")
 )["migration_chain"][-1]
 
 

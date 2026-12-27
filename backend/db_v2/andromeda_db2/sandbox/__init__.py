@@ -86,6 +86,30 @@ def _has_attempts(conn):
     ).fetchone()[0]
 
 
+def _compare_publication(origin, recovered):
+    """Compare release, withdrawal and immutable decisions before reopening links."""
+    for query, label in (
+        ("SELECT * FROM compat.publication ORDER BY release_key", "snapshot"),
+        ("SELECT * FROM compat.withdrawal ORDER BY release_key", "withdrawal"),
+    ):
+        need(
+            origin.execute(query).fetchall() == recovered.execute(query).fetchall(),
+            f"Publication {label} changed. Do not reopen links.",
+        )
+    probe = "SELECT to_regclass('compat.decision_event') IS NOT NULL"
+    has_events = origin.execute(probe).fetchone()[0]
+    need(
+        has_events == recovered.execute(probe).fetchone()[0],
+        "Decision schema changed. Do not reopen links.",
+    )
+    if has_events:
+        query = "SELECT * FROM compat.decision_event ORDER BY release_key,action"
+        need(
+            origin.execute(query).fetchall() == recovered.execute(query).fetchall(),
+            "Publication decisions changed. Do not reopen links.",
+        )
+
+
 class Sandbox:
     """A laboratory cluster with a random identity and no configurable DSN."""
 
@@ -510,19 +534,16 @@ class Sandbox:
         with source.connect() as origin, self.connect() as recovered:
             for conn in (origin, recovered):
                 conn.execute("SET LOCAL lock_timeout='3s'")
-            origin.execute("LOCK TABLE compat.result,compat.withdrawal IN SHARE MODE")
+            origin.execute("LOCK TABLE compat.result,compat.publication,compat.withdrawal IN SHARE MODE")
             recovered.execute(
-                "LOCK TABLE compat.result,compat.withdrawal IN SHARE ROW EXCLUSIVE MODE"
+                "LOCK TABLE compat.result,compat.publication,compat.withdrawal IN SHARE ROW EXCLUSIVE MODE"
             )
-            need(
-                origin.execute(
-                    "SELECT * FROM compat.withdrawal ORDER BY release_key"
-                ).fetchall()
-                == recovered.execute(
-                    "SELECT * FROM compat.withdrawal ORDER BY release_key"
-                ).fetchall(),
-                "Publication withdrawal changed. Do not reopen links.",
-            )
+            for conn in (origin, recovered):
+                if conn.execute(
+                    "SELECT to_regclass('compat.decision_event') IS NOT NULL"
+                ).fetchone()[0]:
+                    conn.execute("LOCK TABLE compat.decision_event IN SHARE MODE")
+            _compare_publication(origin, recovered)
             latest = {row[0]: row[1:] for row in origin.execute(columns)}
             copies = recovered.execute(columns).fetchall()
             for (

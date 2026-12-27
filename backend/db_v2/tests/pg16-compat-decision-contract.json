@@ -1,0 +1,7 @@
+{
+  "compat.decision_event c decision_event_action_check": "CHECK ((action = ANY (ARRAY['publish'::text, 'withdraw'::text])))",
+  "compat.decision_event c decision_event_actor_check": "CHECK ((length(actor) > 0))",
+  "compat.decision_event c decision_event_reason_check": "CHECK (((length(reason) >= 1) AND (length(reason) <= 500)))",
+  "compat.decision_event i decision_event_pkey": "CREATE UNIQUE INDEX decision_event_pkey ON compat.decision_event USING btree (decision_id)",
+  "compat.decision_event i decision_event_release_key_action_key": "CREATE UNIQUE INDEX decision_event_release_key_action_key ON compat.decision_event USING btree (release_key, action)"
+}

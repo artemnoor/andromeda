@@ -197,7 +197,7 @@ def test_erasure_and_publication_withdrawal(profile_db):
         conn.execute("ALTER TABLE compat.result ENABLE TRIGGER result_transition")
     assert store.resolve(token_sha256=command("expire")["token_sha256"]) is None
     assert expire_results(editor) == 1 and counts(db) == (1, 1, 1)
-    withdraw(editor, "release")
+    withdraw(editor, "release", "Retire the verified test snapshot")
     assert counts(db) == (0, 0, 0)
     with db.admin() as conn:
         assert (
@@ -339,9 +339,9 @@ def test_concurrent_withdrawal_clears_committed_attempts(profile_db, level):
         with pytest.raises(
             psycopg.errors.InvalidParameterValue, match="requires read committed"
         ):
-            editor.execute("SELECT compat.withdraw('release')")
+            editor.execute("SELECT compat.withdraw('release','Require a fresh snapshot')")
         editor.rollback()
-    withdraw(db.role_dsns["editor"], "release")
+    withdraw(db.role_dsns["editor"], "release", "Withdraw both concurrent attempts")
     assert counts(db) == (0, 0, 0)
     with db.admin() as root:
         assert root.execute("""

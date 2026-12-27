@@ -30,6 +30,23 @@ compat_publication = Table(
     PrimaryKeyConstraint(*["release_key"], name="publication_pkey"),
     schema="compat",
 )
+compat_decision_event = Table(
+    "decision_event",
+    Base.metadata,
+    Column("decision_id", UUID, nullable=False),
+    Column("release_key", Text, nullable=False),
+    Column("action", Text, nullable=False),
+    Column("actor", Text, nullable=False),
+    Column("reason", Text, nullable=False),
+    ForeignKeyConstraint(
+        ["release_key"],
+        ["compat.publication.release_key"],
+        name="decision_event_release_key_fkey",
+    ),
+    PrimaryKeyConstraint("decision_id", name="decision_event_pkey"),
+    UniqueConstraint("release_key", "action", name="decision_event_release_key_action_key"),
+    schema="compat",
+)
 compat_record = Table(
     "record",
     Base.metadata,
