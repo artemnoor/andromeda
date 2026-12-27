@@ -1,9 +1,9 @@
 # Andromeda DB 2.0 — isolated physical implementation
 
-## Integration RC · 0.4.0rc4 · 0030_registry_gate
+## Integration RC · 0.4.0rc5 · 0031_catalog_interval
 
 [Install the application, run acceptance and restore a local backup](INTEGRATION.ru.md).
-The SDK and six additional migrations provide the reviewed university catalogue,
+The SDK and seven additional migrations provide the reviewed university catalogue,
 its [offer keys](INTEGRATION.ru.md#offer-keys), evidence, and application compatibility projection. The opt-in mode also changes API
 and frontend consumers. The sections below document historical stages and their
 respective heads. For new typed datasets see the [extension guide](EXTENSIONS.md)

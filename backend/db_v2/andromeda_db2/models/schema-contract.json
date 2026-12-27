@@ -31,7 +31,8 @@
     "0027_review",
     "0028_offer_identity",
     "0029_catalog_coherence",
-    "0030_registry_gate"
+    "0030_registry_gate",
+    "0031_catalog_interval"
   ],
   "create_all_policy": "forbidden_for_deployment",
   "orm_scope": [
