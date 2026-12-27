@@ -2,6 +2,14 @@
 
 On 0030 and later, [obtain a review for every owner](EVIDENCE_REVIEW.md#registry) after installing the schema and before the first write. This also applies to a new schema version. Offline previews do not write data.
 
+Starting with 0033, a reviewer can publish a vocabulary and approve the type
+in that order in one short transaction. Finish that transaction before waiting
+for a writer in a different connection. Registry changes can wait for writes
+across organizations. A permitted replay can return the original receipt
+after a referenced object was merged or split. New commands must reference
+active objects. Each replay checks the current owners and the original payload.
+[Operational details](INTEGRATION.ru.md#словарь-согласование-и-повторы).
+
 For file-level evidence use [managed delivery](DELIVERY.ru.md) with
 [versioned bindings](JOURNAL.ru.md) and [shared ownership](JOINT.ru.md).
 

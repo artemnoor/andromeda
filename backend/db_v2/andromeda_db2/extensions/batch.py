@@ -194,7 +194,7 @@ def prepare(items: Iterable[Item], *, known: Mapping | None = None) -> list[Item
     return _ordered(items, known=known)
 
 
-def _ordered(items, *, preview=False, locations=None, known=None):
+def _ordered(items, *, preview=False, locations=None, known=None, levels=None):
     """Only a count-only preview may have an unbound observation or decision."""
     index, errors, positions = {}, [], {}
     declarations = {}
@@ -237,11 +237,16 @@ def _ordered(items, *, preview=False, locations=None, known=None):
         for parent in parents:
             children.setdefault(parent, []).append(key)
     ready = [key for key, parents in dependencies.items() if not parents]
+    if levels is not None:
+        levels.update(dict.fromkeys(ready, 0))
     for key in ready:
         for child in children.get(key, ()):
             dependencies[child].remove(key)
             if not dependencies[child]:
                 ready.append(child)
+                # Breadth-first traversal visits the deepest parent last.
+                if levels is not None:
+                    levels[child] = levels[key] + 1
     if len(ready) != len(index):
         blocked = [positions[k] for k, deps in dependencies.items() if deps]
         raise ContractError(f"cyclic or blocked local references at rows {blocked}")
@@ -264,7 +269,7 @@ def _edition_key(edition, key):
     return "revision-v1:" + hashlib.sha256(label.encode("utf-8")).hexdigest()
 
 
-def _bind_previous(items, previous, *, preview=False):
+def _bind_previous(items, previous, *, preview=False, levels=None):
     if not isinstance(previous, Mapping):
         raise ContractError("previous must map every input key to a receipt or None")
     bound = []
@@ -293,7 +298,7 @@ def _bind_previous(items, previous, *, preview=False):
         bound.append(item)
     if {item.key for item in bound} != set(previous):
         raise ContractError("previous contains keys absent from the input")
-    return _ordered(bound, preview=preview)
+    return _ordered(bound, preview=preview, levels=levels)
 
 
 @dataclass(frozen=True, repr=False)
@@ -312,7 +317,9 @@ class Writer:
     importer_token: str
 
     def write(self, items: Iterable[Item]) -> dict[str, dict]:
-        return self._write(prepare(items), None)
+        levels = {}
+        ordered = _ordered(items, levels=levels)
+        return self._write(ordered, None, levels)
 
     def revise(
         self, items: Iterable[Item], *, previous: Mapping, edition: str
@@ -325,9 +332,11 @@ class Writer:
         """
         if not nonempty(edition):
             raise ContractError("a stable edition label is required")
-        return self._write(_bind_previous(items, previous), edition)
+        levels = {}
+        ordered = _bind_previous(items, previous, levels=levels)
+        return self._write(ordered, edition, levels)
 
-    def _write(self, ordered, edition):
+    def _write(self, ordered, edition, levels):
         org = UUID(str(self.organization_id))
         for endpoint, operation in ((self.editor, "edit"), (self.importer, "ingest")):
             conn = endpoint.connection if isinstance(endpoint, RunWriter) else endpoint
@@ -349,7 +358,11 @@ class Writer:
         ):
             raise ValueError("both writers must belong to the same run")
 
+        # Keep the caller's topological order for the returned mapping.
+        # All three transactions must take locks in the same order even
+        # when another worker retries the batch with its rows reversed.
         index = {x.key: x for x in ordered}
+        ordered = sorted(ordered, key=lambda x: (levels[x.key], x.key))
         result, ids, fields = {}, {}, {}
         # Registry rows are immutable. Bind the declaration once per
         # (kind, version) within this transaction, not once per input row.
@@ -415,4 +428,4 @@ class Writer:
                 f"Typed import phase {phase}. Resolve the error and replay the identical input."
             )
             raise
-        return result
+        return {key: result[key] for key in index}

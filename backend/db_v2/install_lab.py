@@ -204,7 +204,7 @@ def setup(out, research, resume=False):
         "if 'site-packages' not in pathlib.Path(a.__file__).parts:raise SystemExit(1)\n"
         "print(a.__version__)",
     )
-    need(result["sdk"] == "0.4.0rc6", "Incorrect SDK version")
+    need(result["sdk"] == "0.4.0rc7", "Incorrect SDK version")
     run(
         "web",
         "npm",
