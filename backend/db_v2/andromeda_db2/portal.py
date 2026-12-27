@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
 from uuid import UUID
 
@@ -11,6 +12,7 @@ from psycopg.types.json import Jsonb
 
 from .config import DB_NAME_PATTERN, LOOPBACK_ADDRESSES
 from .curriculum.routes import evaluate_route
+from .delivery import DeliveryDeadline
 from .transport import LocalPool, transaction
 
 
@@ -84,9 +86,13 @@ class Portal:
         credential: str | None = None,
         *,
         read_lifetime: ExitStack | None = None,
+        on_delivery: Callable[[DeliveryDeadline], None] | None = None,
     ):
         # A request-specific stack keeps the grant and head locks through
         # transport emission. A command always commits before its receipt.
+        if on_delivery is not None and read_lifetime is None:
+            raise ValueError("A delivery check requires a request lifetime")
+        self._on_delivery = on_delivery
         self._read_lifetime = read_lifetime
         self._target = dsn
         self._token = (
@@ -121,6 +127,13 @@ class Portal:
             return self._call(sql, *params)
         db = self._read_lifetime.enter_context(self._transaction())
         try:
+            if self._on_delivery is not None:
+                # The identity remains pinned while the original SQL below
+                # checks the exact cards, release, grants and all partners.
+                deadline = db.execute(
+                    "SELECT portal.delivery_deadline(%s)", (self._token,)
+                ).fetchone()[0]
+                self._on_delivery(DeliveryDeadline(db, deadline, 401))
             return db.execute(sql, (self._token, *params)).fetchone()[0]
         except psycopg.Error as error:
             raise _translate(error) from None

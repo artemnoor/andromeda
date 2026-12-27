@@ -142,7 +142,12 @@ def portal(request: Request, credential: str | None = None):
     dsn = _dsn(request, credential is not None)
     from andromeda_db2.portal import Portal
 
-    return Portal(dsn, credential, read_lifetime=request.state.read_lifetime)
+    return Portal(
+        dsn,
+        credential,
+        read_lifetime=request.state.read_lifetime,
+        on_delivery=request.state.delivery_checks.append,
+    )
 
 
 def trace(request: Request, data: dict) -> Any:
@@ -234,7 +239,9 @@ def result_store(request: Request):
             try:
                 reader = stack.enter_context(snapshot(dsn))
                 on_release(reader.metadata)
-                return reader.results(verify=verify_result).resolve(**query)
+                return reader.results(verify=verify_result).resolve(
+                    **query, on_delivery=request.state.delivery_checks.append
+                )
             except CompatibilityUnavailable as error:
                 raise ProfTestResultStoreUnavailable from error
 

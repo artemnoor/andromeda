@@ -8,9 +8,10 @@ import os
 import re
 import uuid
 from contextlib import asynccontextmanager
-from time import perf_counter_ns
+from time import monotonic_ns, perf_counter_ns
 from typing import Any
 
+import anyio
 from andromeda_contracts.api.v1.models import ApiErrorEnvelope
 from andromeda_ontology.ports import InvalidCursorError
 from fastapi import FastAPI, Request
@@ -39,6 +40,35 @@ REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 logger = logging.getLogger("andromeda.api")
 
 
+class _BeforeDelivery(Exception):
+    """Abort the transaction before replacing an unsent response."""
+
+    def __init__(self, status: int):
+        super().__init__("delivery_closed")
+        self.status = status
+
+
+async def _check_delivery(request: Request, started: bool) -> None:
+    # Each check uses the transaction holding the actual resource and role
+    # locks. Its worker must remain runnable even if the request pool is full.
+    deadlines = []
+    for window in request.state.delivery_checks:
+        cutoff = await anyio.to_thread.run_sync(
+            window.cutoff_ns, limiter=request.app.state.db2_closers
+        )
+        deadlines.append((cutoff, window.expired_status))
+    now = monotonic_ns()
+    for cutoff, status in deadlines:
+        if cutoff is not None and now < cutoff:
+            continue
+        if not started:
+            raise _BeforeDelivery(status if cutoff is not None else 503)
+        # HTTP status/Content-Length can no longer be replaced. Abort the
+        # stream without passing this chunk (or a substitute body) to ASGI.
+        logger.warning("db2_delivery_closed request_id=%s", request.state.request_id)
+        raise RuntimeError("delivery_closed")
+
+
 class _RequestContext:
     """Attach request and publication metadata once, before the response body."""
 
@@ -60,8 +90,19 @@ class _RequestContext:
         started_at = perf_counter_ns()
         path = scope["path"]
 
+        if self.mode == "db2":
+            request.state.delivery_checks = []
+        guarded = False
+
         async def traced(message: Message) -> None:
-            if message["type"] == "http.response.start":
+            nonlocal guarded
+            starting = message["type"] == "http.response.start"
+            if starting:
+                guarded = (
+                    self.mode == "db2"
+                    and 200 <= message["status"] < 300
+                    and bool(request.state.delivery_checks)
+                )
                 headers = MutableHeaders(scope=message)
                 headers["X-Request-ID"] = request_id
                 if self.mode == "db2":
@@ -70,11 +111,6 @@ class _RequestContext:
                     if hasattr(request.state, "release"):
                         headers["X-Release-Id"] = request.state.release
                         headers["X-Source-Id"] = request.state.source
-                    logger.info(
-                        "db2_response request_id=%s release=%s status=%s elapsed_ms=%.3f",
-                        request_id, getattr(request.state, "release", "-"),
-                        message["status"], (perf_counter_ns() - started_at) / 1e6,
-                    )
                 if profile is not None:
                     headers["Server-Timing"] = server_timing_header(
                         profile, perf_counter_ns() - started_at
@@ -82,6 +118,14 @@ class _RequestContext:
                 if path.startswith("/api/v1/prof-test/"):
                     for name, value in RESULT_PRIVATE_HEADERS.items():
                         headers[name] = value
+            if guarded:
+                await _check_delivery(request, started=not starting)
+            if starting and self.mode == "db2":
+                logger.info(
+                    "db2_response request_id=%s release=%s status=%s elapsed_ms=%.3f",
+                    request_id, getattr(request.state, "release", "-"),
+                    message["status"], (perf_counter_ns() - started_at) / 1e6,
+                )
             await send(message)
 
         if self.mode == "db2" and request.method == "POST":
@@ -98,7 +142,18 @@ class _RequestContext:
                     response.headers["Retry-After"] = "60"
                 await response(scope, receive, traced)
                 return
-        await self.app(scope, receive, traced)
+        try:
+            await self.app(scope, receive, traced)
+        except _BeforeDelivery as denied:
+            for field in ("release", "source"):
+                if hasattr(request.state, field):
+                    delattr(request.state, field)
+            code, detail = {
+                401: ("invalid_identity", "The DB 2.0 operation was not completed."),
+                404: ("result_not_found", "The saved result was not found."),
+                503: ("database_unavailable", "DB 2.0 is unavailable."),
+            }[denied.status]
+            await _error_response(request, denied.status, code, detail)(scope, receive, traced)
 
 
 async def _expire_shares(pool, stopped: asyncio.Event) -> None:

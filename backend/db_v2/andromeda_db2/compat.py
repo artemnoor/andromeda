@@ -23,6 +23,7 @@ from .config import (
     ROLE_READER,
     ROLE_REVIEWER,
 )
+from .delivery import DeliveryDeadline
 from .portal import PortalError
 from .transport import LocalPool, transaction
 
@@ -235,16 +236,29 @@ class SnapshotResults:
         self._reader = reader
         self._verify = verify
 
-    def resolve(self, *, token_sha256: str) -> dict | None:
+    def resolve(
+        self,
+        *,
+        token_sha256: str,
+        on_delivery: Callable[[DeliveryDeadline], None] | None = None,
+    ) -> dict | None:
         conn = self._reader._conn
         try:
             try:
                 # The outer release snapshot is already open. Rolling back this
                 # savepoint on rejection also cancels the tentative read event.
                 with conn.transaction():
-                    value = conn.execute(
-                        "SELECT compat.resolve_result(%s)", (token_sha256,)
-                    ).fetchone()[0]
+                    if on_delivery is None:
+                        value = conn.execute(
+                            "SELECT compat.resolve_result(%s)", (token_sha256,)
+                        ).fetchone()[0]
+                    else:
+                        value, expires_at = conn.execute(
+                            "SELECT * FROM compat.resolve_for_delivery(%s)",
+                            (token_sha256,),
+                        ).fetchone()
+                        if value is not None:
+                            on_delivery(DeliveryDeadline(conn, expires_at, 404))
                     if self._verify and value is not None:
                         self._verify(self._reader, value)
                     return value

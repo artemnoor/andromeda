@@ -111,26 +111,35 @@ def _lookup(reader, kind, key):
     return row
 
 
+_POOL_PAGE_SIZE = 100
+_MAX_POOLS = 1000
+
+
 def _linked_pools(reader, filters, targets):
     # compat.read_records returns one lookahead row. Never calculate from
     # a truncated page or follow an unbounded chain on a broken projection.
     seen = set()
     after = None
     total = None
-    for _ in range(10):
-        page = reader.read("pools", filters, None, after, 100)
+    for _ in range(0, _MAX_POOLS, _POOL_PAGE_SIZE):
+        page = reader.read("pools", filters, None, after, _POOL_PAGE_SIZE)
         if total is None:
             total = page["total"]
-        if total > 1000 or total != page["total"]:
+        if (
+            type(total) is not int
+            or not 0 <= total <= _MAX_POOLS
+            or total != page["total"]
+            or len(page["items"]) != min(total - len(seen), _POOL_PAGE_SIZE + 1)
+        ):
             break
-        for pool in page["items"][:100]:
+        for pool in page["items"][:_POOL_PAGE_SIZE]:
             after = pool["external_key"]
             if after in seen or any(pool[k] != v for k, v in filters.items()):
                 raise ApiReadError(503, "invalid_seat_projection", "Invalid pool page.")
             seen.add(after)
             if targets.intersection(pool["offering_keys"]):
                 yield pool
-        if len(page["items"]) <= 100:
+        if len(page["items"]) <= _POOL_PAGE_SIZE:
             if len(seen) == total:
                 return
             break

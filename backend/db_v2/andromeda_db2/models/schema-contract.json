@@ -41,7 +41,8 @@
     "0037_evidence_order",
     "0038_withdrawal_reason",
     "0039_taxonomy_guard",
-    "0040_compat_decision"
+    "0040_compat_decision",
+    "0041_delivery_deadline"
   ],
   "create_all_policy": "forbidden_for_deployment",
   "orm_scope": [

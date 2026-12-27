@@ -51,7 +51,9 @@ def roles(tmp_path, monkeypatch):
             cluster.init_cluster()
             cluster.prepare_roles()
             cluster.migrate()
-            roles = {k: cluster.dsn(k) for k in ("importer", "reader", "editor")}
+            roles = {
+                k: cluster.dsn(k) for k in ("importer", "reader", "editor", "reviewer")
+            }
             monkeypatch.setenv("ANDROMEDA_DATA_MODE", "db2")
             monkeypatch.setenv("ANDROMEDA_DB2_DSN", roles["reader"])
             monkeypatch.setenv("ANDROMEDA_DB2_EDITOR_DSN", roles["editor"])
@@ -242,9 +244,11 @@ def _verify_pages(client, receipt):
 
 
 def test_v1_real_release_and_profile_roundtrip(roles, monkeypatch, capsys):
+    import psycopg
     from andromeda_db2.compat import (
         CompatibilityUnavailable,
         install,
+        publication_history,
         snapshot,
         withdraw,
     )
@@ -315,13 +319,49 @@ def test_v1_real_release_and_profile_roundtrip(roles, monkeypatch, capsys):
             token not in response.text
             and hashlib.sha256(token.encode()).hexdigest() not in response.text
         )
-        with ThreadPoolExecutor(1) as pool:
+        (issued,) = publication_history(roles["reviewer"], key)
+        assert issued["action"] == "publish"
+        assert issued["source_bundle_sha256"] == receipt["source_bundle_sha256"]
+        assert issued["projection_sha256"] == receipt["projection_sha256"]
+        reason = "Verify revocation during an active comparison"
+        with (
+            ThreadPoolExecutor(1) as pool,
+            psycopg.connect(roles["reader"], autocommit=True) as observer,
+        ):
             with snapshot(roles["reader"]) as active:
                 assert active.metadata["release_key"] == key
-                future = pool.submit(withdraw, roles["editor"], key)
-                time.sleep(0.1)
+                future = pool.submit(withdraw, roles["editor"], key, reason)
+                # Observe the actual writer waiting on the snapshot lock. A
+                # dispatch error or a slow thread cannot satisfy this check.
+                limit = time.monotonic() + 5
+                while True:
+                    if future.done():
+                        future.result()
+                        pytest.fail(
+                            "Withdrawal finished while its reader held the lock"
+                        )
+                    waiting = observer.execute(
+                        """SELECT EXISTS (
+                           SELECT FROM pg_locks WHERE locktype='advisory'
+                             AND classid=260026 AND objid=1 AND objsubid=2
+                             AND mode='ExclusiveLock' AND NOT granted
+                             AND database=(SELECT oid FROM pg_database
+                                           WHERE datname=current_database()))"""
+                    ).fetchone()[0]
+                    if waiting:
+                        break
+                    assert time.monotonic() < limit, "No withdrawal waiting"
+                    time.sleep(0.02)
                 assert not future.done()
-            future.result(timeout=5)
+            decision = future.result(timeout=5)
+        assert not decision["replayed"]
+        assert withdraw(roles["editor"], key, reason) == dict(decision, replayed=True)
+        prior, event = publication_history(roles["reviewer"], key)
+        assert prior == issued
+        assert event["action"] == "withdraw"
+        assert event["reason"] == reason
+        assert event["decision_id"] == decision["decision_id"]
+        assert event["occurred_at"] == decision["withdrawn_at"]
         assert restarted.get("/api/v1/programs").status_code == 503
         assert restarted.get("/api/v2/prof-test/profiles").status_code == 503
         assert (
