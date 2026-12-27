@@ -377,7 +377,7 @@ def test_populated_0023_upgrade_preserves_existing_rows(template_cluster):
                 connection.execute(
                     "SELECT version_num FROM db2_meta.alembic_version_db2"
                 ).fetchone()[0]
-                == "0031_catalog_interval"
+                == "0032_registry_order"
             )
             assert (
                 connection.execute("SELECT count(*) FROM cur.edition").fetchone()[0]
