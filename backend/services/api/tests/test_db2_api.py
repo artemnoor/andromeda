@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 from andromeda_api.main import create_app
 from fastapi.testclient import TestClient
@@ -172,6 +174,7 @@ def test_withdrawal_contract_and_privacy(monkeypatch, caplog):
     from andromeda_api.routers import v2
     from andromeda_db2.portal import PortalError
 
+    caplog.set_level(logging.INFO)
     monkeypatch.setenv("ANDROMEDA_DATA_MODE", "db2")
     monkeypatch.delenv("ANDROMEDA_DB2_DSN", raising=False)
     monkeypatch.delenv("ANDROMEDA_DB2_EDITOR_DSN", raising=False)
@@ -246,6 +249,7 @@ def test_withdrawal_contract_and_privacy(monkeypatch, caplog):
             admin.withdrawal.assert_called_with("test", release)
             assert factory.call_args.args[1] == credential
     assert "private-" not in caplog.text
+    assert credential not in caplog.text
 
 
 def test_openapi_switch_is_reversible(monkeypatch):
@@ -394,8 +398,13 @@ def test_partial_pool_startup_releases_every_slot_and_keeps_db1_off(monkeypatch,
             active.pop()
 
     monkeypatch.setattr(transport, "transaction", unavailable)
+    caplog.set_level(logging.WARNING, logger="andromeda.api")
     with TestClient(create_app()) as client:
         assert not active
         assert client.app.state.engine is None
-        assert "prepared=False" in caplog.text
+        assert [
+            (r.name, r.levelno, r.getMessage().split(" elapsed_ms=")[0])
+            for r in caplog.records
+            if r.name == "andromeda.api"
+        ] == [("andromeda.api", logging.WARNING, "db2_reader_startup slots=6 prepared=False")]
         assert "isolated diagnostic detail" not in caplog.text

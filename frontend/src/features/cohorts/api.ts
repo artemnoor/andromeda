@@ -40,8 +40,18 @@ export function verify<T extends { release_id: string }>(result: { response: Res
   const declared = "source" in data ? (data.source as Card["source"]).sha256
     : "manifest_sha256" in data ? data.manifest_sha256 : null;
   if (declared !== null && response.headers.get("X-Source-Id") !== declared) throw new PortalError(502);
-  if (expected !== undefined && expected !== data.release_id) throw new PortalError(409);
+  if (expected !== undefined && !sameRelease(expected, data.release_id)) throw new PortalError(409);
   return data;
+}
+
+// The UUID routes accept alternate spellings and return a canonical UUID.
+// Only the expected input may vary. Source and response headers must still match exactly.
+function sameRelease(expected: string, actual: string): boolean {
+  if (expected === actual) return true;
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(actual)) return false;
+  if (expected.startsWith("urn:uuid:")) return expected.slice(9).toLowerCase() === actual;
+  const lower = expected.toLowerCase();
+  return lower === actual || lower === "{" + actual + "}" || lower === actual.replaceAll("-", "");
 }
 
 export function firstPage(params: URLSearchParams) {

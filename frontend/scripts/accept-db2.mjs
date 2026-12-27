@@ -165,6 +165,7 @@ async function edit() {
   const version = observer.getByLabel("Идентификатор выпуска", { exact: true });
   const archived = observer.getByRole("region", { name: "История" });
   await expect(version).toHaveValue(previous);
+  await version.fill(previous.toUpperCase());
   await observer.locator('input[type="password"]').fill(reviewer);
   await button("Открыть историю", observer).click();
   await visible(archived);
@@ -235,7 +236,7 @@ async function edit() {
   step = "keep-requested-history";
   const liveEditor = observer.locator("form").filter({ has: observer.locator('input[name="locator"]') });
   await expect(liveEditor.locator("[data-release]")).toHaveAttribute("data-release", published, { timeout: 20000 });
-  await expect(version).toHaveValue(previous);
+  await expect(version).toHaveValue(previous.toUpperCase());
   await expect(archived.locator("[data-release]")).toHaveAttribute("data-release", previous);
   await expect(archived.getByText(note, { exact: true })).toHaveCount(0);
   await observer.close();
@@ -376,8 +377,9 @@ async function edit() {
   await go("/editor?id=" + encodeURIComponent(revoked), audit);
   const auditKey = audit.locator('input[type="password"]');
   await auditKey.fill(reviewer);
-  await audit.getByLabel("Идентификатор выпуска").fill(withdrawn);
-  const auditPath = "/api/v2/programs/" + revoked + "/history/" + withdrawn + "/withdrawal";
+  const entered = withdrawn.replaceAll("-", "").toUpperCase();
+  await audit.getByLabel("Идентификатор выпуска").fill(entered);
+  const auditPath = "/api/v2/programs/" + revoked + "/history/" + entered + "/withdrawal";
   const pending = audit.waitForResponse(response => new URL(response.url()).pathname === auditPath);
   await button("Проверить снятие с публикации", audit).click();
   const response = await pending;

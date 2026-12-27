@@ -33,6 +33,32 @@ describe("published DB2 browser contract", () => {
     },
   );
 
+  const canonical = "ab123456-abcd-4567-8123-123456789abc";
+  const packed = canonical.replaceAll("-", "");
+  const published = { ...data, release_id: canonical };
+
+  it.each([canonical.toUpperCase(), packed, packed.toUpperCase(), "{" + canonical + "}",
+    "urn:uuid:" + canonical.toUpperCase()])("accepts alternate input for the same UUID (%s)", expected => {
+    expect(verify({ response: response(canonical), data: published }, expected)).toBe(published);
+  });
+
+  it.each([canonical.slice(0, -1) + "D", "{" + canonical, canonical.replace("-", ""),
+    "URN:UUID:" + canonical, "urn:uuid:" + packed, "{" + packed + "}",
+    "urn:uuid:" + canonical + "x", "urn:uuid:{" + canonical + "}"])("keeps a different or malformed expected release distinct (%s)", expected => {
+    expect(() => verify({ response: response(canonical), data: published }, expected))
+      .toThrow(expect.objectContaining({ status: 409 }));
+  });
+
+  it("still compares the server release header to the body byte for byte", () => {
+    expect(() => verify({ response: response(canonical.toUpperCase()), data: published }, canonical.toUpperCase()))
+      .toThrow(expect.objectContaining({ status: 502 }));
+  });
+
+  it("never folds opaque identifiers", () => {
+    expect(() => verify({ response: response("Abc"), data: { ...data, release_id: "Abc" } }, "abc"))
+      .toThrow(expect.objectContaining({ status: 409 }));
+  });
+
   it("binds the body to its release and source", () => {
     expect(verify({ response: response(), data }, release)).toBe(data);
     expect(() => verify({ response: response(), data }, "other")).toThrow(PortalError);

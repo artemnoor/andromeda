@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import logging
 import socket
 from pathlib import Path
 from zipfile import ZipFile
@@ -19,7 +18,7 @@ BUNDLE = ROOT / "data/bmstu-2026"
 
 
 @pytest.fixture(autouse=True)
-def offline(monkeypatch):
+def offline(monkeypatch, isolated_ingestion_logging):
     def forbidden(*args, **kwargs):
         pytest.fail("offline command crossed an application or network boundary")
 
@@ -28,14 +27,6 @@ def offline(monkeypatch):
     monkeypatch.setattr(cli, "ApiIngestionOperations", forbidden)
     monkeypatch.setattr(psycopg.Connection, "connect", forbidden)
     monkeypatch.setattr(socket.socket, "connect", forbidden)
-    # Restore process logging after running several console entry points in one process.
-    root = logging.getLogger()
-    level = root.level
-    monkeypatch.setattr(root, "handlers", list(root.handlers))
-    for handler in root.handlers:
-        monkeypatch.setattr(handler, "filters", list(handler.filters))
-    yield
-    root.setLevel(level)
 
 
 def test_installed_parser_inventory(capsys):
