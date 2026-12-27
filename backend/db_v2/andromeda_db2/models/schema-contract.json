@@ -37,7 +37,8 @@
     "0033_vocabulary_order",
     "0034_integrity",
     "0035_taxonomy_order",
-    "0036_receipt_contract"
+    "0036_receipt_contract",
+    "0037_evidence_order"
   ],
   "create_all_policy": "forbidden_for_deployment",
   "orm_scope": [
