@@ -183,11 +183,13 @@ def test_reviewed_bundle_and_compatibility_projection(tmp_path):
     check = json.loads((tmp_path / "validate.json").read_text(encoding="utf-8"))
     preview = json.loads((tmp_path / "dry-run.json").read_text(encoding="utf-8"))
     assert check["valid"] and check["errors"] == 0
-    assert (
-        check["digest"]
-        == preview["input_digest"]
-        == "296d966d921e8640f149b21a317000997084e3858e1704c48bd21cfcd0404f2c"
-    )
+    # Git checks out six text files with LF or CRLF. Pin both byte-level
+    # identities while requiring the same reviewed projection on every host.
+    assert check["digest"] == preview["input_digest"]
+    assert check["digest"] in {
+        "09ad35d134f4dd109e38605dc6e7fed3808c31bdb30d28a316d67aea69fc0a41",
+        "296d966d921e8640f149b21a317000997084e3858e1704c48bd21cfcd0404f2c",
+    }
     assert preview["outcome"] == "dry_run"
     assert preview["database_connection_opened"] is False
     assert preview["active_release_compared"] is False
