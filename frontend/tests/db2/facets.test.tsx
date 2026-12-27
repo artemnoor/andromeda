@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { Subjects } from "@/features/cohorts/plan";
@@ -93,4 +93,67 @@ it("does not express weekly source observations as semester totals or disguise z
   view.rerender(<Subjects plan={plan(2)} />);
   expect(screen.getByRole("combobox")).toHaveValue("1");
   expect(screen.getByRole("combobox")).toHaveDisplayValue(/1.*недоступ/);
+});
+
+it.each(["organization", "year"] as const)("combines rapid changes beginning with %s and drops pagination", async first => {
+  vi.mocked(catalog).mockResolvedValue(result(true));
+  render(<MemoryRouter initialEntries={["/programs?after=card&expected_release_id=release&q=09"]}>
+    <LivePrograms loaderData={null}/>
+  </MemoryRouter>);
+  await screen.findByText("first");
+  const org = screen.getByRole("combobox", { name: /Вуз/ });
+  const year = screen.getByRole("combobox", { name: /Год набора/ });
+  const setOrg = () => fireEvent.change(org, { target: { value: "nn" } });
+  const setYear = () => fireEvent.change(year, { target: { value: "2025" } });
+  await act(async () => {
+    if (first === "organization") {
+      setOrg();
+      setYear();
+    } else {
+      setYear();
+      setOrg();
+    }
+  });
+  const last = vi.mocked(catalog).mock.calls.at(-1)![0];
+  expect(Object.fromEntries(last)).toEqual({ q: "09", organization: "nn", year: "2025" });
+  expect(org).toHaveValue("nn");
+  expect(year).toHaveValue("2025");
+});
+
+it("combines a pending text edit with both filters and resets every field", async () => {
+  vi.mocked(catalog).mockResolvedValue(result(true));
+  render(<MemoryRouter initialEntries={["/programs"]}>
+    <LivePrograms loaderData={null}/>
+  </MemoryRouter>);
+  await screen.findByText("first");
+  const org = screen.getByRole("combobox", { name: /Вуз/ });
+  const year = screen.getByRole("combobox", { name: /Год набора/ });
+  const query = screen.getByRole("searchbox");
+  await act(async () => {
+    fireEvent.change(query, { target: { value: "09.03.04" } });
+    fireEvent.change(org, { target: { value: "nn" } });
+    fireEvent.change(year, { target: { value: "2025" } });
+  });
+  const last = () => Object.fromEntries(vi.mocked(catalog).mock.calls.at(-1)![0]);
+  expect(last()).toEqual({ q: "09.03.04", organization: "nn", year: "2025" });
+  fireEvent.click(screen.getByRole("link", { name: "Сбросить" }));
+  await waitFor(() => expect(last()).toEqual({}));
+  expect(org).toHaveValue("");
+  expect(year).toHaveValue("");
+  expect(query).toHaveValue("");
+});
+
+it("keeps a quick clear of either filter while the other one is cleared", async () => {
+  vi.mocked(catalog).mockResolvedValue(result(true));
+  render(<MemoryRouter initialEntries={["/programs?organization=nn&year=2025&q=09"]}>
+    <LivePrograms loaderData={null}/>
+  </MemoryRouter>);
+  await screen.findByText("first");
+  const org = screen.getByRole("combobox", { name: /Вуз/ });
+  const year = screen.getByRole("combobox", { name: /Год набора/ });
+  await act(async () => {
+    fireEvent.change(org, { target: { value: "" } });
+    fireEvent.change(year, { target: { value: "" } });
+  });
+  expect(Object.fromEntries(vi.mocked(catalog).mock.calls.at(-1)![0])).toEqual({ q: "09" });
 });

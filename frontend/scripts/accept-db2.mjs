@@ -294,7 +294,7 @@ async function recheckAfterDisconnect() {
 // A matching card can already be visible in the previous list when a select
 // changes. Wait for the new URL, its API response and that exact ordered list.
 // A temporary loading state must never count as a successful negative check.
-async function setCatalogFilter(field, value, organization, year = null, q = null) {
+async function setCatalogFilter(field, value, organization, year = null, q = null, apply = null) {
   const match = url => url.searchParams.get("organization") === organization
     && url.searchParams.get("year") === year && url.searchParams.get("q") === q
     && !url.searchParams.has("after") && !url.searchParams.has("expected_release_id");
@@ -305,7 +305,7 @@ async function setCatalogFilter(field, value, organization, year = null, q = nul
       const url = new URL(response.url());
       return url.origin === origin && url.pathname === "/api/v2/programs" && match(url);
     }),
-    page.getByRole("combobox", { name: field === "year" ? "Год набора" : "Вуз", exact: true }).selectOption(value),
+    apply ? apply() : page.getByRole("combobox", { name: field === "year" ? "Год набора" : "Вуз", exact: true }).selectOption(value),
   ]);
   assert.equal(response.status(), 200);
   const batch = await response.json();
@@ -345,6 +345,28 @@ async function polytechnic() {
   const variants = await page.locator("[data-cohort]").count();
   assert.ok([1, 5].includes(variants));
   if (env.DB2_FULL === "1") assert.equal(variants, 5);
+  finish();
+  step = "rapid-filters";
+  // Deliver both changes in one browser task. This also covers a router
+  // transition that has started but hasn't committed the first selection.
+  for (const first of ["organization", "year"]) {
+    await go("/programs");
+    await visible(page.locator("[data-cohort]").first());
+    await setCatalogFilter("pair", first, "spb", "2026", null, () =>
+      page.evaluate(first => {
+        const [organization, year] = document.querySelectorAll("main select");
+        const fields = [[organization, "spb"], [year, "2026"]];
+        if (first === "year") fields.reverse();
+        for (const [select, value] of fields) {
+          select.value = value;
+          if (select.value !== value) throw Error("Missing filter option");
+          select.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+      }, first));
+    await expect(page.getByRole("combobox", { name: "Вуз", exact: true })).toHaveValue("spb");
+    await expect(page.getByRole("combobox", { name: "Год набора", exact: true })).toHaveValue("2026");
+    await expect(page.locator("[data-cohort]")).toHaveCount(variants);
+  }
   finish();
   step = "polytechnic-admission";
   await cohort("spb-se-2026").getByRole("link", { name: "Подробнее" }).click();

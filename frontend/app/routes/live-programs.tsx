@@ -40,30 +40,52 @@ function Cohorts() {
   const keys = useComparisonSelection();
   const load = useCallback((signal: AbortSignal) => catalog(params, signal), [params]);
   const data = useLive(load);
-  // Router transitions may lag behind a keystroke. Keep the draft locally until
-  // a pause in typing and discard it on reset, back or a new navigation.
+  // A router replacement can commit after another change. Merge edits in the
+  // same local draft until the URL catches up. Reset, pagination, and new
+  // navigations receive their own location key.
   const { key, state } = useLocation();
-  // A prior replacement can finish after the next keypress. Keep all of our
-  // replacements on one editing session until navigation leaves this search.
   const location: string = state?.searchOrigin ?? key;
-  const [draft, setDraft] = useState<{ location: string; value: string }>();
   const query = params.get("q") ?? "";
-  const search = draft?.location === location ? draft.value : query;
-  const pending = query !== search;
+  const currentOrg = params.get("organization") ?? "";
+  const currentYear = params.get("year") ?? "";
+  type Filter = "q" | "organization" | "year";
+  type Draft = Record<Filter, string> & { location: string; typing: boolean };
+  const [draft, setDraft] = useState<Draft>();
+  const edit = (field: Filter, value: string) => {
+    setDraft(previous => ({
+      ...(previous?.location === location
+        ? previous
+        : { location, q: query, organization: currentOrg, year: currentYear }),
+      [field]: value,
+      typing: field === "q",
+    }));
+  };
+
+  const active = draft?.location === location ? draft : undefined;
+  const search = active?.q ?? query;
+  const organization = active?.organization ?? currentOrg;
+  const requestedYear = active?.year ?? currentYear;
+  const pending = query !== search || currentOrg !== organization || currentYear !== requestedYear;
+  const typing = active?.typing;
   useEffect(() => {
     if (!pending) return;
-    const timeout = window.setTimeout(() => {
+    const commit = () => {
       const next = firstPage(params);
-      if (search) next.set("q", search);
-      else next.delete("q");
+      for (const [name, value] of Object.entries({ q: search, organization, year: requestedYear })) {
+        if (value) next.set(name, value);
+        else next.delete(name);
+      }
       setParams(next, { replace: true, preventScrollReset: true, state: { searchOrigin: location } });
-    }, 180);
+    };
+    if (!typing) {
+      commit();
+      return;
+    }
+    const timeout = window.setTimeout(commit, 180);
     return () => window.clearTimeout(timeout);
-  }, [location, params, pending, search, setParams]);
+  }, [location, organization, params, pending, requestedYear, search, setParams, typing]);
   const page = pending ? undefined : data?.value;
-  const organization = params.get("organization") ?? "";
   // Match the numeric filter sent by catalog() even for a padded bookmark.
-  const requestedYear = params.get("year") ?? "";
   const numericYear = Number(requestedYear);
   const year = requestedYear && Number.isSafeInteger(numericYear) ? String(numericYear) : requestedYear;
   const facets = data?.value?.facets;
@@ -75,26 +97,18 @@ function Cohorts() {
   const continuation = params.has("after") || params.has("expected_release_id");
   const history: string[] = state?.previousPages ?? [];
   const start = "?" + firstPage(params).toString();
-  const set = (key: string, value: string) => {
-    const next = firstPage(params);
-    if (value) next.set(key, value);
-    else next.delete(key);
-    if (search) next.set("q", search);
-    else next.delete("q");
-    setParams(next, { replace: true, preventScrollReset: true, state: { searchOrigin: location } });
-  };
   return <Frame>
     <h1 className={styles.heroTitle}>Каталог <em>программ</em></h1>
     <p className={styles.heroDescription}>В каждом наборе свой учебный план. Сравни программы и условия поступления по опубликованным источникам.</p>
     <div className={ui.filters}>
       <label>Поиск<input type="search" maxLength={100} placeholder="Название или код" value={search}
-        onChange={event => setDraft({ location, value: event.target.value })}/></label>
-      <label>Вуз<select value={organization} onChange={event => set("organization", event.target.value)}>
+        onChange={event => edit("q", event.target.value)}/></label>
+      <label>Вуз<select value={organization} onChange={event => edit("organization", event.target.value)}>
         <option value="">Все вузы</option>
         {absentOrg && <option value={organization} disabled>{organization}{facets ? " · вуз недоступен" : ""}</option>}
         {facets?.organizations.map(org => <option value={org.organization} key={org.organization}>{org.university}</option>)}
       </select></label>
-      <label>Год набора<select value={year} onChange={event => set("year", event.target.value)}>
+      <label>Год набора<select value={year} onChange={event => edit("year", event.target.value)}>
         <option value="">Все годы</option>
         {absentYear && <option value={year} disabled>{year}{facets ? " · набор недоступен" : ""}</option>}
         {facets?.years.map(year => <option key={year}>{year}</option>)}
